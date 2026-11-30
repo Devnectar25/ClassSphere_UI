@@ -98,20 +98,25 @@ export async function authorize(req: NextRequest, permission: Permission | 'plat
         createProblemDetailsResponse(status, title, detail, correlationId, req.nextUrl.pathname);
 
     if (!context) return deny(401, 'Unauthorized', 'Sign in to continue.');
-    const blocked = await checkAccountAccess(req, context);
-    if (blocked) return blocked;
-    if (permission === 'platform') {
-        return context.isPlatformAdmin ? context : deny(403, 'Forbidden', 'Platform administrator access is required.');
-    }
-    if (!context.tenantId) return deny(403, 'Forbidden', 'Open an academy workspace first.');
-    if (permission && !context.isPlatformAdmin && !can(context.actorRole, permission)) {
-        return deny(403, 'Forbidden', `Your role (${context.actorRole}) does not allow this action.`);
-    }
-    // Branch and assignments of Staff can change while they are signed in
-    if (context.actorRole === 'Staff' && !context.isPlatformAdmin) {
-        const member = await staffMembership(context.tenantId, context.actorId);
-        context.restrictedBranchId = member?.branchId ?? null;
-        context.branchId = context.restrictedBranchId ?? requestedBranch(req);
+    try {
+        const blocked = await checkAccountAccess(req, context);
+        if (blocked) return blocked;
+        if (permission === 'platform') {
+            return context.isPlatformAdmin ? context : deny(403, 'Forbidden', 'Platform administrator access is required.');
+        }
+        if (!context.tenantId) return deny(403, 'Forbidden', 'Open an academy workspace first.');
+        if (permission && !context.isPlatformAdmin && !can(context.actorRole, permission)) {
+            return deny(403, 'Forbidden', `Your role (${context.actorRole}) does not allow this action.`);
+        }
+        // Branch and assignments of Staff can change while they are signed in
+        if (context.actorRole === 'Staff' && !context.isPlatformAdmin) {
+            const member = await staffMembership(context.tenantId, context.actorId);
+            context.restrictedBranchId = member?.branchId ?? null;
+            context.branchId = context.restrictedBranchId ?? requestedBranch(req);
+        }
+    } catch (err) {
+        console.error(`[${correlationId}] authorize failed:`, err);
+        return deny(503, 'Service Unavailable', 'Unable to verify session right now. Please try again.');
     }
     return context;
 }

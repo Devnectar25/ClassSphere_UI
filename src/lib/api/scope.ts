@@ -66,8 +66,8 @@ async function loadScope(context: RequestContext): Promise<StaffScope | null> {
 export async function batchInScope(context: RequestContext, batchId: string): Promise<boolean> {
     const scope = await staffScope(context);
     if (scope && !scope.batchIds.includes(String(batchId))) return false;
-    if (!context.branchId) return true;
-    const [row] = await query(`SELECT 1 FROM academics.batches WHERE tenant_id = $1 AND batch_id = $2 AND branch_id = $3`, [context.tenantId, batchId, context.branchId]);
+    if (!context.restrictedBranchId) return true;
+    const [row] = await query(`SELECT 1 FROM academics.batches WHERE tenant_id = $1 AND batch_id = $2 AND branch_id = $3`, [context.tenantId, batchId, context.restrictedBranchId]);
     return Boolean(row);
 }
 
