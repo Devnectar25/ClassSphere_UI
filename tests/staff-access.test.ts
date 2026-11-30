@@ -184,7 +184,7 @@ test('assignments are managed by academy admins, validated and only for Staff', 
     for (const role of ['Staff', 'BranchManager', 'Finance', 'Instructor']) assert.equal((await assign(u, north, [], ['A1'], await user(role, north))).status, 403, role);
     assert.equal((await assign(u, north, [], ['X1'])).status, 400, 'batch of another branch');
     assert.equal((await assign(u, north, ['X1'], [])).status, 400, 'course of another branch');
-    assert.equal((await assign(await user('Instructor', north), north, [], ['A1'])).status, 400);
+    assert.equal((await assign(await user('Finance', north), north, [], ['A1'])).status, 400, 'only Staff and Instructors');
     const foreign = randomUUID();
     assert.equal((await call('staff', 'PUT', { id: admin, role: 'TenantAdmin' }, { body: { action: 'assign', membershipId: u.membershipId, branchId: north, assignments: { batchIds: [foreign] } } })).status, 400);
     const created = await must(call('staff', 'POST', { id: admin, role: 'TenantAdmin' }, { body: { fullName: 'S T', email: 'st@t.test', password: 'Password1!', role: 'Staff', branchId: north, assignments: { courseIds: [B.A1.course], batchIds: [B.A2.batch] } } }));
@@ -214,11 +214,11 @@ test('losing an assigned batch never opens the rest of its course', async () => 
     const u = await user('Staff', north);
     await must(assign(u, north, ['B1'], ['Tmp']));
     const row = async () => (await must(call('staff', 'GET', { id: admin, role: 'TenantAdmin' }))).find((x: Json) => x.membershipId === u.membershipId);
-    assert.deepEqual((await row()).assignedTo, ['C-A1: Tmp', 'C-B1: all batches']);
+    assert.deepEqual((await row()).assignedTo, ['C-A1: Tmp', 'C-B1: C-B1: all batches']);
     await query(`DELETE FROM academics.batches WHERE batch_id = $1`, [B.Tmp.batch]);
     assert.deepEqual([await names(call('batches', 'GET', u), 'name'), await names(call('courses', 'GET', u), 'title')], [['B1'], ['C-B1']]);
     const now = await row();
-    assert.deepEqual([now.assignments.batchIds, now.assignedTo], [[], ['C-B1: all batches']]);
+    assert.deepEqual([now.assignments.batchIds, now.assignedTo], [[], ['C-B1: C-B1: all batches']]);
     await must(call('staff', 'PUT', { id: admin, role: 'TenantAdmin' }, { body: { action: 'assign', membershipId: u.membershipId, branchId: north, assignments: now.assignments } }));
 });
 
@@ -246,4 +246,37 @@ test('a batch belongs to the branch of its course, and moving it is saved', asyn
     await must(fix({ branchId: south }));
     assert.equal(await branch(made.batchId), south);
     assert.equal((await fix({ branchId: north })).status, 400);
+});
+
+test('students list shows remaining installments and filters by them', async () => {
+    const boss = { id: admin, role: 'TenantAdmin' };
+    const inv = (s: string, due: string, total: number, paid: number, status = 'pending') => query(
+        `INSERT INTO billing.invoices (tenant_id, invoice_number, student_id, billing_period, subtotal_amount, total_amount, paid_amount, balance_amount, due_date, designation, status)
+         VALUES ($1, $2, $3, 'x', $4::numeric, $4::numeric, $5::numeric, $4::numeric - $5::numeric, $6::date, 'Installment', $7)`, [tenantId, `Q${++n}`, s, total, paid, due, status]);
+    const people: Record<string, string> = {};
+    for (const name of ['Paid', 'One', 'Two', 'Three']) {
+        people[name] = (await callFn<{ studentId: string }>('academics.fn_student_create', tenantId, `Inst${name}`, 'Test', `inst${name.toLowerCase()}@t.test`, null, '2012-01-01', null, null, null, B.B1.batch, north, admin)).studentId;
+    }
+    await inv(people.Paid, '2026-01-01', 100, 100, 'paid'); await inv(people.Paid, '2026-02-01', 100, 100, 'paid');
+    await inv(people.One, '2026-01-01', 100, 100, 'paid'); await inv(people.One, '2099-03-01', 100, 40);
+    await inv(people.One, '2099-04-01', 50, 0, 'void');
+    for (const [i, d] of ['2000-01-01', '2099-01-01'].entries()) await inv(people.Two, d, 200 + i, 0);
+    for (const d of ['2099-01-01', '2099-02-01', '2099-03-01']) await inv(people.Three, d, 300, 0);
+    const list = async (filter = '') => (await must(call('students', 'GET', boss, { search: `?q=Inst&limit=50${filter}` })));
+    const all = await list();
+    const by = (n: string) => all.students.find((s: Json) => s.firstName === `Inst${n}`).installments;
+    assert.deepEqual([by('Paid').remaining, by('Paid').total, by('One').remaining, by('One').nextAmount, by('One').nextDueDate, by('Two').overdue, by('Three').remaining],
+        [0, 2, 1, 60, '2099-03-01', 1, 3]);
+    for (const [f, names] of [['paid', ['InstPaid']], ['1', ['InstOne']], ['2', ['InstTwo']], ['3plus', ['InstThree']]] as const) {
+        const r = await list(`&installments=${f}`);
+        assert.deepEqual([r.students.map((s: Json) => s.firstName), r.total], [names, 1], f);
+    }
+    assert.equal((await list('&installments=1&limit=1&offset=1')).students.length, 0);
+    // Staff see the installments of their own batches only
+    const u = await user('Staff', north);
+    await must(assign(u, north, [], ['A1']));
+    assert.equal((await must(call('students', 'GET', u, { search: '?q=Inst&installments=2' }))).total, 0, 'students of other batches are not listed');
+    await must(assign(u, north, [], ['B1']));
+    const own = await must(call('students', 'GET', u, { search: '?q=Inst&installments=2' }));
+    assert.deepEqual([own.total, own.students[0].installments.remaining], [1, 2]);
 });

@@ -12,3 +12,4 @@ UPDATE tenant.branches b
 SET head_name = u.full_name
 FROM identity_app.users u
 WHERE b.head_user_id = u.user_id AND b.head_name IS NULL;
+

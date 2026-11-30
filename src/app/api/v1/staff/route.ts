@@ -5,7 +5,7 @@ import { authorize } from '@/lib/api/context';
 import { ok, fail, problem } from '@/lib/api/respond';
 import { readAssignments, type StaffAssignments } from '@/lib/api/scope';
 import { billingError as ruleError, writeAudit } from '@/lib/billing/credit-ledger';
-import { syncBranchManager } from '../branches/route';
+import { syncBranchManager } from '@/app/api/v1/branches/route';
 
 /** Courses and batches of a Staff user; they must exist in the academy and, with a branch, belong to it. */
 async function checkAssignments(tenantId: string, branchId: string | null, a: StaffAssignments) {
