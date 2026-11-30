@@ -5,7 +5,7 @@ import Modal from '@/components/Modal';
 import BadgeList from '@/components/BadgeList';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import { useState, useRef, useEffect, useMemo } from 'react';
-import { Search, Phone, Users, UserCheck, UserX, Clock, ChevronLeft, ChevronRight, Plus, Pencil, Upload, Camera, ArrowRight, ArrowLeft, Check, Copy, Send, UserPlus, MapPin, Calendar as CalendarIcon, X, Eye, BookOpen, GraduationCap, DollarSign, AlertCircle, Building, Mail, CheckCircle, Shield, ArrowRightLeft, AlertTriangle, Building2, Filter, Award, CheckCircle2 } from 'lucide-react';
+import { Search, Phone, Users, UserCheck, UserX, Clock, ChevronLeft, ChevronRight, Plus, Pencil, Upload, Camera, ArrowRight, ArrowLeft, Check, Copy, Send, UserPlus, MapPin, Calendar as CalendarIcon, X, Eye, BookOpen, GraduationCap, DollarSign, AlertCircle, Building, Mail, CheckCircle, Shield, ArrowRightLeft, AlertTriangle, Building2, Filter, Award, CheckCircle2, Receipt } from 'lucide-react';
 import { api, useApi, formatDate, formatMoney, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
@@ -31,6 +31,8 @@ interface Student {
     guardianName: string | null;
     feeStatus: string;
     createdAt: string;
+    /** From the student's invoices: installments paid, still to pay and overdue */
+    installments?: { total: number; paid: number; remaining: number; overdue: number; nextDueDate: string | null; nextAmount: number | null; balance: number } | null;
 }
 
 interface StudentCourseEnrollment {
@@ -233,6 +235,7 @@ export default function StudentsPage() {
     const [branchFilter, setBranchFilter] = useState<string>('all');
     const [courseFilter, setCourseFilter] = useState<string>('all');
     const [batchFilter, setBatchFilter] = useState<string>('all');
+    const [installmentFilter, setInstallmentFilter] = useState<string>('all');
     const [offset, setOffset] = useState(0);
     const [showAdd, setShowAdd] = useState(false);
     const [form, setForm] = useState(emptyForm);
@@ -744,6 +747,7 @@ export default function StudentsPage() {
     if (branchFilter !== 'all') query.set('branchId', branchFilter);
     if (courseFilter !== 'all') query.set('courseId', courseFilter);
     if (batchFilter !== 'all') query.set('batchId', batchFilter);
+    if (installmentFilter !== 'all') query.set('installments', installmentFilter);
 
     const { data, error, reload } = useApi<StudentSearch>(`/students?${query}`);
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; tuitionAmount?: number; branchId?: string | null; isActive?: boolean; durationMonths?: number | null; startDate?: string | null }>>('/courses');
@@ -818,10 +822,11 @@ export default function StudentsPage() {
         setBranchFilter('all');
         setCourseFilter('all');
         setBatchFilter('all');
+        setInstallmentFilter('all');
         setOffset(0);
     };
 
-    const hasActiveFilters = branchFilter !== 'all' || courseFilter !== 'all' || batchFilter !== 'all';
+    const hasActiveFilters = branchFilter !== 'all' || courseFilter !== 'all' || batchFilter !== 'all' || installmentFilter !== 'all';
 
     const openProfile = (student: Student) => {
         setViewingStudent(student);
@@ -835,7 +840,7 @@ export default function StudentsPage() {
             branchId: student.branchId || availableBranchesList[0]?.branchId || '',
             courseId: '',
             batchId: '',
-            enrollmentDate: new Date().toISOString().split('T')[0],
+            enrollmentDate: dateInDays(),
             feePlanId: '',
             feeStatus: 'pending',
             feeAmount: '',
@@ -972,7 +977,7 @@ export default function StudentsPage() {
             destinationBranchId: enr.branchId || availableBranchesList[0]?.branchId || '',
             destinationCourseId: enr.courseId,
             destinationBatchId: '',
-            transferDate: new Date().toISOString().split('T')[0],
+            transferDate: dateInDays(),
             transferReason: 'Student Request / Preference',
             remarks: '',
             waiveOldOutstanding: false,
@@ -1252,7 +1257,7 @@ export default function StudentsPage() {
                             ? feePlanForm.installments
                             : [{
                                 installmentNumber: 1,
-                                dueDate: new Date().toISOString().split('T')[0],
+                                dueDate: dateInDays(),
                                 amount: feePlanForm.finalFee,
                                 designation: 'One-Time Tuition Fee'
                             }],
@@ -1912,6 +1917,25 @@ export default function StudentsPage() {
                                 ))}
                             </select>
                         </div>
+                        <div style={{
+                            display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0 10px', height: '34px', borderRadius: '8px',
+                            border: `1px solid ${installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
+                            background: installmentFilter !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)', transition: 'all 0.15s ease'
+                        }}>
+                            <Receipt size={13} color={installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                            <select
+                                value={installmentFilter}
+                                onChange={e => { setInstallmentFilter(e.target.value); setOffset(0); }}
+                                style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: '12.5px', fontWeight: installmentFilter !== 'all' ? 600 : 500, color: installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)', cursor: 'pointer' }}
+                                aria-label="Filter students by remaining installments"
+                            >
+                                <option value="all">All Installments</option>
+                                <option value="paid">Fully paid</option>
+                                <option value="1">1 installment remaining</option>
+                                <option value="2">2 installments remaining</option>
+                                <option value="3plus">3 or more remaining</option>
+                            </select>
+                        </div>
 
                         {/* Active filter count & Reset button */}
                         {hasActiveFilters && (
@@ -2151,6 +2175,22 @@ export default function StudentsPage() {
                                                             <span style={{ fontSize: '11px', fontWeight: 500, padding: '3px 8px', borderRadius: '6px', background: 'var(--cs-surface-2)', color: 'var(--cs-text-muted)', border: '1px solid var(--cs-border)' }}>
                                                                 —
                                                             </span>
+                                                        )}
+                                                        {s.installments && s.installments.total > 0 && (
+                                                            <div style={{ fontSize: '11px', marginTop: '5px', lineHeight: 1.35, color: 'var(--cs-text-secondary)', whiteSpace: 'nowrap' }}>
+                                                                {s.installments.remaining === 0 ? (
+                                                                    <span style={{ color: '#059669', fontWeight: 600 }}>All {s.installments.total} paid</span>
+                                                                ) : (
+                                                                    <>
+                                                                        <div style={{ fontWeight: 700, color: s.installments.overdue > 0 ? '#DC2626' : 'var(--cs-text-primary)' }}>
+                                                                            {s.installments.remaining} of {s.installments.total} remaining
+                                                                        </div>
+                                                                        <div style={{ color: s.installments.overdue > 0 ? '#DC2626' : 'var(--cs-text-muted)' }}>
+                                                                            {s.installments.overdue > 0 ? `${s.installments.overdue} overdue · ` : 'Next '}{formatDate(s.installments.nextDueDate)}{s.installments.nextAmount !== null ? ` · ${formatMoney(s.installments.nextAmount, currency)}` : ''}
+                                                                        </div>
+                                                                    </>
+                                                                )}
+                                                            </div>
                                                         )}
                                                     </td>
 
@@ -2618,7 +2658,7 @@ export default function StudentsPage() {
                                         <input
                                             className="cs-input"
                                             type="date"
-                                            max={new Date().toISOString().split('T')[0]}
+                                            max={dateInDays()}
                                             value={form.dateOfBirth}
                                             onChange={handleFieldChange('dateOfBirth')}
                                             onBlur={handleBlur('dateOfBirth')}
@@ -3861,7 +3901,7 @@ export default function StudentsPage() {
                                             branchId: viewingStudent.branchId || availableBranchesList[0]?.branchId || '',
                                             courseId: '',
                                             batchId: '',
-                                            enrollmentDate: new Date().toISOString().split('T')[0],
+                                            enrollmentDate: dateInDays(),
                                             feePlanId: '',
                                             feeStatus: 'pending',
                                             feeAmount: '',
