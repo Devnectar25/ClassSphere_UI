@@ -257,16 +257,20 @@ export default function TestsPage() {
 }
 
 function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onScheduled: () => void }) {
-    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; courseTitle: string }>>('/batches');
-    const { data: courses } = useApi<Array<{ courseId: string; title: string; code?: string; subjects: Array<{ subjectId: string; name: string }> }>>('/courses');
+    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; courseTitle: string }>>('/batches?branchId=all');
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; code?: string; subjects: Array<{ subjectId: string; name: string }> }>>('/courses?branchId=all');
     const [selectedCourseId, setSelectedCourseId] = useState('');
     const [form, setForm] = useState({ batchId: '', title: '', testType: TEST_TYPES[0], testDate: new Date().toISOString().split('T')[0] });
     const [maxMarks, setMaxMarks] = useState<Record<string, string>>({});
     const [error, setError] = useState<string | null>(null);
 
     // Filter batches by the selected course
+    const selectedCourse = courses?.find(c => c.courseId === selectedCourseId);
     const filteredBatches = selectedCourseId
-        ? (batches?.filter(b => b.courseId === selectedCourseId) ?? [])
+        ? (batches?.filter(b =>
+            b.courseId === selectedCourseId ||
+            (!b.courseId && selectedCourse && b.courseTitle?.toLowerCase() === selectedCourse.title.toLowerCase())
+        ) ?? [])
         : [];
 
     const batch = batches?.find(b => b.batchId === form.batchId);

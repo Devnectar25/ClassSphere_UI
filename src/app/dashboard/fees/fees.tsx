@@ -1094,7 +1094,7 @@ export default function FeesPage() {
                     </div>
                 )}
 
-                {activeTab === 'transfers' ? null : !data ? <PageState error={error} /> : (
+                {(activeTab === 'transfers' || activeTab === 'overdue') ? null : !data ? <PageState error={error} /> : (
                     <>
                         {activeTab === 'plans' && (
                             <>
@@ -1574,20 +1574,52 @@ export default function FeesPage() {
                         </div>
                     </>
                 )}
+                    </>
+                )}
 
                 {activeTab === 'overdue' && (
+                    !overdueData ? <PageState error={overdueError} /> : (
                     <div>
                         {/* Overdue KPI Cards */}
                         {(() => {
-                            const overdueList = (overdueData?.items || []).filter(item => {
+                            const normalizeOverdueItem = (raw: OverdueItem | Record<string, unknown>): OverdueItem => {
+                                const r = raw as Record<string, unknown>;
+                                return {
+                                    invoice_id: String(r.invoice_id ?? r.invoiceId ?? ''),
+                                    invoice_number: String(r.invoice_number ?? r.invoiceNumber ?? ''),
+                                    student_id: String(r.student_id ?? r.studentId ?? ''),
+                                    student_name: String(r.student_name ?? r.studentName ?? ''),
+                                    student_email: (r.student_email ?? r.studentEmail) as string | undefined,
+                                    student_phone: (r.student_phone ?? r.studentPhone) as string | undefined,
+                                    branch_id: (r.branch_id ?? r.branchId) as string | undefined,
+                                    branch_name: (r.branch_name ?? r.branchName) as string | undefined,
+                                    course_id: (r.course_id ?? r.courseId) as string | undefined,
+                                    course_name: (r.course_name ?? r.courseName) as string | undefined,
+                                    batch_id: (r.batch_id ?? r.batchId) as string | undefined,
+                                    batch_name: (r.batch_name ?? r.batchName) as string | undefined,
+                                    billing_period: String(r.billing_period ?? r.billingPeriod ?? ''),
+                                    designation: String(r.designation ?? ''),
+                                    original_amount: Number(r.original_amount ?? r.originalAmount ?? 0),
+                                    late_fee_amount: Number(r.late_fee_amount ?? r.lateFeeAmount ?? 0),
+                                    paid_amount: Number(r.paid_amount ?? r.paidAmount ?? 0),
+                                    balance_amount: Number(r.balance_amount ?? r.balanceAmount ?? 0),
+                                    due_date: String(r.due_date ?? r.dueDate ?? ''),
+                                    days_overdue: Number(r.days_overdue ?? r.daysOverdue ?? 0),
+                                    overdue_status: (r.overdue_status ?? r.overdueStatus ?? 'overdue') as OverdueItem['overdue_status'],
+                                    status: String(r.status ?? ''),
+                                    waived_reason: (r.waived_reason ?? r.waivedReason) as string | null | undefined,
+                                    waived_at: (r.waived_at ?? r.waivedAt) as string | null | undefined,
+                                };
+                            };
+                            const overdueList = (overdueData?.items || []).map(normalizeOverdueItem).filter(item => {
                                 if (selectedBranch && item.branch_id !== selectedBranch) return false;
                                 if (selectedCourse && item.course_id !== selectedCourse) return false;
                                 if (selectedBatch && item.batch_id !== selectedBatch) return false;
                                 if (minDaysFilter && item.days_overdue < Number(minDaysFilter)) return false;
                                 if (overdueSearch.trim()) {
                                     const q = overdueSearch.toLowerCase();
-                                    return item.student_name.toLowerCase().includes(q) ||
-                                        item.invoice_number.toLowerCase().includes(q) ||
+                                    return (item.student_name || '').toLowerCase().includes(q) ||
+                                        (item.invoice_number || '').toLowerCase().includes(q) ||
                                         Boolean(item.student_phone && item.student_phone.includes(q));
                                 }
                                 return true;
@@ -1764,7 +1796,7 @@ export default function FeesPage() {
                                                                                 {initials(inv.student_name)}
                                                                             </div>
                                                                             <div>
-                                                                                <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{inv.student_name}</div>
+                                                                                <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{inv.student_name || '—'}</div>
                                                                                 {inv.student_phone && (
                                                                                     <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{inv.student_phone}</div>
                                                                                 )}
@@ -1849,8 +1881,7 @@ export default function FeesPage() {
                             );
                         })()}
                     </div>
-                )}
-                    </>
+                    )
                 )}
             </div>
 

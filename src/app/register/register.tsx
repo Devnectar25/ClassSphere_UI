@@ -697,7 +697,7 @@ export default function RegisterPage() {
 
                     {/* ─── Header: Modern Stepper & Titles ─── */}
                     <div className="reg-head" style={{ padding: '24px 44px 18px', borderBottom: '1px solid #F1F5F9', background: '#FFFFFF' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', maxWidth: '380px', margin: '0 auto' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', maxWidth: '416px', paddingRight: '36px', margin: '0 auto' }}>
                             {steps.map((s, i) => {
                                 const isCompleted = i < step;
                                 const isActive = i === step;
@@ -1026,22 +1026,19 @@ export default function RegisterPage() {
                                     <label className="cs-label" id="reg-category-label" style={{ fontWeight: 600, fontSize: '12.5px', color: '#334155', marginBottom: '4px' }}>
                                         Class Category <span style={{ color: '#EF4444' }}>*</span>
                                     </label>
-                                    <div style={{ position: 'relative' }}>
-                                        <Sparkles size={16} style={{ position: 'absolute', left: '13px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', pointerEvents: 'none' }} />
-                                        <select
-                                            id="reg-category"
-                                            className="cs-input reg-native-select"
-                                            aria-labelledby="reg-category-label"
-                                            value={form.academyType}
-                                            onChange={handleFieldChange('academyType')}
-                                            style={{
-                                                ...getFieldInputStyle('academyType', true),
-                                                cursor: 'pointer',
-                                            }}
-                                        >
-                                            {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                                        </select>
-                                    </div>
+                                    <select
+                                        id="reg-category"
+                                        className="cs-input reg-native-select"
+                                        aria-labelledby="reg-category-label"
+                                        value={form.academyType}
+                                        onChange={handleFieldChange('academyType')}
+                                        style={{
+                                            ...getFieldInputStyle('academyType', false),
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                                    </select>
                                     {touched.academyType && fieldErrors.academyType && (
                                         <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
                                             <AlertCircle size={12} style={{ flexShrink: 0 }} />
