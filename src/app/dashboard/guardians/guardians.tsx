@@ -431,56 +431,6 @@ function GuardiansContent() {
                                 <option value="overdue">Overdue</option>
                             </select>
 
-                            {/* Login Filter Select */}
-                            <select
-                                className="cs-input"
-                                style={{
-                                    height: '38px',
-                                    fontSize: '12.5px',
-                                    fontWeight: 600,
-                                    padding: '0 12px',
-                                    width: 'auto',
-                                    borderRadius: '10px',
-                                    background: 'var(--cs-surface-2)',
-                                    border: '1px solid var(--cs-border)',
-                                    color: 'var(--cs-text-primary)',
-                                    cursor: 'pointer'
-                                }}
-                                value={loginParam}
-                                onChange={e => updateQueryParams({ login: e.target.value })}
-                            >
-                                <option value="all">Login: All</option>
-                                <option value="active">Active</option>
-                                <option value="invited">Invite sent</option>
-                                <option value="none">No login</option>
-                            </select>
-
-                            {/* Batch Filter Select */}
-                            {batches && batches.length > 0 && (
-                                <select
-                                    className="cs-input"
-                                    style={{
-                                        height: '38px',
-                                        fontSize: '12.5px',
-                                        fontWeight: 600,
-                                        padding: '0 12px',
-                                        width: 'auto',
-                                        borderRadius: '10px',
-                                        background: 'var(--cs-surface-2)',
-                                        border: '1px solid var(--cs-border)',
-                                        color: 'var(--cs-text-primary)',
-                                        cursor: 'pointer'
-                                    }}
-                                    value={batchParam}
-                                    onChange={e => updateQueryParams({ batch: e.target.value })}
-                                >
-                                    <option value="all">Batch: All</option>
-                                    {batches.map(b => (
-                                        <option key={b.batchId} value={b.batchId}>{b.name}</option>
-                                    ))}
-                                </select>
-                            )}
-
                             {(searchQuery || payerParam !== 'all' || loginParam !== 'all' || batchParam !== 'all' || statParam !== 'all') && (
                                 <button
                                     type="button"

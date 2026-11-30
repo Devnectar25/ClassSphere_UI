@@ -97,6 +97,16 @@ export function formatDate(value: string | null | undefined) {
     return value ? new Date(value).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 }
 
-export function initials(name: string) {
-    return name.split(' ').filter(w => !/\.$/.test(w)).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+export function initials(name: string | null | undefined) {
+    if (!name || typeof name !== 'string') return '?';
+    return (
+        name
+            .trim()
+            .split(/\s+/)
+            .filter(w => w && !/\.$/.test(w))
+            .map(w => w[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase() || '?'
+    );
 }

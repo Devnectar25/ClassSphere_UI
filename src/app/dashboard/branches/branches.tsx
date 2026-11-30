@@ -547,6 +547,28 @@ export default function BranchesPage() {
                                             Manage this branch
                                         </button>
 
+                                        {isCurrentScope && (
+                                            <button
+                                                type="button"
+                                                className="btn-secondary"
+                                                onClick={handleClearBranchFilter}
+                                                title="Cancel active branch view (show all branches)"
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: '4px',
+                                                    fontSize: '12px',
+                                                    height: '36px',
+                                                    padding: '0 12px',
+                                                    fontWeight: 600,
+                                                    color: 'var(--cs-text-secondary)'
+                                                }}
+                                            >
+                                                <X size={13} /> Cancel
+                                            </button>
+                                        )}
+
                                         {canManage && (
                                             <button
                                                 type="button"

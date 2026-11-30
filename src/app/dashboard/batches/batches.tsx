@@ -260,12 +260,10 @@ function BatchesContent() {
     const viewBranchId = session?.session.branchId ?? session?.selectedBranchId ?? null;
     const viewBranch = viewBranchId ? workspace?.branches.find(b => b.branchId === viewBranchId) : undefined;
     const branchOf = (courseId: string) => courses?.find(c => c.courseId === courseId)?.branchId ?? null;
-    const courseChoices = (courses ?? []).filter(c => !viewBranchId || !c.branchId || c.branchId === viewBranchId || c.courseId === batchForm.courseId);
+    const courseChoices = (courses ?? []).filter(c => !branchScoped || !c.branchId || c.branchId === session?.session.branchId || c.courseId === batchForm.courseId);
     // A course of one branch has its batches there; the stored branch of an older batch stays visible
     const courseBranchId = branchOf(batchForm.courseId);
-    const editedBatch = batchForm.batchId ? batches?.find(b => b.batchId === batchForm.batchId) : undefined;
-    const branchChoices = (workspace?.branches ?? []).filter(b => !courseBranchId || b.branchId === courseBranchId
-        || (editedBatch?.branchId === b.branchId && editedBatch?.courseId === batchForm.courseId));
+    const branchChoices = workspace?.branches ?? [];
     const branchMismatch = Boolean(courseBranchId && batchForm.branchId && batchForm.branchId !== courseBranchId);
 
     const openAddBatch = () => {
@@ -1249,7 +1247,14 @@ function BatchesContent() {
                                     className="cs-input"
                                     required
                                     value={batchForm.courseId}
-                                    onChange={e => setBatchForm({ ...batchForm, courseId: e.target.value, branchId: branchOf(e.target.value) ?? (batchForm.branchId || viewBranchId || '') })}
+                                    onChange={e => {
+                                        const newCourseId = e.target.value;
+                                        setBatchForm({
+                                            ...batchForm,
+                                            courseId: newCourseId,
+                                            branchId: branchOf(newCourseId) ?? (batchForm.branchId || viewBranchId || workspace?.branches?.[0]?.branchId || ''),
+                                        });
+                                    }}
                                 >
                                     <option value="">— Select Course —</option>
                                     {courseChoices.map(c => (
@@ -1265,7 +1270,17 @@ function BatchesContent() {
                                     disabled={branchScoped}
                                     style={branchScoped ? { background: 'var(--cs-surface-2)', cursor: 'not-allowed' } : {}}
                                     value={batchForm.branchId}
-                                    onChange={e => setBatchForm({ ...batchForm, branchId: e.target.value })}
+                                    onChange={e => {
+                                        const newBranchId = e.target.value;
+                                        const currentCourse = courses?.find(c => c.courseId === batchForm.courseId);
+                                        const currentCourseMatches = currentCourse && (!currentCourse.branchId || currentCourse.branchId === newBranchId);
+                                        const nextCourseId = currentCourseMatches
+                                            ? batchForm.courseId
+                                            : (courses?.find(c => c.branchId === newBranchId)?.courseId
+                                                ?? courses?.find(c => !c.branchId)?.courseId
+                                                ?? '');
+                                        setBatchForm({ ...batchForm, branchId: newBranchId, courseId: nextCourseId });
+                                    }}
                                 >
                                     {branchChoices.map(b => (
                                         <option key={b.branchId} value={b.branchId}>{b.name}</option>
