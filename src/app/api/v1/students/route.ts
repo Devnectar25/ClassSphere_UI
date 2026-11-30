@@ -4,7 +4,7 @@ import { generatePassword, hashPassword } from '@/lib/auth';
 import { authorize } from '@/lib/api/context';
 import { can } from '@/lib/auth';
 import { ok, fail, problem } from '@/lib/api/respond';
-import { requireAssignedBatch, requireStudentInScope, staffScope, studentIdsInScope } from '@/lib/api/scope';
+import { requireAssignedBatch, requireStudentInScope, staffScope, studentIdsInScope, invoiceIdsInScope } from '@/lib/api/scope';
 import { billingError, getCreditBalance, getEnrollment, getEnrollmentFinancials, parseAmount } from '@/lib/billing/credit-ledger';
 import { carryForwardShortfall } from '@/lib/billing/installment-carry';
 import { academyToday, assertInstallmentsWithinCourse, getBatchPeriod, getCoursePeriod } from '@/lib/billing/course-period';
@@ -19,6 +19,36 @@ import { calculateStudentCourseProgress } from '@/lib/academics/course-completio
  * Students Directory & Enrollment API — branch-scoped
  * Traceability: TDD Section 10.4, PLT-003, PLT-006
  */
+interface InstallmentSummary { total: number; paid: number; remaining: number; overdue: number; nextDueDate: string | null; nextAmount: number | null; balance: number }
+
+/** Installments of each student from the invoice records: how many are paid, still open and overdue, and the next one due. */
+async function installmentSummaries(tenantId: string, studentIds: string[], invoiceIds: Set<string> | null): Promise<Map<string, InstallmentSummary>> {
+    if (studentIds.length === 0) return new Map();
+    const rows = await query<{ student_id: string; total: number; remaining: number; overdue: number; next_due: string | null; next_amount: string | null; balance: string }>(
+        `SELECT student_id, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE balance_amount > 0)::int AS remaining,
+                COUNT(*) FILTER (WHERE balance_amount > 0 AND due_date < $4::date)::int AS overdue,
+                (MIN(due_date) FILTER (WHERE balance_amount > 0))::text AS next_due,
+                ((array_agg(balance_amount ORDER BY due_date, installment_number NULLS LAST) FILTER (WHERE balance_amount > 0))[1])::text AS next_amount,
+                COALESCE(SUM(balance_amount) FILTER (WHERE balance_amount > 0), 0)::text AS balance
+         FROM billing.invoices
+         WHERE tenant_id = $1 AND student_id = ANY($2::uuid[]) AND status NOT IN ('void', 'cancelled', 'waived') AND waived_at IS NULL
+           AND ($3::uuid[] IS NULL OR invoice_id = ANY($3::uuid[]))
+         GROUP BY student_id`,
+        [tenantId, studentIds, invoiceIds ? [...invoiceIds] : null, await academyToday({ query }, tenantId)]);
+    return new Map(rows.map(r => [r.student_id, {
+        total: r.total, paid: r.total - r.remaining, remaining: r.remaining, overdue: r.overdue, nextDueDate: r.next_due,
+        nextAmount: r.next_amount === null ? null : Number(r.next_amount), balance: Number(r.balance),
+    }]));
+}
+
+/** ?installments=paid | 1 | 2 | 3plus */
+function matchesInstallments(filter: string, summary: InstallmentSummary | undefined) {
+    const remaining = summary?.remaining ?? 0;
+    if (filter === 'paid') return Boolean(summary && summary.total > 0 && remaining === 0);
+    if (filter === '3plus') return remaining >= 3;
+    return remaining === Number(filter);
+}
+
 export async function GET(req: NextRequest) {
     const context = await authorize(req, 'students.read');
     if (context instanceof Response) return context;
@@ -386,9 +416,12 @@ export async function GET(req: NextRequest) {
     const batchParam = searchParams.get('batchId');
     const effectiveBatch = (batchParam && batchParam !== 'all') ? batchParam : null;
 
+    const installmentFilter = ['paid', '1', '2', '3plus'].includes(searchParams.get('installments') ?? '') ? searchParams.get('installments')! : null;
+
     try {
         const allowed = await studentIdsInScope(context);
         const scope = await staffScope(context);
+        const ownInvoices = await invoiceIdsInScope(context);
         if (allowed && scope) {
             // Staff: the same search, limited to the students of their batches
             const found = await callFn<{ students: Array<{ studentId: string; status: string }> }>('academics.fn_student_search',
@@ -397,7 +430,9 @@ export async function GET(req: NextRequest) {
                 effectiveBatch && scope.batchIds.includes(effectiveBatch) ? effectiveBatch : effectiveBatch ? '00000000-0000-0000-0000-000000000000' : null);
             const mine = found.students.filter(s => allowed.has(s.studentId));
             const status = searchParams.get('status');
-            const listed = status ? mine.filter(s => s.status === status) : mine;
+            const byStatus = status ? mine.filter(s => s.status === status) : mine;
+            const all = installmentFilter ? await installmentSummaries(context.tenantId, byStatus.map(s => s.studentId), ownInvoices) : null;
+            const listed = all ? byStatus.filter(s => matchesInstallments(installmentFilter!, all.get(s.studentId))) : byStatus;
             const statusCounts: Record<string, number> = {};
             for (const s of mine) statusCounts[s.status] = (statusCounts[s.status] ?? 0) + 1;
             const page = listed.slice(offset, offset + limit);
@@ -405,15 +440,29 @@ export async function GET(req: NextRequest) {
                 `SELECT e.student_id, string_agg(DISTINCT b.name, ', ' ORDER BY b.name) AS names FROM academics.enrollments e JOIN academics.batches b ON b.batch_id = e.batch_id
                  WHERE e.tenant_id = $1 AND e.student_id = ANY($2::uuid[]) AND e.batch_id = ANY($3::uuid[]) AND e.status IN ('enrolled', 'confirmed', 'active', 'approved') GROUP BY e.student_id`,
                 [context.tenantId, page.map(s => s.studentId), scope.batchIds])).map(r => [r.student_id, r.names]));
+            const summaries = all ?? await installmentSummaries(context.tenantId, page.map(s => s.studentId), ownInvoices);
             const res = ok(context, {
-                total: listed.length, limit, offset, statusCounts, students: page.map(s => ({ ...s, batches: names.get(s.studentId) ?? null })),
+                total: listed.length, limit, offset, statusCounts, students: page.map(s => ({ ...s, batches: names.get(s.studentId) ?? null, installments: summaries.get(s.studentId) ?? null })),
             }) as NextResponse;
             res.headers.set('X-Total-Count', String(listed.length));
             return res;
         }
-        const result = await callFn<{ total: number }>('academics.fn_student_search',
-            context.tenantId, effectiveBranch, searchParams.get('q') || null, searchParams.get('status') || null, limit, offset, effectiveCourse, effectiveBatch);
-        const res = ok(context, result) as NextResponse;
+        type Found = { total: number; students: Array<{ studentId: string }> };
+        const search = (lim: number, off: number) => callFn<Found>('academics.fn_student_search',
+            context.tenantId, effectiveBranch, searchParams.get('q') || null, searchParams.get('status') || null, lim, off, effectiveCourse, effectiveBatch);
+        let result: Found;
+        if (installmentFilter) {
+            // Filtered on the invoice records, so the whole result is read and paged here
+            const found = await search(100000, 0);
+            const summaries = await installmentSummaries(context.tenantId, found.students.map(s => s.studentId), null);
+            const matching = found.students.filter(s => matchesInstallments(installmentFilter, summaries.get(s.studentId)));
+            result = { ...found, total: matching.length, students: matching.slice(offset, offset + limit).map(s => ({ ...s, installments: summaries.get(s.studentId) ?? null })) };
+        } else {
+            const found = await search(limit, offset);
+            const summaries = await installmentSummaries(context.tenantId, found.students.map(s => s.studentId), null);
+            result = { ...found, students: found.students.map(s => ({ ...s, installments: summaries.get(s.studentId) ?? null })) };
+        }
+        const res = ok(context, { ...result, limit, offset }) as NextResponse;
         res.headers.set('X-Total-Count', String(result.total));
         return res;
     } catch (err) {

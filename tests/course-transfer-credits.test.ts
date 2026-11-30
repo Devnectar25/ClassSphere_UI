@@ -109,7 +109,7 @@ async function transfer(studentId: string, from: Course, to: Course, extra: Json
     return call(students.POST, 'POST', role, {
         body: {
             action: 'transfer-course', studentId, currentEnrollmentId: enrollment_id, destinationBranchId: branchId, destinationCourseId: to.courseId,
-            destinationBatchId: to.batchId, transferDate: new Date().toISOString().slice(0, 10), transferReason: 'Test transfer', ...extra,
+            destinationBatchId: to.batchId, transferDate: local(0), transferReason: 'Test transfer', ...extra,
             ...(extra.review ? { review: reasoned(extra.review) } : {}),
         },
     });
