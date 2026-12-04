@@ -26,6 +26,7 @@ interface Student {
     enrollmentNumber: string;
     status: string;
     batches: string | null;
+    courses?: string | null;
     branchId?: string | null;
     branchName: string | null;
     guardianName: string | null;
@@ -63,6 +64,17 @@ interface StudentCourseEnrollment {
     remarks?: string | null;
     transferredAt?: string | null;
     academicProgress?: any;
+    subjects?: Array<{
+        enrollmentSubjectId: string;
+        subjectId: string;
+        subjectName: string;
+        subjectFee: number;
+        status: 'active' | 'withdrawn' | 'completed';
+        withdrawnAt?: string | null;
+        withdrawalReason?: string | null;
+        withdrawalStatus?: string | null;
+        refundAmount?: number;
+    }>;
 }
 
 interface CourseTransferHistoryRecord {
@@ -313,6 +325,10 @@ export default function StudentsPage() {
     // Fees of a student with installments or payments are managed under Fees & Plans, not by this form
     const [editFeeLocked, setEditFeeLocked] = useState(false);
 
+    const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
+    const [addingSubjectsFor, setAddingSubjectsFor] = useState<StudentCourseEnrollment | null>(null);
+    const [withdrawingSubject, setWithdrawingSubject] = useState<{ enrollment: StudentCourseEnrollment; subject: NonNullable<StudentCourseEnrollment['subjects']>[number] } | null>(null);
+
     // Student Profile & Course Enrollment State
     const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
     const [showAddCourse, setShowAddCourse] = useState(false);
@@ -324,6 +340,7 @@ export default function StudentsPage() {
         feePlanId: '',
         feeStatus: 'pending',
         feeAmount: '',
+        selectedSubjectIds: [] as string[],
     });
     const [addCourseSaving, setAddCourseSaving] = useState(false);
     const [addCourseError, setAddCourseError] = useState<string | null>(null);
@@ -672,7 +689,14 @@ export default function StudentsPage() {
             // Initialize Fee Plan for selected course
             const selectedCourse = courses?.find(c => c.courseId === form.courseId);
             const selectedBatch = batches?.find(b => b.batchId === form.batchId);
-            const actualTuition = Number(selectedCourse?.tuitionAmount || selectedBatch?.tuitionAmount || 0);
+            const courseSubjects = selectedCourse?.subjects ?? [];
+            const hasSubjectFees = courseSubjects.some(s => Number(s.feeAmount || 0) > 0);
+            const subjectTotal = courseSubjects
+                .filter(s => selectedSubjectIds.includes(s.subjectId))
+                .reduce((sum, s) => sum + Number(s.feeAmount || 0), 0);
+            const actualTuition = (hasSubjectFees && courseSubjects.length > 0)
+                ? subjectTotal
+                : Number(selectedCourse?.tuitionAmount || selectedBatch?.tuitionAmount || 0);
 
             setFeePlanForm(prev => {
                 const fee = actualTuition > 0 ? actualTuition : (Number(prev.courseFee) || 0);
@@ -711,6 +735,7 @@ export default function StudentsPage() {
         setShowAdd(false);
         setStep(1);
         setForm(emptyForm);
+        setSelectedSubjectIds([]);
         setPhotoPreview(null);
         setPhotoError(null);
         setFieldErrors({});
@@ -750,7 +775,7 @@ export default function StudentsPage() {
     if (installmentFilter !== 'all') query.set('installments', installmentFilter);
 
     const { data, error, reload } = useApi<StudentSearch>(`/students?${query}`);
-    const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; tuitionAmount?: number; branchId?: string | null; isActive?: boolean; durationMonths?: number | null; startDate?: string | null }>>('/courses');
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; tuitionAmount?: number; branchId?: string | null; isActive?: boolean; durationMonths?: number | null; startDate?: string | null; subjects?: Array<{ subjectId: string; name: string; feeAmount?: number }> }>>('/courses');
     const { data: batches } = useApi<Array<{ batchId: string; name: string; courseTitle?: string; courseId?: string; tuitionAmount?: number; branchId?: string; branchName?: string; capacity?: number; enrolledCount?: number; status?: string; startDate?: string | null; endDate?: string | null }>>('/batches?branchId=all');
     const { data: branchesApi } = useApi<Array<{ branchId: string; name: string; code?: string }>>('/branches');
     const { data: feeStructure } = useApi<{ feePlans: Array<{ planId: string; name: string; courseId?: string; discountPercent?: number; isActive?: boolean }> }>(!!viewingStudent ? '/fees' : null);
@@ -844,6 +869,7 @@ export default function StudentsPage() {
             feePlanId: '',
             feeStatus: 'pending',
             feeAmount: '',
+            selectedSubjectIds: [],
         });
     };
 
@@ -855,18 +881,38 @@ export default function StudentsPage() {
             batchId: '',
             feePlanId: '',
             feeAmount: '',
+            selectedSubjectIds: [],
         }));
         setAddCourseError(null);
     };
 
+    const computeCourseFeeFromSubjects = (courseId: string, subjectIds: string[], feePlanId?: string) => {
+        const selCourse = courses?.find(c => c.courseId === courseId);
+        const subs = selCourse?.subjects ?? [];
+        const hasSubjectFees = subs.some(s => Number(s.feeAmount || 0) > 0);
+        let amount = hasSubjectFees
+            ? subs.filter(s => subjectIds.includes(s.subjectId)).reduce((sum, s) => sum + Number(s.feeAmount || 0), 0)
+            : (selCourse?.tuitionAmount ? Number(selCourse.tuitionAmount) : 0);
+        if (feePlanId) {
+            const plan = feeStructure?.feePlans?.find(p => p.planId === feePlanId);
+            if (plan?.discountPercent && Number(plan.discountPercent) > 0 && amount > 0) {
+                amount = Math.round(amount * (1 - Number(plan.discountPercent) / 100));
+            }
+        }
+        return amount;
+    };
+
     const handleAddCourseCourseChange = (newCourseId: string) => {
         const selCourse = courses?.find(c => c.courseId === newCourseId);
+        const allSubjectIds = (selCourse?.subjects ?? []).map(s => s.subjectId);
+        const amount = computeCourseFeeFromSubjects(newCourseId, allSubjectIds);
         setAddCourseForm(f => ({
             ...f,
             courseId: newCourseId,
             batchId: '',
             feePlanId: '',
-            feeAmount: selCourse?.tuitionAmount ? String(selCourse.tuitionAmount) : '',
+            selectedSubjectIds: allSubjectIds,
+            feeAmount: amount > 0 ? String(amount) : '',
         }));
         setAddCourseError(null);
     };
@@ -877,12 +923,7 @@ export default function StudentsPage() {
     };
 
     const handleAddCourseFeePlanChange = (newFeePlanId: string) => {
-        const plan = feeStructure?.feePlans?.find(p => p.planId === newFeePlanId);
-        const selCourse = courses?.find(c => c.courseId === addCourseForm.courseId);
-        let amount = selCourse?.tuitionAmount ? Number(selCourse.tuitionAmount) : 0;
-        if (plan?.discountPercent && Number(plan.discountPercent) > 0 && amount > 0) {
-            amount = Math.round(amount * (1 - Number(plan.discountPercent) / 100));
-        }
+        const amount = computeCourseFeeFromSubjects(addCourseForm.courseId, addCourseForm.selectedSubjectIds, newFeePlanId);
         setAddCourseForm(f => ({
             ...f,
             feePlanId: newFeePlanId,
@@ -949,6 +990,7 @@ export default function StudentsPage() {
                     feePlanId: addCourseForm.feePlanId || undefined,
                     feeStatus: addCourseForm.feeStatus,
                     feeAmount: addCourseForm.feeAmount || undefined,
+                    subjectIds: addCourseForm.selectedSubjectIds.length > 0 ? addCourseForm.selectedSubjectIds : undefined,
                 })
             });
 
@@ -960,6 +1002,7 @@ export default function StudentsPage() {
                 batchId: '',
                 feePlanId: '',
                 feeAmount: '',
+                selectedSubjectIds: [],
             }));
             await reloadProfile();
             await reload();
@@ -1151,16 +1194,15 @@ export default function StudentsPage() {
     };
 
     useEffect(() => {
-        if (showAdd && !form.enrollmentNumber) {
-            if (nextIdData?.nextId) {
-                setForm(f => ({ ...f, enrollmentNumber: nextIdData.nextId }));
-            } else if (data?.students) {
-                const maxSeq = data.students.reduce((max, s) => {
-                    const match = s.enrollmentNumber?.match(/^STUD-(\d+)$/i);
-                    return match ? Math.max(max, parseInt(match[1], 10)) : max;
-                }, 0);
-                setForm(f => ({ ...f, enrollmentNumber: `STUD-${String(maxSeq + 1).padStart(2, '0')}` }));
-            }
+        if (!showAdd) return;
+        if (nextIdData?.nextId) {
+            setForm(f => ({ ...f, enrollmentNumber: nextIdData.nextId }));
+        } else if (!form.enrollmentNumber && data?.students) {
+            const maxSeq = data.students.reduce((max, s) => {
+                const match = s.enrollmentNumber?.match(/^STUD-(\d+)$/i);
+                return match ? Math.max(max, parseInt(match[1], 10)) : max;
+            }, 0);
+            setForm(f => ({ ...f, enrollmentNumber: `STUD-${String(maxSeq + 1).padStart(2, '0')}` }));
         }
     }, [showAdd, nextIdData, data]);
 
@@ -1239,10 +1281,11 @@ export default function StudentsPage() {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
-                    enrollmentNumber: form.enrollmentNumber?.trim() || undefined,
+                    enrollmentNumber: undefined,
                     phone: formattedPhone,
                     countryCode: selectedCountry.dialCode,
                     batchId: form.batchId || undefined,
+                    subjectIds: selectedSubjectIds.length > 0 ? selectedSubjectIds : undefined,
                     branchId: form.branchId || session?.session.branchId || session?.selectedBranchId || undefined,
                     feeStatus: feePlanForm.collectInitialPayment && Number(feePlanForm.initialPaymentAmount) >= feePlanForm.finalFee ? 'paid' : (feePlanForm.finalFee > 0 ? 'pending' : 'none'),
                     feeAmount: feePlanForm.finalFee > 0 ? feePlanForm.finalFee : undefined,
@@ -1971,20 +2014,21 @@ export default function StudentsPage() {
                             <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                                 <thead>
                                     <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
-                                        <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '22%' }}>Student</th>
-                                        <th style={{ padding: '14px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '14%' }}>Branch</th>
-                                        <th style={{ padding: '14px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '18%' }}>Batch</th>
-                                        <th style={{ padding: '14px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '14%' }}>Guardian</th>
-                                        <th style={{ padding: '14px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '11%' }}>Joined</th>
-                                        <th style={{ padding: '14px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '8%' }}>Status</th>
-                                        <th style={{ padding: '14px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '7%' }}>Fees</th>
-                                        <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right', width: '6%' }}>Action</th>
+                                        <th style={{ padding: '12px 6px 12px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '18%' }}>Student</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '9%' }}>Branch</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '13%' }}>Course</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '12%' }}>Batch</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '11%' }}>Guardian</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '9%' }}>Joined</th>
+                                        <th style={{ padding: '12px 4px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '8%' }}>Status</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '13%' }}>Fees</th>
+                                        <th style={{ padding: '12px 14px 12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right', width: '7%' }}>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {data.students.length === 0 ? (
                                         <tr>
-                                            <td colSpan={8} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--cs-text-muted)' }}>
+                                            <td colSpan={9} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--cs-text-muted)' }}>
                                                 <div style={{ fontSize: '14px', marginBottom: '14px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                                     {hasActiveFilters
                                                         ? 'No students found matching the selected branch, course, or batch filters.'
@@ -2017,9 +2061,9 @@ export default function StudentsPage() {
                                             return (
                                                 <tr key={s.studentId} style={{ borderBottom: '1px solid var(--cs-border)', transition: 'background 0.15s ease' }}>
                                                     {/* Student Identity */}
-                                                    <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                    <td style={{ padding: '12px 6px 12px 14px', verticalAlign: 'middle' }}>
                                                         <div
-                                                            style={{ display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer' }}
+                                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
                                                             onClick={() => openProfile(s)}
                                                             title={`View Profile: ${name}`}
                                                         >
@@ -2028,16 +2072,16 @@ export default function StudentsPage() {
                                                                 <img
                                                                     src={s.photo}
                                                                     alt={name}
-                                                                    style={{ width: 38, height: 38, borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid rgba(108, 99, 255, 0.25)' }}
+                                                                    style={{ width: 32, height: 32, borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid rgba(108, 99, 255, 0.25)' }}
                                                                 />
                                                             ) : (
                                                                 <div style={{
-                                                                    width: 38,
-                                                                    height: 38,
+                                                                    width: 32,
+                                                                    height: 32,
                                                                     borderRadius: '50%',
                                                                     background: 'linear-gradient(135deg, #6C63FF 0%, #8B5CF6 100%)',
                                                                     color: '#ffffff',
-                                                                    fontSize: '12px',
+                                                                    fontSize: '11px',
                                                                     fontWeight: 700,
                                                                     display: 'flex',
                                                                     alignItems: 'center',
@@ -2050,19 +2094,19 @@ export default function StudentsPage() {
                                                             )}
                                                             <div style={{ minWidth: 0 }}>
                                                                 <div
-                                                                    style={{ fontWeight: 800, fontSize: '14px', color: 'var(--cs-text-primary)', letterSpacing: '-0.01em', transition: 'color 0.15s ease' }}
+                                                                    style={{ fontWeight: 800, fontSize: '13px', color: 'var(--cs-text-primary)', letterSpacing: '-0.01em', transition: 'color 0.15s ease' }}
                                                                     onMouseEnter={e => (e.currentTarget.style.color = '#6C63FF')}
                                                                     onMouseLeave={e => (e.currentTarget.style.color = 'var(--cs-text-primary)')}
                                                                 >
                                                                     {name}
                                                                 </div>
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px', flexWrap: 'wrap' }}>
-                                                                    <code style={{ fontSize: '11px', background: 'var(--cs-surface-2)', padding: '1px 5px', borderRadius: '4px', color: 'var(--cs-text-secondary)', fontWeight: 600, border: '1px solid var(--cs-border)' }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '2px', flexWrap: 'wrap' }}>
+                                                                    <code style={{ fontSize: '10.5px', background: 'var(--cs-surface-2)', padding: '1px 4px', borderRadius: '4px', color: 'var(--cs-text-secondary)', fontWeight: 600, border: '1px solid var(--cs-border)' }}>
                                                                         {s.enrollmentNumber}
                                                                     </code>
                                                                     {s.phone && (
-                                                                        <span style={{ fontSize: '11.5px', color: 'var(--cs-text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                            <Phone size={10} color="var(--cs-primary)" />
+                                                                        <span style={{ fontSize: '11px', color: 'var(--cs-text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                            <Phone size={9} color="var(--cs-primary)" />
                                                                             <span>{s.phone}</span>
                                                                         </span>
                                                                     )}
@@ -2072,22 +2116,51 @@ export default function StudentsPage() {
                                                     </td>
 
                                                     {/* Branch */}
-                                                    <td style={{ padding: '14px 14px', verticalAlign: 'middle' }}>
+                                                    <td style={{ padding: '12px 6px', verticalAlign: 'middle' }}>
                                                         <span style={{
-                                                            fontSize: '12.5px',
+                                                            fontSize: '12px',
                                                             color: 'var(--cs-text-secondary)',
                                                             fontWeight: 600,
                                                             display: 'inline-flex',
                                                             alignItems: 'center',
-                                                            gap: '4px'
+                                                            gap: '3px'
                                                         }}>
-                                                            <MapPin size={11} color="var(--cs-primary)" />
+                                                            <MapPin size={10} color="var(--cs-primary)" style={{ flexShrink: 0 }} />
                                                             {s.branchName ?? '—'}
                                                         </span>
                                                     </td>
 
+                                                    {/* Course */}
+                                                    <td style={{ padding: '12px 6px', verticalAlign: 'middle' }}>
+                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                                            {!s.courses ? (
+                                                                <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>—</span>
+                                                            ) : (
+                                                                Array.from(new Set(s.courses.split(/,\s*/).map(c => c.trim()).filter(Boolean))).map((c, idx) => (
+                                                                    <span
+                                                                        key={`${c}-${idx}`}
+                                                                        style={{
+                                                                            background: 'rgba(16, 185, 129, 0.08)',
+                                                                            color: '#047857',
+                                                                            border: '1px solid rgba(16, 185, 129, 0.22)',
+                                                                            padding: '2px 6px',
+                                                                            borderRadius: '6px',
+                                                                            fontSize: '11px',
+                                                                            fontWeight: 600,
+                                                                            display: 'inline-flex',
+                                                                            alignItems: 'center',
+                                                                            gap: '4px'
+                                                                        }}
+                                                                    >
+                                                                        <BookOpen size={10} style={{ flexShrink: 0 }} /> {c}
+                                                                    </span>
+                                                                ))
+                                                            )}
+                                                        </div>
+                                                    </td>
+
                                                     {/* Batch */}
-                                                    <td style={{ padding: '14px 14px', verticalAlign: 'middle' }}>
+                                                    <td style={{ padding: '12px 6px', verticalAlign: 'middle' }}>
                                                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
                                                             {!s.batches ? (
                                                                 <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>—</span>
@@ -2099,16 +2172,16 @@ export default function StudentsPage() {
                                                                             background: 'rgba(108, 99, 255, 0.08)',
                                                                             color: 'var(--cs-primary)',
                                                                             border: '1px solid rgba(108, 99, 255, 0.22)',
-                                                                            padding: '3px 8px',
+                                                                            padding: '2px 6px',
                                                                             borderRadius: '6px',
-                                                                            fontSize: '11.5px',
+                                                                            fontSize: '11px',
                                                                             fontWeight: 600,
                                                                             display: 'inline-flex',
                                                                             alignItems: 'center',
                                                                             gap: '4px'
                                                                         }}
                                                                     >
-                                                                        <CalendarIcon size={11} /> {b}
+                                                                        <CalendarIcon size={10} style={{ flexShrink: 0 }} /> {b}
                                                                     </span>
                                                                 ))
                                                             )}
@@ -2116,9 +2189,9 @@ export default function StudentsPage() {
                                                     </td>
 
                                                     {/* Guardian */}
-                                                    <td style={{ padding: '14px 14px', verticalAlign: 'middle' }}>
+                                                    <td style={{ padding: '12px 6px', verticalAlign: 'middle' }}>
                                                         <span style={{
-                                                            fontSize: '12.5px',
+                                                            fontSize: '12px',
                                                             fontWeight: 600,
                                                             color: s.guardianName ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)'
                                                         }}>
@@ -2127,14 +2200,14 @@ export default function StudentsPage() {
                                                     </td>
 
                                                     {/* Joined */}
-                                                    <td style={{ padding: '14px 14px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                                                        <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
+                                                    <td style={{ padding: '12px 6px', verticalAlign: 'middle' }}>
+                                                        <span style={{ fontSize: '11.5px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                                             {formatDate(s.createdAt)}
                                                         </span>
                                                     </td>
 
                                                     {/* Status Badge */}
-                                                    <td style={{ padding: '14px 10px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                                    <td style={{ padding: '12px 4px', textAlign: 'center', verticalAlign: 'middle' }}>
                                                         <span style={{
                                                             fontSize: '11px',
                                                             fontWeight: 600,
@@ -2158,7 +2231,7 @@ export default function StudentsPage() {
                                                     </td>
 
                                                     {/* Fees Badge */}
-                                                    <td style={{ padding: '14px 10px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                                    <td style={{ padding: '12px 6px', textAlign: 'center', verticalAlign: 'middle' }}>
                                                         {s.feeStatus === 'paid' ? (
                                                             <span style={{ fontSize: '11px', fontWeight: 600, padding: '3px 8px', borderRadius: '6px', background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0' }}>
                                                                 Paid
@@ -2177,7 +2250,7 @@ export default function StudentsPage() {
                                                             </span>
                                                         )}
                                                         {s.installments && s.installments.total > 0 && (
-                                                            <div style={{ fontSize: '11px', marginTop: '5px', lineHeight: 1.35, color: 'var(--cs-text-secondary)', whiteSpace: 'nowrap' }}>
+                                                            <div style={{ fontSize: '10.5px', marginTop: '4px', lineHeight: 1.3, color: 'var(--cs-text-secondary)' }}>
                                                                 {s.installments.remaining === 0 ? (
                                                                     <span style={{ color: '#059669', fontWeight: 600 }}>All {s.installments.total} paid</span>
                                                                 ) : (
@@ -2195,8 +2268,8 @@ export default function StudentsPage() {
                                                     </td>
 
                                                     {/* Action */}
-                                                    <td style={{ padding: '14px 18px', textAlign: 'right', verticalAlign: 'middle' }}>
-                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' }}>
+                                                    <td style={{ padding: '12px 14px 12px 6px', textAlign: 'right', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', justifyContent: 'flex-end' }}>
                                                             <button
                                                                 type="button"
                                                                 onClick={() => openProfile(s)}
@@ -2595,31 +2668,23 @@ export default function StudentsPage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                     <div>
                                         <label className="cs-label">
-                                            Student ID <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 400 }}>(e.g. STUD-01)</span>
+                                            Student ID <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 400 }}>(Auto-generated)</span>
                                         </label>
                                         <input
                                             className="cs-input"
-                                            placeholder="e.g. STUD-01"
+                                            readOnly
+                                            placeholder="Generating…"
                                             value={form.enrollmentNumber}
-                                            onChange={e => {
-                                                const val = e.target.value.toUpperCase();
-                                                setForm(f => ({ ...f, enrollmentNumber: val }));
-                                                if (touched.enrollmentNumber) {
-                                                    setFieldErrors(errs => ({ ...errs, enrollmentNumber: validateField('enrollmentNumber', val) }));
-                                                }
+                                            style={{
+                                                background: 'var(--cs-surface-2, #F8FAFC)',
+                                                color: 'var(--cs-text-secondary, #475569)',
+                                                cursor: 'not-allowed',
+                                                fontWeight: 600,
                                             }}
-                                            onBlur={handleBlur('enrollmentNumber')}
-                                            style={getInputStyle('enrollmentNumber')}
                                         />
-                                        {touched.enrollmentNumber && fieldErrors.enrollmentNumber ? (
-                                            <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
-                                                {fieldErrors.enrollmentNumber}
-                                            </p>
-                                        ) : (
-                                            <p style={{ color: '#94A3B8', fontSize: '11px', marginTop: '2px' }}>
-                                                Auto-assigned if left blank
-                                            </p>
-                                        )}
+                                        <p style={{ color: '#94A3B8', fontSize: '11px', marginTop: '2px' }}>
+                                            Generated automatically on save
+                                        </p>
                                     </div>
                                     <div>
                                         <label className="cs-label">Email <span style={{ color: '#EF4444' }}>*</span></label>
@@ -2694,6 +2759,8 @@ export default function StudentsPage() {
                                         value={form.courseId}
                                         onChange={e => {
                                             const cId = e.target.value;
+                                            const selCourse = courses?.find(c => c.courseId === cId);
+                                            setSelectedSubjectIds((selCourse?.subjects ?? []).map(s => s.subjectId));
                                             setForm(f => ({
                                                 ...f,
                                                 courseId: cId,
@@ -2722,6 +2789,18 @@ export default function StudentsPage() {
                                         })()}
                                     </select>
                                 </div>
+                                {form.courseId && (() => {
+                                    const selCourse = courses?.find(c => c.courseId === form.courseId);
+                                    if (!selCourse?.subjects?.length) return null;
+                                    return (
+                                        <SubjectSelectorPanel
+                                            subjects={selCourse.subjects}
+                                            totalCourseFee={Number(selCourse.tuitionAmount || 0)}
+                                            selectedIds={selectedSubjectIds}
+                                            onChange={setSelectedSubjectIds}
+                                        />
+                                    );
+                                })()}
                                 <div>
                                     <label className="cs-label">Enroll in Batch (optional)</label>
                                     <select
@@ -3905,6 +3984,7 @@ export default function StudentsPage() {
                                             feePlanId: '',
                                             feeStatus: 'pending',
                                             feeAmount: '',
+                                            selectedSubjectIds: [],
                                         });
                                     }}
                                     className="btn-primary"
@@ -4005,6 +4085,26 @@ export default function StudentsPage() {
                                             )}
                                         </div>
                                     </div>
+
+                                    {addCourseForm.courseId && (() => {
+                                        const selCourse = courses?.find(c => c.courseId === addCourseForm.courseId);
+                                        if (!selCourse?.subjects?.length) return null;
+                                        return (
+                                            <SubjectSelectorPanel
+                                                subjects={selCourse.subjects}
+                                                totalCourseFee={Number(selCourse.tuitionAmount || 0)}
+                                                selectedIds={addCourseForm.selectedSubjectIds}
+                                                onChange={nextIds => {
+                                                    const amt = computeCourseFeeFromSubjects(addCourseForm.courseId, nextIds, addCourseForm.feePlanId);
+                                                    setAddCourseForm(f => ({
+                                                        ...f,
+                                                        selectedSubjectIds: nextIds,
+                                                        feeAmount: amt > 0 ? String(amt) : '',
+                                                    }));
+                                                }}
+                                            />
+                                        );
+                                    })()}
 
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                         {/* Batch Selection */}
@@ -4218,6 +4318,44 @@ export default function StudentsPage() {
                                                         <code style={{ fontSize: '10.5px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--cs-border)' }}>
                                                             {enr.courseCode}
                                                         </code>
+                                                        {enr.subjects && enr.subjects.length > 0 && (
+                                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                                                                {enr.subjects.map(sub => {
+                                                                    const isWithdrawn = sub.status === 'withdrawn';
+                                                                    return (
+                                                                        <span
+                                                                            key={sub.enrollmentSubjectId}
+                                                                            style={{
+                                                                                display: 'inline-flex',
+                                                                                alignItems: 'center',
+                                                                                gap: '4px',
+                                                                                fontSize: '10.5px',
+                                                                                fontWeight: 600,
+                                                                                padding: '2px 6px',
+                                                                                borderRadius: '5px',
+                                                                                background: isWithdrawn ? '#FEF2F2' : '#EEF2FF',
+                                                                                color: isWithdrawn ? '#B91C1C' : '#4338CA',
+                                                                                border: `1px solid ${isWithdrawn ? '#FECACA' : '#C7D2FE'}`,
+                                                                                textDecoration: isWithdrawn ? 'line-through' : 'none',
+                                                                            }}
+                                                                            title={isWithdrawn ? `Withdrawn: ${sub.withdrawalReason || ''}` : `${sub.subjectName} (${formatMoney(sub.subjectFee)})`}
+                                                                        >
+                                                                            {sub.subjectName}{sub.subjectFee > 0 ? ` · ${formatMoney(sub.subjectFee)}` : ''}
+                                                                            {!isWithdrawn && isActive && can(session, 'students.write') && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => setWithdrawingSubject({ enrollment: enr, subject: sub })}
+                                                                                    title={`Withdraw ${sub.subjectName}`}
+                                                                                    style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#6366F1', display: 'flex' }}
+                                                                                >
+                                                                                    <X size={10} />
+                                                                                </button>
+                                                                            )}
+                                                                        </span>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     <td style={{ padding: '12px 14px', verticalAlign: 'middle' }}>
                                                         <div style={{ fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12.5px' }}>
@@ -4312,6 +4450,36 @@ export default function StudentsPage() {
                                                                 <Award size={12} />
                                                                 {isComp ? 'Graduation' : 'Review'}
                                                             </button>
+
+                                                            {isActive && can(session, 'students.write') && (() => {
+                                                                const courseSubs = courses?.find(c => c.courseId === enr.courseId)?.subjects ?? [];
+                                                                const activeIds = new Set((enr.subjects ?? []).filter(s => s.status === 'active').map(s => s.subjectId));
+                                                                const hasRemaining = courseSubs.some(s => !activeIds.has(s.subjectId));
+                                                                if (!hasRemaining) return null;
+                                                                return (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setAddingSubjectsFor(enr)}
+                                                                        style={{
+                                                                            display: 'inline-flex',
+                                                                            alignItems: 'center',
+                                                                            gap: '4px',
+                                                                            fontSize: '11.5px',
+                                                                            fontWeight: 600,
+                                                                            padding: '4px 9px',
+                                                                            borderRadius: '6px',
+                                                                            border: '1px solid #A7F3D0',
+                                                                            background: '#ECFDF5',
+                                                                            color: '#047857',
+                                                                            cursor: 'pointer'
+                                                                        }}
+                                                                        title="Add another subject to this enrollment"
+                                                                    >
+                                                                        <Plus size={11} />
+                                                                        Subject
+                                                                    </button>
+                                                                );
+                                                            })()}
 
                                                             {isActive && can(session, 'students.write') && (
                                                                 <button
@@ -5456,6 +5624,35 @@ export default function StudentsPage() {
                     }}
                 />
             )}
+
+            {/* Add Subject to Existing Enrollment Modal */}
+            {addingSubjectsFor && (
+                <AddEnrollmentSubjectsModal
+                    enrollment={addingSubjectsFor}
+                    courseSubjects={courses?.find(c => c.courseId === addingSubjectsFor.courseId)?.subjects ?? []}
+                    onClose={() => setAddingSubjectsFor(null)}
+                    onSaved={async () => {
+                        setAddingSubjectsFor(null);
+                        await reloadProfile();
+                        await reload();
+                    }}
+                />
+            )}
+
+            {/* Withdraw Subject Modal */}
+            {withdrawingSubject && (
+                <WithdrawSubjectModal
+                    enrollment={withdrawingSubject.enrollment}
+                    subject={withdrawingSubject.subject}
+                    canApproveCredit={can(session, 'billing.write')}
+                    onClose={() => setWithdrawingSubject(null)}
+                    onSaved={async () => {
+                        setWithdrawingSubject(null);
+                        await reloadProfile();
+                        await reload();
+                    }}
+                />
+            )}
         </>
     );
 }
@@ -5525,6 +5722,261 @@ function CredentialsDialog({
                     </a>
                 </div>
             </div>
+        </Modal>
+    );
+}
+
+
+function SubjectSelectorPanel({
+    subjects, totalCourseFee, selectedIds, onChange,
+}: {
+    subjects: Array<{ subjectId: string; name: string; feeAmount?: number }>;
+    totalCourseFee: number;
+    selectedIds: string[];
+    onChange: (ids: string[]) => void;
+}) {
+    const hasSubjectFees = subjects.some(s => Number(s.feeAmount || 0) > 0);
+    const payableFee = hasSubjectFees
+        ? subjects.filter(s => selectedIds.includes(s.subjectId)).reduce((sum, s) => sum + Number(s.feeAmount || 0), 0)
+        : totalCourseFee;
+    const allSelected = subjects.length > 0 && selectedIds.length === subjects.length;
+
+    const toggle = (id: string) => {
+        if (selectedIds.includes(id)) {
+            if (selectedIds.length <= 1) return;
+            onChange(selectedIds.filter(x => x !== id));
+        } else {
+            onChange([...selectedIds, id]);
+        }
+    };
+
+    return (
+        <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px', background: 'var(--cs-surface-2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                    Course Subjects ({selectedIds.length}/{subjects.length} selected)
+                </span>
+                <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ fontSize: '11.5px', padding: '2px 8px', color: 'var(--cs-primary)' }}
+                    onClick={() => onChange(allSelected ? [subjects[0].subjectId] : subjects.map(s => s.subjectId))}
+                >
+                    {allSelected ? 'Select Single' : 'Select All (Full Course)'}
+                </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: '6px', marginBottom: '10px' }}>
+                {subjects.map(sub => {
+                    const checked = selectedIds.includes(sub.subjectId);
+                    return (
+                        <label
+                            key={sub.subjectId}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '6px',
+                                padding: '6px 9px',
+                                borderRadius: '8px',
+                                border: `1px solid ${checked ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
+                                background: checked ? 'rgba(108, 99, 255, 0.08)' : 'var(--cs-surface)',
+                                cursor: 'pointer',
+                                fontSize: '12px',
+                            }}
+                        >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                                <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggle(sub.subjectId)}
+                                    style={{ accentColor: 'var(--cs-primary)' }}
+                                />
+                                <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {sub.name}
+                                </span>
+                            </span>
+                            {Number(sub.feeAmount || 0) > 0 && (
+                                <span style={{ fontWeight: 700, color: checked ? 'var(--cs-primary)' : 'var(--cs-text-secondary)', fontSize: '11.5px', flexShrink: 0 }}>
+                                    {formatMoney(Number(sub.feeAmount))}
+                                </span>
+                            )}
+                        </label>
+                    );
+                })}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', paddingTop: '6px', borderTop: '1px solid var(--cs-border)', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ color: 'var(--cs-text-muted)' }}>
+                    Full Course Fee: <b>{formatMoney(totalCourseFee)}</b>
+                </span>
+                <span style={{ fontWeight: 700, color: 'var(--cs-primary)' }}>
+                    Payable for Selected Subjects: {formatMoney(payableFee)}
+                </span>
+            </div>
+        </div>
+    );
+}
+
+function AddEnrollmentSubjectsModal({
+    enrollment, courseSubjects, onClose, onSaved,
+}: {
+    enrollment: StudentCourseEnrollment;
+    courseSubjects: Array<{ subjectId: string; name: string; feeAmount?: number }>;
+    onClose: () => void;
+    onSaved: () => Promise<void>;
+}) {
+    const activeIds = new Set((enrollment.subjects ?? []).filter(s => s.status === 'active').map(s => s.subjectId));
+    const available = courseSubjects.filter(s => !activeIds.has(s.subjectId));
+    const [selected, setSelected] = useState<string[]>(available[0] ? [available[0].subjectId] : []);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const addedTotal = available
+        .filter(s => selected.includes(s.subjectId))
+        .reduce((sum, s) => sum + Number(s.feeAmount || 0), 0);
+
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (selected.length === 0) return;
+        setSaving(true);
+        setError(null);
+        try {
+            await api('/students/subjects', {
+                method: 'POST',
+                body: JSON.stringify({ enrollmentId: enrollment.enrollmentId, subjectIds: selected }),
+            });
+            await onSaved();
+        } catch (err) {
+            setError((err as Error).message);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <Modal title={`Add Subject — ${enrollment.courseTitle}`} onClose={onClose} maxWidth="480px">
+            <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <p style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)', margin: 0 }}>
+                    Select additional subject(s) to add to this enrollment. An incremental invoice will be generated for the newly added subject fees.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {available.map(sub => {
+                        const checked = selected.includes(sub.subjectId);
+                        return (
+                            <label key={sub.subjectId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 10px', borderRadius: '8px', border: `1px solid ${checked ? 'var(--cs-primary)' : 'var(--cs-border)'}`, cursor: 'pointer' }}>
+                                <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600 }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => setSelected(prev => checked ? prev.filter(x => x !== sub.subjectId) : [...prev, sub.subjectId])}
+                                    />
+                                    {sub.name}
+                                </span>
+                                <span style={{ fontWeight: 700, fontSize: '12.5px' }}>{formatMoney(Number(sub.feeAmount || 0))}</span>
+                            </label>
+                        );
+                    })}
+                </div>
+                <div style={{ fontSize: '13px', fontWeight: 700, textAlign: 'right', color: 'var(--cs-primary)' }}>
+                    Additional Invoice Amount: {formatMoney(addedTotal)}
+                </div>
+                {error && <div style={{ color: 'var(--cs-danger)', fontSize: '12.5px' }}>{error}</div>}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                    <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={saving || selected.length === 0}>
+                        {saving ? 'Adding…' : 'Add Subject & Generate Invoice'}
+                    </button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+function WithdrawSubjectModal({
+    enrollment, subject, canApproveCredit, onClose, onSaved,
+}: {
+    enrollment: StudentCourseEnrollment;
+    subject: NonNullable<StudentCourseEnrollment['subjects']>[number];
+    canApproveCredit: boolean;
+    onClose: () => void;
+    onSaved: () => Promise<void>;
+}) {
+    const [reason, setReason] = useState('');
+    const [refundAmount, setRefundAmount] = useState('0');
+    const [approveImmediately, setApproveImmediately] = useState(true);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setSaving(true);
+        setError(null);
+        try {
+            await api('/students/subjects', {
+                method: 'PUT',
+                body: JSON.stringify({
+                    action: 'withdraw',
+                    enrollmentSubjectId: subject.enrollmentSubjectId,
+                    reason,
+                    refundAmount: Number(refundAmount || 0),
+                    approveImmediately: canApproveCredit && approveImmediately,
+                }),
+            });
+            await onSaved();
+        } catch (err) {
+            setError((err as Error).message);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <Modal title={`Withdraw Subject — ${subject.subjectName}`} onClose={onClose} maxWidth="460px">
+            <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '10px 12px', borderRadius: '8px' }}>
+                    Course: <b>{enrollment.courseTitle}</b><br />
+                    Enrolled Fee Snapshot: <b>{formatMoney(subject.subjectFee)}</b>
+                </div>
+                <div>
+                    <label className="cs-label">Withdrawal Reason *</label>
+                    <textarea
+                        className="cs-input"
+                        required
+                        rows={2}
+                        placeholder="e.g. Student opted out of this subject"
+                        value={reason}
+                        onChange={e => setReason(e.target.value)}
+                    />
+                </div>
+                <div>
+                    <label className="cs-label">Credit / Adjustment Amount (optional)</label>
+                    <input
+                        className="cs-input"
+                        type="number"
+                        min="0"
+                        max={subject.subjectFee}
+                        step="0.01"
+                        value={refundAmount}
+                        onChange={e => setRefundAmount(e.target.value)}
+                    />
+                </div>
+                {canApproveCredit && Number(refundAmount || 0) > 0 && (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
+                        <input
+                            type="checkbox"
+                            checked={approveImmediately}
+                            onChange={e => setApproveImmediately(e.target.checked)}
+                        />
+                        <span>Approve &amp; issue credit to student ledger immediately</span>
+                    </label>
+                )}
+                {error && <div style={{ color: 'var(--cs-danger)', fontSize: '12.5px' }}>{error}</div>}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                    <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={saving || !reason.trim()}>
+                        {saving ? 'Processing…' : 'Confirm Withdrawal'}
+                    </button>
+                </div>
+            </form>
         </Modal>
     );
 }

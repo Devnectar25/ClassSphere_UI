@@ -327,9 +327,6 @@ export default function AttendancePage() {
     // Queries
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; branchId?: string | null; isActive?: boolean }>>('/courses');
     const { data: batches, error: batchError, loading: batchesLoading } = useApi<Array<BatchItem>>('/batches?branchId=all');
-    const { data: studentsList } = useApi<{ students: Array<{ studentId: string; firstName: string; lastName: string; email: string; batches?: string; branchId?: string; branchName?: string }> }>(
-        `/students?limit=200${selectedBranchId !== 'all' ? `&branchId=${selectedBranchId}` : ''}`
-    );
 
     // 1. Dynamic Courses: Filter courses according to selected branch
     const dynamicCourses = useMemo(() => {
@@ -460,27 +457,21 @@ export default function AttendancePage() {
         setMessage(null);
     };
 
-    // Filter students for Student View based on selected branch and batch
-    const dynamicStudents = useMemo(() => {
-        if (!studentsList?.students) return [];
-        return studentsList.students.filter(st => {
-            // 1. Branch filter
-            if (selectedBranchId !== 'all') {
-                const targetBranch = workspace?.branches?.find(br => br.branchId === selectedBranchId);
-                const matchBranch = (st.branchId && st.branchId === selectedBranchId) ||
-                    (targetBranch && st.branchName && st.branchName.toLowerCase() === targetBranch.name.toLowerCase());
-                if (!matchBranch) return false;
-            }
-            // 2. Batch filter (if student has enrolled batches)
-            if (activeBatchId && st.batches) {
-                const activeBatchObj = batches?.find(b => b.batchId === activeBatchId);
-                if (activeBatchObj && !st.batches.toLowerCase().includes(activeBatchObj.name.toLowerCase())) {
-                    return false;
-                }
-            }
-            return true;
-        });
-    }, [studentsList?.students, selectedBranchId, activeBatchId, batches, workspace?.branches]);
+    // Students for the Student View, filtered on the server by branch, course and batch (enrollment-based, exact match).
+    // While batches are still loading there is no batch to filter by, so wait instead of listing every student.
+    const studentsQuery = batches
+        ? `/students?limit=200${selectedBranchId !== 'all' ? `&branchId=${selectedBranchId}` : ''}${
+            activeBatchId ? `&batchId=${activeBatchId}` : selectedCourseId !== 'all' ? `&courseId=${selectedCourseId}` : ''}`
+        : null;
+    const { data: studentsList, loading: studentsLoading } = useApi<{ students: Array<{ studentId: string; firstName: string; lastName: string; email: string; batches?: string; branchId?: string; branchName?: string }> }>(
+        studentsQuery
+    );
+    // A batch or course filter that matches no batch must show no students, not everyone.
+    const noMatchingBatch = !!batches && !activeBatchId && (selectedBranchId !== 'all' || selectedCourseId !== 'all');
+    const dynamicStudents = useMemo(
+        () => (noMatchingBatch ? [] : studentsList?.students ?? []),
+        [studentsList?.students, noMatchingBatch]
+    );
 
     // Register query for matrix
     const start = windowStart(weekOffset);
@@ -551,17 +542,12 @@ export default function AttendancePage() {
     }, [studentData, activeBatchId, studentRecordBatchId, batches]);
 
     // Ensure student picker defaults to first matching student
+    // Keep the selected student inside the filtered list: switch to the first match, or clear it when nobody matches.
     useEffect(() => {
-        if (!selectedStudentId || (dynamicStudents.length > 0 && !dynamicStudents.some(s => s.studentId === selectedStudentId))) {
-            if (dynamicStudents.length > 0) {
-                setSelectedStudentId(dynamicStudents[0].studentId);
-            } else if (dailyData?.students && dailyData.students.length > 0) {
-                setSelectedStudentId(dailyData.students[0].studentId);
-            } else if (studentsList?.students && studentsList.students.length > 0) {
-                setSelectedStudentId(studentsList.students[0].studentId);
-            }
-        }
-    }, [selectedStudentId, dynamicStudents, dailyData, studentsList]);
+        if (studentsLoading || (!studentsList && !noMatchingBatch)) return;
+        if (selectedStudentId && dynamicStudents.some(s => s.studentId === selectedStudentId)) return;
+        setSelectedStudentId(dynamicStudents[0]?.studentId ?? null);
+    }, [selectedStudentId, dynamicStudents, studentsList, studentsLoading, noMatchingBatch]);
 
     // Handlers for Daily Roll Call (Students)
     const setDailyStudentStatus = (studentId: string, status: StatusKey) => {

@@ -6,7 +6,7 @@ import Modal from '@/components/Modal';
 import {
     Percent, Tag, Pencil, Users, Check, ChevronLeft, ChevronRight, Plus, Layers,
     Calendar, DollarSign, AlertCircle, Search, RefreshCw, Shield, Download, Printer,
-    CreditCard, CheckCircle, User, ArrowRight, Loader2, FileText
+    CreditCard, CheckCircle, User, ArrowRight, Loader2, FileText, Trash2, Power
 } from 'lucide-react';
 import { api, useApi, formatMoney, formatDate, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
@@ -22,19 +22,37 @@ interface FeeHead {
     feeHeadId: string;
     code: string;
     name: string;
+    description?: string | null;
+    feeType?: string;
     frequency: string;
     isActive: boolean;
+    branchIds?: string[] | null;
+    inUse?: boolean;
 }
 
 interface FeePlan {
     planId: string;
     name: string;
-    courseId?: string;
+    courseId?: string | null;
+    courseName?: string | null;
+    branchId?: string | null;
+    branchName?: string | null;
+    batchId?: string | null;
+    batchName?: string | null;
+    subjectApplicability?: string;
+    paymentMode?: string;
+    installmentFrequency?: string | null;
+    installmentCount?: number;
+    dueDayOfMonth?: number;
+    effectiveStartDate?: string | null;
+    effectiveEndDate?: string | null;
     appliedTo: string;
+    discountType?: 'percent' | 'flat';
+    discountAmount?: number;
     discountPercent: number;
     taxPercent?: number;
     isActive: boolean;
-    items: Array<{ feeHeadId: string; name: string; amount: number }>;
+    items: Array<{ feeHeadId: string; code?: string; name: string; feeType?: string; frequency?: string; amount: number }>;
 }
 
 interface FeeStructure {
@@ -298,7 +316,7 @@ export default function FeesPage() {
     // Overdue tab state & API hooks
     const { data: overdueData, error: overdueError, reload: reloadOverdue } = useApi<OverdueData>('/billing/overdue');
     const { data: branches } = useApi<Array<{ branchId: string; name: string }>>('/branches');
-    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId?: string }>>('/batches');
+    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId?: string; branchId?: string | null }>>('/batches');
 
     const branchScoped = !!session?.session.branchId;
     const [overdueSearch, setOverdueSearch] = useState('');
@@ -364,21 +382,38 @@ export default function FeesPage() {
     const [editPlanForm, setEditPlanForm] = useState<{
         planId: string;
         name: string;
+        discountType: 'percent' | 'flat';
         discountPercent: string;
+        discountAmount: string;
         isActive: boolean;
         items: Record<string, string>; // feeHeadId -> amount string
-    }>({ planId: '', name: '', discountPercent: '0', isActive: true, items: {} });
+    }>({ planId: '', name: '', discountType: 'percent', discountPercent: '0', discountAmount: '0', isActive: true, items: {} });
 
     // Add Plan modal state
     const [showAddPlan, setShowAddPlan] = useState(false);
     const [addPlanForm, setAddPlanForm] = useState<{
         name: string;
+        branchId: string;
         courseId: string;
+        batchId: string;
+        subjectApplicability: string;
+        paymentMode: 'one_time' | 'installment';
+        installmentFrequency: string;
+        installmentCount: string;
+        discountType: 'percent' | 'flat';
         discountPercent: string;
+        discountAmount: string;
         dueDayOfMonth: string;
+        effectiveStartDate: string;
+        effectiveEndDate: string;
         isActive: boolean;
         items: Record<string, string>; // feeHeadId -> amount string
-    }>({ name: '', courseId: '', discountPercent: '0', dueDayOfMonth: '5', isActive: true, items: {} });
+    }>({
+        name: '', branchId: '', courseId: '', batchId: '', subjectApplicability: 'selected_subjects',
+        paymentMode: 'one_time', installmentFrequency: 'monthly', installmentCount: '3',
+        discountType: 'percent', discountPercent: '0', discountAmount: '0', dueDayOfMonth: '5', effectiveStartDate: '', effectiveEndDate: '',
+        isActive: true, items: {},
+    });
 
     // Fee Head modal state (Add / Edit)
     const [headModalMode, setHeadModalMode] = useState<'create' | 'edit' | null>(null);
@@ -386,9 +421,12 @@ export default function FeesPage() {
         feeHeadId?: string;
         name: string;
         code: string;
+        description: string;
+        feeType: string;
         frequency: string;
+        branchIds: string[];
         isActive: boolean;
-    }>({ name: '', code: '', frequency: 'monthly', isActive: true });
+    }>({ name: '', code: '', description: '', feeType: 'fixed', frequency: 'one-time', branchIds: [], isActive: true });
 
     const [saving, setSaving] = useState(false);
     const [modalError, setModalError] = useState<string | null>(null);
@@ -424,7 +462,10 @@ export default function FeesPage() {
         setHeadForm({
             name: '',
             code: `FH-00${nextNum}`,
-            frequency: 'monthly',
+            description: '',
+            feeType: 'fixed',
+            frequency: 'one-time',
+            branchIds: [],
             isActive: true
         });
         setModalError(null);
@@ -436,7 +477,10 @@ export default function FeesPage() {
             feeHeadId: head.feeHeadId,
             name: head.name,
             code: head.code,
+            description: head.description || '',
+            feeType: head.feeType || 'fixed',
             frequency: head.frequency,
+            branchIds: head.branchIds ?? [],
             isActive: head.isActive
         });
         setModalError(null);
@@ -448,29 +492,20 @@ export default function FeesPage() {
         setSaving(true);
         setModalError(null);
         try {
+            const payload = {
+                type: 'fee_head',
+                name: headForm.name.trim(),
+                code: headForm.code.trim().toUpperCase(),
+                description: headForm.description.trim() || null,
+                feeType: headForm.feeType,
+                frequency: headForm.frequency,
+                branchIds: headForm.branchIds.length > 0 ? headForm.branchIds : null,
+                isActive: headForm.isActive
+            };
             if (headModalMode === 'create') {
-                await api('/fees', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        type: 'fee_head',
-                        name: headForm.name.trim(),
-                        code: headForm.code.trim().toUpperCase(),
-                        frequency: headForm.frequency,
-                        isActive: headForm.isActive
-                    })
-                });
+                await api('/fees', { method: 'POST', body: JSON.stringify(payload) });
             } else {
-                await api('/fees', {
-                    method: 'PUT',
-                    body: JSON.stringify({
-                        type: 'fee_head',
-                        feeHeadId: headForm.feeHeadId,
-                        name: headForm.name.trim(),
-                        code: headForm.code.trim().toUpperCase(),
-                        frequency: headForm.frequency,
-                        isActive: headForm.isActive
-                    })
-                });
+                await api('/fees', { method: 'PUT', body: JSON.stringify({ ...payload, feeHeadId: headForm.feeHeadId }) });
             }
             setHeadModalMode(null);
             reload();
@@ -481,9 +516,42 @@ export default function FeesPage() {
         }
     };
 
+    const toggleFeeHeadActive = async (head: FeeHead) => {
+        try {
+            await api('/fees', {
+                method: 'PUT',
+                body: JSON.stringify({ action: 'toggle_fee_head', feeHeadId: head.feeHeadId, isActive: !head.isActive }),
+            });
+            reload();
+        } catch (err) {
+            alert((err as Error).message);
+        }
+    };
+
+    const deleteFeeHead = async (head: FeeHead) => {
+        if (!confirm(`Delete fee head "${head.name}"?`)) return;
+        try {
+            await api(`/fees?feeHeadId=${encodeURIComponent(head.feeHeadId)}`, { method: 'DELETE' });
+            reload();
+        } catch (err) {
+            alert((err as Error).message);
+        }
+    };
+
+    const toggleFeePlanActive = async (fp: FeePlan) => {
+        try {
+            await api('/fees', {
+                method: 'PUT',
+                body: JSON.stringify({ action: 'toggle_fee_plan', planId: fp.planId, isActive: !fp.isActive }),
+            });
+            reload();
+        } catch (err) {
+            alert((err as Error).message);
+        }
+    };
+
     // --- Fee Plan Handlers ---
     const openAddPlan = () => {
-        // Pre-select default amounts from fee heads if available
         const defaultItems: Record<string, string> = {};
         data?.feeHeads.forEach(fh => {
             if (fh.isActive && (fh.code.includes('TUI') || fh.frequency === 'monthly')) {
@@ -492,9 +560,19 @@ export default function FeesPage() {
         });
         setAddPlanForm({
             name: '',
+            branchId: '',
             courseId: courses?.[0]?.courseId || '',
+            batchId: '',
+            subjectApplicability: 'selected_subjects',
+            paymentMode: 'one_time',
+            installmentFrequency: 'monthly',
+            installmentCount: '3',
+            discountType: 'percent',
             discountPercent: '0',
+            discountAmount: '0',
             dueDayOfMonth: '5',
+            effectiveStartDate: '',
+            effectiveEndDate: '',
             isActive: true,
             items: defaultItems
         });
@@ -516,9 +594,19 @@ export default function FeesPage() {
                 body: JSON.stringify({
                     type: 'fee_plan',
                     name: addPlanForm.name.trim(),
+                    branchId: addPlanForm.branchId || null,
                     courseId: addPlanForm.courseId || null,
-                    discountPercent: Number(addPlanForm.discountPercent || 0),
+                    batchId: addPlanForm.batchId || null,
+                    subjectApplicability: addPlanForm.subjectApplicability,
+                    paymentMode: addPlanForm.paymentMode,
+                    installmentFrequency: addPlanForm.paymentMode === 'installment' ? addPlanForm.installmentFrequency : null,
+                    installmentCount: addPlanForm.paymentMode === 'installment' ? Number(addPlanForm.installmentCount || 3) : 1,
+                    discountType: addPlanForm.discountType,
+                    discountPercent: addPlanForm.discountType === 'percent' ? Number(addPlanForm.discountPercent || 0) : 0,
+                    discountAmount: addPlanForm.discountType === 'flat' ? Number(addPlanForm.discountAmount || 0) : 0,
                     dueDayOfMonth: Number(addPlanForm.dueDayOfMonth || 5),
+                    effectiveStartDate: addPlanForm.effectiveStartDate || null,
+                    effectiveEndDate: addPlanForm.effectiveEndDate || null,
                     isActive: addPlanForm.isActive,
                     items: chosenItems
                 })
@@ -541,7 +629,9 @@ export default function FeesPage() {
         setEditPlanForm({
             planId: fp.planId,
             name: fp.name,
+            discountType: fp.discountType === 'flat' ? 'flat' : 'percent',
             discountPercent: String(fp.discountPercent || 0),
+            discountAmount: String(fp.discountAmount || 0),
             isActive: fp.isActive,
             items: itemMap
         });
@@ -563,7 +653,9 @@ export default function FeesPage() {
                     type: 'fee_plan',
                     planId: editPlanForm.planId,
                     name: editPlanForm.name.trim(),
-                    discountPercent: Number(editPlanForm.discountPercent || 0),
+                    discountType: editPlanForm.discountType,
+                    discountPercent: editPlanForm.discountType === 'percent' ? Number(editPlanForm.discountPercent || 0) : 0,
+                    discountAmount: editPlanForm.discountType === 'flat' ? Number(editPlanForm.discountAmount || 0) : 0,
                     isActive: editPlanForm.isActive,
                     items: chosenItems
                 })
@@ -579,13 +671,21 @@ export default function FeesPage() {
 
     // Live preview calculations for Add Plan
     const addPlanSubtotal = Object.values(addPlanForm.items).reduce((acc, val) => acc + (Number(val) || 0), 0);
-    const addPlanDiscPct = Math.min(100, Math.max(0, Number(addPlanForm.discountPercent) || 0));
-    const addPlanTotal = addPlanDiscPct > 0 ? Math.round(addPlanSubtotal * (1 - addPlanDiscPct / 100)) : addPlanSubtotal;
+    const addPlanDiscPct = addPlanForm.discountType === 'percent' ? Math.min(100, Math.max(0, Number(addPlanForm.discountPercent) || 0)) : 0;
+    const addPlanDiscFlat = addPlanForm.discountType === 'flat' ? Math.min(addPlanSubtotal, Math.max(0, Number(addPlanForm.discountAmount) || 0)) : 0;
+    const addPlanHasDiscount = addPlanDiscPct > 0 || addPlanDiscFlat > 0;
+    const addPlanTotal = addPlanForm.discountType === 'flat'
+        ? Math.max(0, addPlanSubtotal - addPlanDiscFlat)
+        : (addPlanDiscPct > 0 ? Math.round(addPlanSubtotal * (1 - addPlanDiscPct / 100)) : addPlanSubtotal);
 
     // Live preview calculations for Edit Plan
     const editPlanSubtotal = Object.values(editPlanForm.items).reduce((acc, val) => acc + (Number(val) || 0), 0);
-    const editPlanDiscPct = Math.min(100, Math.max(0, Number(editPlanForm.discountPercent) || 0));
-    const editPlanTotal = editPlanDiscPct > 0 ? Math.round(editPlanSubtotal * (1 - editPlanDiscPct / 100)) : editPlanSubtotal;
+    const editPlanDiscPct = editPlanForm.discountType === 'percent' ? Math.min(100, Math.max(0, Number(editPlanForm.discountPercent) || 0)) : 0;
+    const editPlanDiscFlat = editPlanForm.discountType === 'flat' ? Math.min(editPlanSubtotal, Math.max(0, Number(editPlanForm.discountAmount) || 0)) : 0;
+    const editPlanHasDiscount = editPlanDiscPct > 0 || editPlanDiscFlat > 0;
+    const editPlanTotal = editPlanForm.discountType === 'flat'
+        ? Math.max(0, editPlanSubtotal - editPlanDiscFlat)
+        : (editPlanDiscPct > 0 ? Math.round(editPlanSubtotal * (1 - editPlanDiscPct / 100)) : editPlanSubtotal);
 
     return (
         <>
@@ -1159,7 +1259,7 @@ export default function FeesPage() {
                                             </tr>
                                         ) : (
                                             data.feeHeads.map(fh => {
-                                                const recurring = fh.frequency !== 'one-time';
+                                                const typeLabel = fh.feeType === 'one-time' ? 'One-Time' : fh.feeType === 'recurring' ? 'Recurring' : fh.frequency !== 'one-time' && fh.frequency !== 'once' ? 'Recurring' : 'Fixed';
                                                 return (
                                                     <tr key={fh.feeHeadId}>
                                                         <td style={{ padding: '12px 18px' }}>
@@ -1171,7 +1271,10 @@ export default function FeesPage() {
                                                                 }}>
                                                                     <Tag size={13} />
                                                                 </div>
-                                                                <span style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{fh.name}</span>
+                                                                <div>
+                                                                    <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{fh.name}</div>
+                                                                    {fh.description && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{fh.description}</div>}
+                                                                </div>
                                                             </div>
                                                         </td>
                                                         <td style={{ padding: '12px 18px' }}>
@@ -1180,12 +1283,12 @@ export default function FeesPage() {
                                                             </code>
                                                         </td>
                                                         <td style={{ padding: '12px 18px' }}>
-                                                            <span className={`badge ${recurring ? 'badge-primary' : 'badge-info'}`}>
-                                                                {recurring ? 'Recurring' : 'One-time'}
+                                                            <span className={`badge ${typeLabel === 'Recurring' ? 'badge-primary' : 'badge-info'}`}>
+                                                                {typeLabel}
                                                             </span>
                                                         </td>
                                                         <td style={{ padding: '12px 18px', color: 'var(--cs-text-secondary)', fontSize: '13px', textTransform: 'capitalize' }}>
-                                                            {recurring ? fh.frequency : '—'}
+                                                            {fh.frequency}
                                                         </td>
                                                         <td style={{ padding: '12px 18px' }}>
                                                             <span className={`badge ${fh.isActive ? 'badge-success' : 'badge-secondary'}`}>
@@ -1194,24 +1297,36 @@ export default function FeesPage() {
                                                         </td>
                                                         {canEdit && (
                                                             <td style={{ padding: '12px 18px', textAlign: 'right' }}>
-                                                                <button
-                                                                    type="button"
-                                                                    className="btn-ghost"
-                                                                    onClick={() => openEditHead(fh)}
-                                                                    title="Edit Fee Head"
-                                                                    style={{
-                                                                        padding: '4px 8px',
-                                                                        fontSize: '12px',
-                                                                        display: 'inline-flex',
-                                                                        alignItems: 'center',
-                                                                        gap: '4px',
-                                                                        color: 'var(--cs-primary)',
-                                                                        background: 'rgba(108,99,255,0.08)',
-                                                                        borderRadius: '5px'
-                                                                    }}
-                                                                >
-                                                                    <Pencil size={11} /> Edit
-                                                                </button>
+                                                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-ghost"
+                                                                        onClick={() => openEditHead(fh)}
+                                                                        title="Edit Fee Head"
+                                                                        style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '5px' }}
+                                                                    >
+                                                                        <Pencil size={11} /> Edit
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-ghost"
+                                                                        onClick={() => toggleFeeHeadActive(fh)}
+                                                                        title={fh.isActive ? 'Deactivate Fee Head' : 'Activate Fee Head'}
+                                                                        style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: fh.isActive ? '#D97706' : '#059669', background: fh.isActive ? 'rgba(245,158,11,0.1)' : 'rgba(16,185,129,0.1)', borderRadius: '5px' }}
+                                                                    >
+                                                                        <Power size={11} /> {fh.isActive ? 'Deactivate' : 'Activate'}
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-ghost"
+                                                                        disabled={Boolean(fh.inUse)}
+                                                                        onClick={() => deleteFeeHead(fh)}
+                                                                        title={fh.inUse ? 'Used in fee plans or invoices — deactivate instead' : 'Delete Fee Head'}
+                                                                        style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: fh.inUse ? 'var(--cs-text-muted)' : '#DC2626', background: fh.inUse ? 'var(--cs-surface-2)' : 'rgba(239,68,68,0.08)', borderRadius: '5px', opacity: fh.inUse ? 0.5 : 1, cursor: fh.inUse ? 'not-allowed' : 'pointer' }}
+                                                                    >
+                                                                        <Trash2 size={11} />
+                                                                    </button>
+                                                                </div>
                                                             </td>
                                                         )}
                                                     </tr>
@@ -1379,9 +1494,11 @@ export default function FeesPage() {
                                         >
                                             {data.feePlans.map(fp => {
                                                 const subtotal = fp.items.reduce((sum, it) => sum + Number(it.amount || 0), 0);
-                                                const finalTotal = fp.discountPercent > 0
-                                                    ? Math.round(subtotal * (1 - fp.discountPercent / 100))
-                                                    : subtotal;
+                                                const isFlatDisc = fp.discountType === 'flat' && Number(fp.discountAmount || 0) > 0;
+                                                const hasDisc = isFlatDisc || fp.discountPercent > 0;
+                                                const finalTotal = isFlatDisc
+                                                    ? Math.max(0, subtotal - Number(fp.discountAmount || 0))
+                                                    : (fp.discountPercent > 0 ? Math.round(subtotal * (1 - fp.discountPercent / 100)) : subtotal);
 
                                                 return (
                                                     <div
@@ -1431,7 +1548,11 @@ export default function FeesPage() {
                                                                 </div>
 
                                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-                                                                    {fp.discountPercent > 0 && (
+                                                                    {isFlatDisc ? (
+                                                                        <span className="badge badge-warning" style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px' }}>
+                                                                            {formatMoney(Number(fp.discountAmount || 0), currency)} off
+                                                                        </span>
+                                                                    ) : fp.discountPercent > 0 && (
                                                                         <span className="badge badge-warning" style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px' }}>
                                                                             <Percent size={9} /> {fp.discountPercent}%
                                                                         </span>
@@ -1440,28 +1561,45 @@ export default function FeesPage() {
                                                                         {fp.isActive ? 'Active' : 'Inactive'}
                                                                     </span>
                                                                     {canEdit && (
-                                                                        <button
-                                                                            type="button"
-                                                                            className="btn-ghost"
-                                                                            onClick={(e) => { e.stopPropagation(); startEditPlan(fp); }}
-                                                                            title={`Edit ${fp.name}`}
-                                                                            style={{
-                                                                                width: '26px',
-                                                                                height: '26px',
-                                                                                padding: 0,
-                                                                                borderRadius: '6px',
-                                                                                cursor: 'pointer',
-                                                                                color: '#6C63FF',
-                                                                                background: 'rgba(108, 99, 255, 0.08)',
-                                                                                border: '1px solid rgba(108, 99, 255, 0.25)',
-                                                                                display: 'inline-flex',
-                                                                                alignItems: 'center',
-                                                                                justifyContent: 'center'
-                                                                            }}
-                                                                            aria-label={`Edit ${fp.name}`}
-                                                                        >
-                                                                            <Pencil size={11} />
-                                                                        </button>
+                                                                        <>
+                                                                            <button
+                                                                                type="button"
+                                                                                className="btn-ghost"
+                                                                                onClick={(e) => { e.stopPropagation(); toggleFeePlanActive(fp); }}
+                                                                                title={fp.isActive ? `Deactivate ${fp.name}` : `Activate ${fp.name}`}
+                                                                                style={{
+                                                                                    width: '26px', height: '26px', padding: 0, borderRadius: '6px', cursor: 'pointer',
+                                                                                    color: fp.isActive ? '#D97706' : '#059669',
+                                                                                    background: fp.isActive ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                                                                                    border: fp.isActive ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(16, 185, 129, 0.25)',
+                                                                                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
+                                                                                }}
+                                                                            >
+                                                                                <Power size={11} />
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                className="btn-ghost"
+                                                                                onClick={(e) => { e.stopPropagation(); startEditPlan(fp); }}
+                                                                                title={`Edit ${fp.name}`}
+                                                                                style={{
+                                                                                    width: '26px',
+                                                                                    height: '26px',
+                                                                                    padding: 0,
+                                                                                    borderRadius: '6px',
+                                                                                    cursor: 'pointer',
+                                                                                    color: '#6C63FF',
+                                                                                    background: 'rgba(108, 99, 255, 0.08)',
+                                                                                    border: '1px solid rgba(108, 99, 255, 0.25)',
+                                                                                    display: 'inline-flex',
+                                                                                    alignItems: 'center',
+                                                                                    justifyContent: 'center'
+                                                                                }}
+                                                                                aria-label={`Edit ${fp.name}`}
+                                                                            >
+                                                                                <Pencil size={11} />
+                                                                            </button>
+                                                                        </>
                                                                     )}
                                                                 </div>
                                                             </div>
@@ -1509,9 +1647,9 @@ export default function FeesPage() {
                                                             }}>
                                                                 <div>
                                                                     <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, color: 'var(--cs-text-muted)' }}>
-                                                                        {fp.discountPercent > 0 ? 'Total (Discounted)' : 'Total Fee'}
+                                                                        {hasDisc ? 'Total (Discounted)' : 'Total Fee'}
                                                                     </div>
-                                                                    {fp.discountPercent > 0 && (
+                                                                    {hasDisc && (
                                                                         <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through' }}>
                                                                             {formatMoney(subtotal, currency)}
                                                                         </div>
@@ -1755,20 +1893,20 @@ export default function FeesPage() {
                                         </div>
 
                                         {/* Overdue Invoices Table */}
-                                        <div style={{ overflowX: 'auto' }}>
-                                            <table className="cs-table">
+                                        <div style={{ width: '100%' }}>
+                                            <table className="cs-table" style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
                                                 <thead>
                                                     <tr style={{ background: 'var(--cs-surface-2)' }}>
-                                                        <th style={{ padding: '12px 16px' }}>Invoice #</th>
-                                                        <th style={{ padding: '12px 16px' }}>Student</th>
-                                                        <th style={{ padding: '12px 16px' }}>Branch / Batch</th>
-                                                        <th style={{ padding: '12px 16px' }}>Due Date</th>
-                                                        <th style={{ padding: '12px 16px' }}>Days Overdue</th>
-                                                        <th style={{ padding: '12px 16px' }}>Tuition Fee</th>
-                                                        <th style={{ padding: '12px 16px' }}>Late Fee</th>
-                                                        <th style={{ padding: '12px 16px' }}>Balance Due</th>
-                                                        <th style={{ padding: '12px 16px', textAlign: 'center' }}>Overdue Status</th>
-                                                        {canEdit && <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>}
+                                                        <th style={{ width: '122px', padding: '12px 8px 12px 14px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Invoice #</th>
+                                                        <th style={{ width: '17%', padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Student</th>
+                                                        <th style={{ padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Branch / Batch</th>
+                                                        <th style={{ width: '92px', padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Due Date</th>
+                                                        <th style={{ width: '74px', padding: '12px 8px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.25 }}>Days Overdue</th>
+                                                        <th style={{ width: '84px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Tuition Fee</th>
+                                                        <th style={{ width: '72px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Late Fee</th>
+                                                        <th style={{ width: '88px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Balance Due</th>
+                                                        <th style={{ width: '86px', padding: '12px 8px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.25 }}>Status</th>
+                                                        {canEdit && <th style={{ width: '86px', padding: '12px 14px 12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Actions</th>}
                                                     </tr>
                                                 </thead>
                                                 <tbody>
@@ -1783,36 +1921,37 @@ export default function FeesPage() {
                                                     ) : (
                                                         overdueList.map(inv => {
                                                             const hasLateFee = Number(inv.late_fee_amount || 0) > 0;
+                                                            const cleanDesignation = inv.designation ? inv.designation.replace(/\s*\(undefined\)/gi, '') : '';
                                                             return (
                                                                 <tr key={inv.invoice_id}>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                                                                        <code style={{ fontSize: '11px', background: 'var(--cs-surface-2)', padding: '2px 6px', borderRadius: '4px', color: '#8B85FF' }}>
+                                                                    <td style={{ padding: '10px 8px 10px 14px', verticalAlign: 'middle', textAlign: 'left' }}>
+                                                                        <code style={{ fontSize: '10.5px', background: 'var(--cs-surface-2)', padding: '2px 5px', borderRadius: '4px', color: '#8B85FF', display: 'inline-block', maxWidth: '100%', overflowWrap: 'anywhere', whiteSpace: 'normal' }}>
                                                                             {inv.invoice_number}
                                                                         </code>
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle' }}>
-                                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                                            <div className="avatar-placeholder" style={{ width: 28, height: 28, fontSize: '11px' }}>
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left' }}>
+                                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                                                            <div className="avatar-placeholder" style={{ width: 28, height: 28, fontSize: '11px', flexShrink: 0 }}>
                                                                                 {initials(inv.student_name)}
                                                                             </div>
-                                                                            <div>
-                                                                                <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{inv.student_name || '—'}</div>
+                                                                            <div style={{ minWidth: 0, flex: 1 }}>
+                                                                                <div style={{ fontWeight: 600, fontSize: '12.5px', color: 'var(--cs-text-primary)', overflowWrap: 'anywhere', lineHeight: 1.25 }}>{inv.student_name || '—'}</div>
                                                                                 {inv.student_phone && (
-                                                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{inv.student_phone}</div>
+                                                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere' }}>{inv.student_phone}</div>
                                                                                 )}
                                                                             </div>
                                                                         </div>
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle' }}>
-                                                                        <div style={{ fontSize: '12px', fontWeight: 500 }}>{inv.branch_name || '—'}</div>
-                                                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
-                                                                            {inv.course_name ? `${inv.course_name}${inv.batch_name ? ` • ${inv.batch_name}` : ''}` : inv.designation}
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left' }}>
+                                                                        <div style={{ fontSize: '12px', fontWeight: 500, overflowWrap: 'anywhere' }}>{inv.branch_name || '—'}</div>
+                                                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere', lineHeight: 1.3 }}>
+                                                                            {inv.course_name ? `${inv.course_name}${inv.batch_name ? ` • ${inv.batch_name}` : ''}` : cleanDesignation}
                                                                         </div>
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle', whiteSpace: 'nowrap', fontSize: '12px' }}>
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left', fontSize: '12px', whiteSpace: 'normal', lineHeight: 1.25 }}>
                                                                         {formatDate(inv.due_date)}
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                                                         {inv.days_overdue > 0 ? (
                                                                             <span style={{ fontWeight: 700, color: '#EF4444', fontSize: '12px' }}>
                                                                                 {inv.days_overdue} days
@@ -1821,10 +1960,10 @@ export default function FeesPage() {
                                                                             <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>0 days</span>
                                                                         )}
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle', fontSize: '12.5px', fontWeight: 600 }}>
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 600, whiteSpace: 'nowrap' }}>
                                                                         {formatMoney(inv.original_amount, currency)}
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle', fontSize: '12.5px' }}>
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', whiteSpace: 'nowrap' }}>
                                                                         {hasLateFee ? (
                                                                             <span style={{ color: '#EF4444', fontWeight: 700 }}>
                                                                                 +{formatMoney(inv.late_fee_amount, currency)}
@@ -1833,10 +1972,10 @@ export default function FeesPage() {
                                                                             <span style={{ color: 'var(--cs-text-muted)' }}>₹0</span>
                                                                         )}
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', verticalAlign: 'middle', fontSize: '13px', fontWeight: 800, color: '#EF4444' }}>
+                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 800, color: '#EF4444', whiteSpace: 'nowrap' }}>
                                                                         {formatMoney(inv.balance_amount, currency)}
                                                                     </td>
-                                                                    <td style={{ padding: '10px 16px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                                                    <td style={{ padding: '10px 8px', textAlign: 'center', verticalAlign: 'middle' }}>
                                                                         {inv.overdue_status === 'waived' ? (
                                                                             <span className="badge badge-secondary" title={inv.waived_reason ? `Reason: ${inv.waived_reason}` : 'Waived'}>
                                                                                 Waived
@@ -1852,7 +1991,7 @@ export default function FeesPage() {
                                                                         )}
                                                                     </td>
                                                                     {canEdit && (
-                                                                        <td style={{ padding: '10px 16px', textAlign: 'right', verticalAlign: 'middle' }}>
+                                                                        <td style={{ padding: '10px 14px 10px 8px', textAlign: 'right', verticalAlign: 'middle' }}>
                                                                             {hasLateFee && (
                                                                                 <button
                                                                                     type="button"
@@ -1862,7 +2001,7 @@ export default function FeesPage() {
                                                                                         setWaiveReason('');
                                                                                         setWaiveError(null);
                                                                                     }}
-                                                                                    style={{ fontSize: '11px', padding: '4px 10px', color: '#EF4444', borderColor: 'rgba(239, 68, 68, 0.3)' }}
+                                                                                    style={{ fontSize: '11px', padding: '4px 8px', color: '#EF4444', borderColor: 'rgba(239, 68, 68, 0.3)', whiteSpace: 'normal', lineHeight: 1.2 }}
                                                                                 >
                                                                                     Waive Late Fee
                                                                                 </button>
@@ -1905,7 +2044,7 @@ export default function FeesPage() {
                             />
                         </div>
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
                             <div>
                                 <label className="cs-label">Code *</label>
                                 <input
@@ -1917,20 +2056,72 @@ export default function FeesPage() {
                                 />
                             </div>
                             <div>
+                                <label className="cs-label">Fee Type *</label>
+                                <select
+                                    className="cs-input"
+                                    value={headForm.feeType}
+                                    onChange={e => setHeadForm({ ...headForm, feeType: e.target.value })}
+                                >
+                                    <option value="fixed">Fixed</option>
+                                    <option value="one-time">One-Time</option>
+                                    <option value="recurring">Recurring</option>
+                                </select>
+                            </div>
+                            <div>
                                 <label className="cs-label">Frequency *</label>
                                 <select
                                     className="cs-input"
                                     value={headForm.frequency}
                                     onChange={e => setHeadForm({ ...headForm, frequency: e.target.value })}
                                 >
-                                    <option value="monthly">Monthly (Recurring)</option>
-                                    <option value="quarterly">Quarterly (Recurring)</option>
-                                    <option value="term">Term / Semester (Recurring)</option>
-                                    <option value="annual">Annual (Recurring)</option>
-                                    <option value="one-time">One-time (Non-recurring)</option>
+                                    <option value="one-time">One-Time</option>
+                                    <option value="once">Once</option>
+                                    <option value="monthly">Monthly</option>
+                                    <option value="quarterly">Quarterly</option>
+                                    <option value="half-yearly">Half-Yearly</option>
+                                    <option value="yearly">Yearly</option>
+                                    <option value="per-exam">Per Exam</option>
+                                    <option value="term">Term / Semester</option>
+                                    <option value="annual">Annual</option>
                                 </select>
                             </div>
                         </div>
+
+                        <div>
+                            <label className="cs-label">Description</label>
+                            <input
+                                className="cs-input"
+                                placeholder="Optional notes about when this fee applies"
+                                value={headForm.description}
+                                onChange={e => setHeadForm({ ...headForm, description: e.target.value })}
+                            />
+                        </div>
+
+                        {branches && branches.length > 0 && (
+                            <div>
+                                <label className="cs-label">Applicable Branches (leave unchecked for all branches)</label>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                                    {branches.map(b => {
+                                        const checked = headForm.branchIds.includes(b.branchId);
+                                        return (
+                                            <label key={b.branchId} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', border: '1px solid var(--cs-border)', background: checked ? 'rgba(108,99,255,0.08)' : 'var(--cs-surface-2)', cursor: 'pointer' }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={e => {
+                                                        const next = e.target.checked
+                                                            ? [...headForm.branchIds, b.branchId]
+                                                            : headForm.branchIds.filter(id => id !== b.branchId);
+                                                        setHeadForm({ ...headForm, branchIds: next });
+                                                    }}
+                                                />
+                                                <span>{b.name}</span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
 
                         <div>
                             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
@@ -1989,11 +2180,24 @@ export default function FeesPage() {
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                             <div>
+                                <label className="cs-label">Branch</label>
+                                <select
+                                    className="cs-input"
+                                    value={addPlanForm.branchId}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, branchId: e.target.value, batchId: '' })}
+                                >
+                                    <option value="">All Branches</option>
+                                    {branches?.map(b => (
+                                        <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
                                 <label className="cs-label">Applicable Course</label>
                                 <select
                                     className="cs-input"
                                     value={addPlanForm.courseId}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, courseId: e.target.value })}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, courseId: e.target.value, batchId: '' })}
                                 >
                                     <option value="">General (Selected Students / All)</option>
                                     {courses?.map(c => (
@@ -2004,15 +2208,135 @@ export default function FeesPage() {
                                 </select>
                             </div>
                             <div>
-                                <label className="cs-label">Discount Percentage (%)</label>
+                                <label className="cs-label">Applicable Batch (optional)</label>
+                                <select
+                                    className="cs-input"
+                                    value={addPlanForm.batchId}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, batchId: e.target.value })}
+                                >
+                                    <option value="">All Batches</option>
+                                    {batches?.filter(b => (!addPlanForm.courseId || b.courseId === addPlanForm.courseId) && (!addPlanForm.branchId || b.branchId === addPlanForm.branchId)).map(b => (
+                                        <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="cs-label">Subject Applicability</label>
+                                <select
+                                    className="cs-input"
+                                    value={addPlanForm.subjectApplicability}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, subjectApplicability: e.target.value })}
+                                >
+                                    <option value="selected_subjects">Selected Subjects (Recommended)</option>
+                                    <option value="all_subjects">All Course Subjects</option>
+                                    <option value="not_applicable">Not Subject-Based</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="cs-label">Payment Mode</label>
+                                <select
+                                    className="cs-input"
+                                    value={addPlanForm.paymentMode}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, paymentMode: e.target.value as 'one_time' | 'installment' })}
+                                >
+                                    <option value="one_time">One-Time Payment</option>
+                                    <option value="installment">Installment Payment</option>
+                                </select>
+                            </div>
+                            <div>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                                    <label className="cs-label" style={{ marginBottom: 0 }}>
+                                        {addPlanForm.discountType === 'flat' ? 'Discount Amount (₹)' : 'Discount Percentage (%)'}
+                                    </label>
+                                    <div style={{ display: 'inline-flex', borderRadius: '6px', border: '1px solid var(--cs-border)', overflow: 'hidden', background: 'var(--cs-surface-2)' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setAddPlanForm({ ...addPlanForm, discountType: 'percent' })}
+                                            style={{
+                                                padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
+                                                background: addPlanForm.discountType === 'percent' ? '#6C63FF' : 'transparent',
+                                                color: addPlanForm.discountType === 'percent' ? '#FFFFFF' : 'var(--cs-text-secondary)',
+                                            }}
+                                        >%</button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setAddPlanForm({ ...addPlanForm, discountType: 'flat' })}
+                                            style={{
+                                                padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
+                                                background: addPlanForm.discountType === 'flat' ? '#6C63FF' : 'transparent',
+                                                color: addPlanForm.discountType === 'flat' ? '#FFFFFF' : 'var(--cs-text-secondary)',
+                                            }}
+                                        >₹</button>
+                                    </div>
+                                </div>
+                                {addPlanForm.discountType === 'flat' ? (
+                                    <input
+                                        className="cs-input"
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        placeholder="e.g. 500"
+                                        value={addPlanForm.discountAmount}
+                                        onChange={e => setAddPlanForm({ ...addPlanForm, discountAmount: e.target.value })}
+                                    />
+                                ) : (
+                                    <input
+                                        className="cs-input"
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="1"
+                                        value={addPlanForm.discountPercent}
+                                        onChange={e => setAddPlanForm({ ...addPlanForm, discountPercent: e.target.value })}
+                                    />
+                                )}
+                            </div>
+                            {addPlanForm.paymentMode === 'installment' && (
+                                <>
+                                    <div>
+                                        <label className="cs-label">Installment Frequency</label>
+                                        <select
+                                            className="cs-input"
+                                            value={addPlanForm.installmentFrequency}
+                                            onChange={e => setAddPlanForm({ ...addPlanForm, installmentFrequency: e.target.value })}
+                                        >
+                                            <option value="monthly">Monthly</option>
+                                            <option value="every_2_months">Every 2 Months</option>
+                                            <option value="quarterly">Quarterly</option>
+                                            <option value="half-yearly">Half-Yearly</option>
+                                            <option value="yearly">Yearly</option>
+                                            <option value="custom">Custom</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Installment Count</label>
+                                        <input
+                                            className="cs-input"
+                                            type="number"
+                                            min="2"
+                                            max="36"
+                                            value={addPlanForm.installmentCount}
+                                            onChange={e => setAddPlanForm({ ...addPlanForm, installmentCount: e.target.value })}
+                                        />
+                                    </div>
+                                </>
+                            )}
+                            <div>
+                                <label className="cs-label">Effective Start Date</label>
                                 <input
                                     className="cs-input"
-                                    type="number"
-                                    min="0"
-                                    max="100"
-                                    step="1"
-                                    value={addPlanForm.discountPercent}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, discountPercent: e.target.value })}
+                                    type="date"
+                                    value={addPlanForm.effectiveStartDate}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, effectiveStartDate: e.target.value })}
+                                />
+                            </div>
+                            <div>
+                                <label className="cs-label">Effective End Date (optional)</label>
+                                <input
+                                    className="cs-input"
+                                    type="date"
+                                    value={addPlanForm.effectiveEndDate}
+                                    onChange={e => setAddPlanForm({ ...addPlanForm, effectiveEndDate: e.target.value })}
                                 />
                             </div>
                         </div>
@@ -2124,7 +2448,7 @@ export default function FeesPage() {
                         }}>
                             <div>
                                 <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>Calculated Total Fee:</span>
-                                {addPlanDiscPct > 0 && (
+                                {addPlanHasDiscount && (
                                     <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through', marginLeft: '6px' }}>
                                         {formatMoney(addPlanSubtotal, currency)}
                                     </span>
@@ -2180,16 +2504,52 @@ export default function FeesPage() {
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                             <div>
-                                <label className="cs-label">Discount Percentage (%)</label>
-                                <input
-                                    className="cs-input"
-                                    type="number"
-                                    min="0"
-                                    max="100"
-                                    step="1"
-                                    value={editPlanForm.discountPercent}
-                                    onChange={e => setEditPlanForm({ ...editPlanForm, discountPercent: e.target.value })}
-                                />
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                                    <label className="cs-label" style={{ marginBottom: 0 }}>
+                                        {editPlanForm.discountType === 'flat' ? 'Discount Amount (₹)' : 'Discount Percentage (%)'}
+                                    </label>
+                                    <div style={{ display: 'inline-flex', borderRadius: '6px', border: '1px solid var(--cs-border)', overflow: 'hidden', background: 'var(--cs-surface-2)' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditPlanForm({ ...editPlanForm, discountType: 'percent' })}
+                                            style={{
+                                                padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
+                                                background: editPlanForm.discountType === 'percent' ? '#6C63FF' : 'transparent',
+                                                color: editPlanForm.discountType === 'percent' ? '#FFFFFF' : 'var(--cs-text-secondary)',
+                                            }}
+                                        >%</button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditPlanForm({ ...editPlanForm, discountType: 'flat' })}
+                                            style={{
+                                                padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
+                                                background: editPlanForm.discountType === 'flat' ? '#6C63FF' : 'transparent',
+                                                color: editPlanForm.discountType === 'flat' ? '#FFFFFF' : 'var(--cs-text-secondary)',
+                                            }}
+                                        >₹</button>
+                                    </div>
+                                </div>
+                                {editPlanForm.discountType === 'flat' ? (
+                                    <input
+                                        className="cs-input"
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        placeholder="e.g. 500"
+                                        value={editPlanForm.discountAmount}
+                                        onChange={e => setEditPlanForm({ ...editPlanForm, discountAmount: e.target.value })}
+                                    />
+                                ) : (
+                                    <input
+                                        className="cs-input"
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="1"
+                                        value={editPlanForm.discountPercent}
+                                        onChange={e => setEditPlanForm({ ...editPlanForm, discountPercent: e.target.value })}
+                                    />
+                                )}
                             </div>
                             <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', paddingTop: '16px' }}>
                                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
@@ -2299,7 +2659,7 @@ export default function FeesPage() {
                         }}>
                             <div>
                                 <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>Calculated Total:</span>
-                                {editPlanDiscPct > 0 && (
+                                {editPlanHasDiscount && (
                                     <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through', marginLeft: '6px' }}>
                                         {formatMoney(editPlanSubtotal, currency)}
                                     </span>

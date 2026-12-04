@@ -14,9 +14,17 @@ const AppSwal = Swal.mixin({
 });
 
 /** Asks a yes/no question; resolves true only when the user confirms. */
-export async function confirmDialog(title: string, text?: string, confirmText = 'Confirm') {
-    const result = await AppSwal.fire({ icon: 'question', title, text, showCancelButton: true, confirmButtonText: confirmText });
+export async function confirmDialog(title: string, text?: string, confirmText = 'Confirm', options: { icon?: 'question' | 'warning' | 'info'; cancelText?: string } = {}) {
+    const result = await AppSwal.fire({
+        icon: options.icon ?? 'question', title, text, showCancelButton: true,
+        confirmButtonText: confirmText, cancelButtonText: options.cancelText ?? 'Cancel', focusCancel: options.icon === 'warning',
+    });
     return result.isConfirmed;
+}
+
+/** Shows a short success message that closes by itself. */
+export async function successDialog(title: string, text?: string) {
+    await AppSwal.fire({ icon: 'success', title, text, timer: 2200, timerProgressBar: true, showConfirmButton: false });
 }
 
 /** Asks for a line of text; resolves the trimmed value, or null when cancelled or left empty. */

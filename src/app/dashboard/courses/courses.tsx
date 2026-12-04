@@ -55,9 +55,14 @@ interface Course {
     startDate?: string | null;
     batchCount: number;
     studentCount: number;
-    subjects: Array<{ subjectId: string; name: string }>;
+    subjects: Array<{ subjectId: string; name: string; feeAmount?: number }>;
     completionPolicy?: CourseCompletionPolicy;
     completion_policy?: CourseCompletionPolicy;
+}
+
+interface SubjectFeeRow {
+    name: string;
+    feeAmount: string;
 }
 
 interface BatchItem {
@@ -85,7 +90,7 @@ const emptyCourse = {
     tuitionAmount: '',
     billingPeriod: 'monthly',
     isActive: true,
-    subjects: [] as string[],
+    subjects: [] as SubjectFeeRow[],
     completionPolicy: { ...defaultCompletionPolicy }
 };
 
@@ -150,7 +155,7 @@ export default function CoursesPage() {
         tuitionAmount: '',
         billingPeriod: 'monthly',
         isActive: true,
-        subjects: [] as string[],
+        subjects: [] as SubjectFeeRow[],
         completionPolicy: { ...defaultCompletionPolicy }
     });
     const [editSubjectInput, setEditSubjectInput] = useState('');
@@ -191,19 +196,64 @@ export default function CoursesPage() {
         ...getRecommendedCategories(workspace?.organization.academyType ?? 'Other'),
         ...(courses ?? []).map(c => c.category?.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b)),
     ])];
-    const suggestions = (catalogue[form.category] ?? []).filter(s => !form.subjects.includes(s));
-    const editSuggestions = (catalogue[editForm.category] ?? []).filter(s => !editForm.subjects.includes(s));
+    const suggestions = (catalogue[form.category] ?? []).filter(s => !form.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
+    const editSuggestions = (catalogue[editForm.category] ?? []).filter(s => !editForm.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
 
     const addSubject = (name: string) => {
         const value = name.trim();
-        if (value && !form.subjects.includes(value)) setForm(f => ({ ...f, subjects: [...f.subjects, value] }));
+        if (!value) return;
+        if (form.subjects.some(s => s.name.toLowerCase() === value.toLowerCase())) {
+            setMessage(`Subject "${value}" is already added to this course.`);
+            return;
+        }
+        setMessage(null);
+        setForm(f => ({ ...f, subjects: [...f.subjects, { name: value, feeAmount: '0' }] }));
         setSubjectInput('');
     };
 
     const addEditSubject = (name: string) => {
         const value = name.trim();
-        if (value && !editForm.subjects.includes(value)) setEditForm(f => ({ ...f, subjects: [...f.subjects, value] }));
+        if (!value) return;
+        if (editForm.subjects.some(s => s.name.toLowerCase() === value.toLowerCase())) {
+            setMessage(`Subject "${value}" is already added to this course.`);
+            return;
+        }
+        setMessage(null);
+        setEditForm(f => ({ ...f, subjects: [...f.subjects, { name: value, feeAmount: '0' }] }));
         setEditSubjectInput('');
+    };
+
+    const validateSubjectFees = (subjects: SubjectFeeRow[], totalFeeRaw: string, isActive: boolean): { ok: true; payload: Array<{ name: string; feeAmount: number }> } | { ok: false; error: string } => {
+        const totalFee = Math.round((Number(totalFeeRaw) || 0) * 100) / 100;
+        if (!Number.isFinite(totalFee) || totalFee < 0) {
+            return { ok: false, error: 'Total course fee cannot be negative.' };
+        }
+        if (subjects.length === 0) {
+            return { ok: false, error: 'Add at least one subject to the course.' };
+        }
+        const seen = new Set<string>();
+        const payload: Array<{ name: string; feeAmount: number }> = [];
+        for (const s of subjects) {
+            const name = s.name.trim();
+            if (!name) continue;
+            if (seen.has(name.toLowerCase())) {
+                return { ok: false, error: `Duplicate subject "${name}" is not allowed.` };
+            }
+            seen.add(name.toLowerCase());
+            const fee = Number(s.feeAmount || 0);
+            if (!Number.isFinite(fee) || fee < 0) {
+                return { ok: false, error: `Fee for "${name}" cannot be negative.` };
+            }
+            payload.push({ name, feeAmount: Math.round(fee * 100) / 100 });
+        }
+        const allocated = Math.round(payload.reduce((sum, s) => sum + s.feeAmount, 0) * 100) / 100;
+        if (isActive && allocated !== totalFee) {
+            return {
+                ok: false,
+                error: `Allocated subject fees (${formatMoney(allocated, currency)}) must equal total course fee (${formatMoney(totalFee, currency)}) before publishing.`
+            };
+        }
+        return { ok: true, payload };
     };
 
     const submit = async (e: React.FormEvent) => {
@@ -228,11 +278,18 @@ export default function CoursesPage() {
             return;
         }
 
+        const subjectCheck = validateSubjectFees(form.subjects, form.tuitionAmount, form.isActive);
+        if (!subjectCheck.ok) {
+            setMessage(subjectCheck.error);
+            return;
+        }
+
         try {
             await api('/courses', {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
+                    subjects: subjectCheck.payload,
                     code: cleanCode,
                     level: form.level ? form.level.trim() : null,
                     branchId: form.branchId || null,
@@ -268,7 +325,7 @@ export default function CoursesPage() {
             tuitionAmount: String(course.tuitionAmount),
             billingPeriod: course.billingPeriod || 'monthly',
             isActive: course.isActive,
-            subjects: course.subjects.map(s => s.name),
+            subjects: course.subjects.map(s => ({ name: s.name, feeAmount: String(Math.round(Number(s.feeAmount ?? 0))) })),
             completionPolicy: course.completionPolicy || course.completion_policy || { ...defaultCompletionPolicy }
         });
         setEditingCourse(course);
@@ -296,11 +353,18 @@ export default function CoursesPage() {
             return;
         }
 
+        const subjectCheck = validateSubjectFees(editForm.subjects, editForm.tuitionAmount, editForm.isActive);
+        if (!subjectCheck.ok) {
+            setMessage(subjectCheck.error);
+            return;
+        }
+
         try {
             await api('/courses', {
                 method: 'PUT',
                 body: JSON.stringify({
                     ...editForm,
+                    subjects: subjectCheck.payload,
                     code: cleanCode,
                     level: editForm.level ? editForm.level.trim() : null,
                     branchId: editForm.branchId || null,
@@ -984,7 +1048,11 @@ export default function CoursesPage() {
                                             <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-muted)', textTransform: 'uppercase', marginBottom: '6px' }}>Subjects</div>
                                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                                 {c.subjects.length === 0 && <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>No subjects yet</span>}
-                                                {c.subjects.map(s => <span key={s.subjectId} className="badge badge-primary">{s.name}</span>)}
+                                                {c.subjects.map(s => (
+                                                    <span key={s.subjectId} className="badge badge-primary">
+                                                        {s.name}{Number(s.feeAmount) > 0 ? ` · ${formatMoney(Number(s.feeAmount), currency)}` : ''}
+                                                    </span>
+                                                ))}
                                                 {canManage && (
                                                     <button className="badge badge-secondary" style={{ border: '1px dashed var(--cs-border)', cursor: 'pointer' }} onClick={() => addSubjectToCourse(c)}>
                                                         <Plus size={10} /> Subject
@@ -1351,36 +1419,21 @@ export default function CoursesPage() {
                                 </label>
                             </div>
                         </div>
-                        <div>
-                            <label className="cs-label">Subjects</label>
-                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
-                                {form.subjects.map(s => (
-                                    <span key={s} className="badge badge-primary">
-                                        {s}
-                                        <button type="button" aria-label={`Remove ${s}`} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
-                                            onClick={() => setForm(f => ({ ...f, subjects: f.subjects.filter(x => x !== s) }))}>
-                                            <X size={11} />
-                                        </button>
-                                    </span>
-                                ))}
-                            </div>
-                            <div style={{ display: 'flex', gap: '8px' }}>
-                                <input className="cs-input" placeholder="Type a subject and press Enter" value={subjectInput}
-                                    onChange={e => setSubjectInput(e.target.value)}
-                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addSubject(subjectInput); } }} />
-                                <button type="button" className="btn-secondary" onClick={() => addSubject(subjectInput)}>Add</button>
-                            </div>
-                            {suggestions.length > 0 && (
-                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' }}>
-                                    <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>Suggested:</span>
-                                    {suggestions.map(s => (
-                                        <button type="button" key={s} className="badge badge-secondary" style={{ cursor: 'pointer', border: '1px dashed var(--cs-border)' }} onClick={() => addSubject(s)}>
-                                            <Plus size={10} /> {s}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
+                        <SubjectFeeAllocator
+                            subjects={form.subjects}
+                            totalFee={form.tuitionAmount}
+                            currency={currency}
+                            input={subjectInput}
+                            onInputChange={setSubjectInput}
+                            onAdd={addSubject}
+                            onRemove={name => setForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
+                            onFeeChange={(name, feeAmount) => setForm(f => ({
+                                ...f,
+                                subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
+                            }))}
+                            onSetAll={rows => setForm(f => ({ ...f, subjects: rows }))}
+                            suggestions={suggestions}
+                        />
 
                         {/* Course Completion Settings */}
                         <div style={{
@@ -1697,36 +1750,21 @@ export default function CoursesPage() {
                             </div>
                         </div>
 
-                        <div>
-                            <label className="cs-label">Subjects</label>
-                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
-                                {editForm.subjects.map(s => (
-                                    <span key={s} className="badge badge-primary">
-                                        {s}
-                                        <button type="button" aria-label={`Remove ${s}`} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
-                                            onClick={() => setEditForm(f => ({ ...f, subjects: f.subjects.filter(x => x !== s) }))}>
-                                            <X size={11} />
-                                        </button>
-                                    </span>
-                                ))}
-                            </div>
-                            <div style={{ display: 'flex', gap: '8px' }}>
-                                <input className="cs-input" placeholder="Type a subject and press Enter" value={editSubjectInput}
-                                    onChange={e => setEditSubjectInput(e.target.value)}
-                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addEditSubject(editSubjectInput); } }} />
-                                <button type="button" className="btn-secondary" onClick={() => addEditSubject(editSubjectInput)}>Add</button>
-                            </div>
-                            {editSuggestions.length > 0 && (
-                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' }}>
-                                    <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>Suggested:</span>
-                                    {editSuggestions.map(s => (
-                                        <button type="button" key={s} className="badge badge-secondary" style={{ cursor: 'pointer', border: '1px dashed var(--cs-border)' }} onClick={() => addEditSubject(s)}>
-                                            <Plus size={10} /> {s}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
+                        <SubjectFeeAllocator
+                            subjects={editForm.subjects}
+                            totalFee={editForm.tuitionAmount}
+                            currency={currency}
+                            input={editSubjectInput}
+                            onInputChange={setEditSubjectInput}
+                            onAdd={addEditSubject}
+                            onRemove={name => setEditForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
+                            onFeeChange={(name, feeAmount) => setEditForm(f => ({
+                                ...f,
+                                subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
+                            }))}
+                            onSetAll={rows => setEditForm(f => ({ ...f, subjects: rows }))}
+                            suggestions={editSuggestions}
+                        />
 
                         {/* Course Completion Settings */}
                         <div style={{
@@ -2057,5 +2095,172 @@ export default function CoursesPage() {
                 </Modal>
             )}
         </>
+    );
+}
+
+function SubjectFeeAllocator({
+    subjects, totalFee, currency, input, onInputChange, onAdd, onRemove, onFeeChange, onSetAll, suggestions,
+}: {
+    subjects: SubjectFeeRow[];
+    totalFee: string;
+    currency: string;
+    input: string;
+    onInputChange: (v: string) => void;
+    onAdd: (name: string) => void;
+    onRemove: (name: string) => void;
+    onFeeChange: (name: string, fee: string) => void;
+    onSetAll: (rows: SubjectFeeRow[]) => void;
+    suggestions: string[];
+}) {
+    const courseTotal = Math.round(Number(totalFee) || 0);
+    const allocated = Math.round(subjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
+    const remaining = courseTotal - allocated;
+    const isBalanced = subjects.length > 0 && remaining === 0;
+    // Once the whole course fee is allocated there is no fee left for another subject.
+    const isFullyAllocated = subjects.length > 0 && courseTotal > 0 && remaining <= 0;
+    // Subjects added in this form session (not ones already saved on the course).
+    const [addedHere, setAddedHere] = useState<Set<string>>(() => new Set());
+    const [droppedNote, setDroppedNote] = useState<string | null>(null);
+    const tryAdd = (name: string) => {
+        if (isFullyAllocated) return;
+        const value = name.trim().toLowerCase();
+        if (value && !subjects.some(s => s.name.toLowerCase() === value)) {
+            setAddedHere(prev => new Set(prev).add(value));
+        }
+        setDroppedNote(null);
+        onAdd(name);
+    };
+    const isEmptyFee = (s: SubjectFeeRow) => !(Number(s.feeAmount) > 0);
+    // When editing a fee makes the allocation equal to the course fee, newly added rows
+    // that still have no fee have nothing left to receive, so they are removed.
+    // Subject fees can never add up to more than the course fee: each fee is capped at what is left.
+    const [capNote, setCapNote] = useState<string | null>(null);
+    const maxFeeFor = (name: string) =>
+        Math.max(0, courseTotal - Math.round(subjects.filter(s => s.name !== name).reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0)));
+    const changeFee = (name: string, rawFee: string) => {
+        let fee = rawFee;
+        if (courseTotal > 0 && fee !== '') {
+            const cap = maxFeeFor(name);
+            if (Number(fee) > cap) {
+                fee = String(cap);
+                setCapNote(`"${name}" can be at most ${formatMoney(cap, currency)}, the amount of the course fee still unallocated.`);
+            } else {
+                setCapNote(null);
+            }
+        } else {
+            setCapNote(null);
+        }
+        const next = subjects.map(s => s.name === name ? { ...s, feeAmount: fee } : s);
+        const nextAllocated = Math.round(next.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
+        const dropped = courseTotal > 0 && nextAllocated === courseTotal
+            ? next.filter(s => s.name !== name && isEmptyFee(s) && addedHere.has(s.name.toLowerCase()))
+            : [];
+        if (dropped.length === 0) {
+            onFeeChange(name, fee);
+            return;
+        }
+        onSetAll(next.filter(s => !dropped.includes(s)));
+        setDroppedNote(`${dropped.map(s => `"${s.name}"`).join(', ')} ${dropped.length === 1 ? 'was' : 'were'} removed because the course fee is now fully allocated.`);
+    };
+
+    const distributeEqually = () => {
+        if (subjects.length === 0) return;
+        const base = Math.floor(courseTotal / subjects.length);
+        const rem = courseTotal - base * subjects.length;
+        onSetAll(subjects.map((s, idx) => ({
+            ...s,
+            feeAmount: String(idx === subjects.length - 1 ? base + rem : base),
+        })));
+    };
+
+    return (
+        <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px', background: 'var(--cs-surface-2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                <label className="cs-label" style={{ marginBottom: 0 }}>Subjects &amp; Fee Allocation</label>
+                {subjects.length > 0 && courseTotal > 0 && (
+                    <button type="button" className="btn-ghost" onClick={distributeEqually} style={{ fontSize: '11.5px', padding: '3px 8px', color: 'var(--cs-primary)' }}>
+                        Distribute Equally
+                    </button>
+                )}
+            </div>
+
+            {subjects.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' }}>
+                    {subjects.map(s => (
+                        <div key={s.name} style={{ display: 'grid', gridTemplateColumns: '1fr 130px 28px', gap: '8px', alignItems: 'center', background: 'var(--cs-surface)', padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--cs-border)' }}>
+                            <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--cs-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {s.name}
+                            </span>
+                            <input
+                                className="cs-input"
+                                type="number"
+                                min="0"
+                                step="1"
+                                aria-label={`Fee for ${s.name}`}
+                                max={courseTotal > 0 ? maxFeeFor(s.name) : undefined}
+                                placeholder="0"
+                                value={s.feeAmount === '' ? '' : String(Math.trunc(Number(s.feeAmount) || 0))}
+                                onKeyDown={e => {
+                                    if (['.', ',', '-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                                }}
+                                onChange={e => {
+                                    const raw = e.target.value;
+                                    if (raw === '') {
+                                        changeFee(s.name, '');
+                                        return;
+                                    }
+                                    const whole = Math.max(0, Math.trunc(Number(raw) || 0));
+                                    changeFee(s.name, String(whole));
+                                }}
+                                style={{ height: '32px', fontSize: '12.5px', padding: '0 8px', textAlign: 'right' }}
+                            />
+                            <button type="button" aria-label={`Remove ${s.name}`} onClick={() => onRemove(s.name)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--cs-text-muted)', display: 'flex', justifyContent: 'center' }}>
+                                <X size={14} />
+                            </button>
+                        </div>
+                    ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', padding: '6px 8px', borderRadius: '6px', background: isBalanced ? 'rgba(16,185,129,0.08)' : 'rgba(245,158,11,0.08)', color: isBalanced ? '#059669' : '#B45309', fontWeight: 600, flexWrap: 'wrap', gap: '8px' }}>
+                        <span>Course Fee: {formatMoney(courseTotal, currency)}</span>
+                        <span>Allocated: {formatMoney(allocated, currency)}</span>
+                        <span>{remaining === 0 ? 'Balanced' : remaining > 0 ? `Unallocated: ${formatMoney(remaining, currency)}` : `Course fee lowered — reduce subject fees by ${formatMoney(Math.abs(remaining), currency)}`}</span>
+                    </div>
+                </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '8px' }}>
+                <input className="cs-input"
+                    placeholder={isFullyAllocated ? 'Course fee fully allocated' : 'Type a subject and press Enter'}
+                    value={input}
+                    disabled={isFullyAllocated}
+                    onChange={e => onInputChange(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); tryAdd(input); } }}
+                    style={isFullyAllocated ? { cursor: 'not-allowed', opacity: 0.6 } : undefined} />
+                <button type="button" className="btn-secondary" onClick={() => tryAdd(input)} disabled={isFullyAllocated}
+                    style={isFullyAllocated ? { cursor: 'not-allowed', opacity: 0.6 } : undefined}>Add</button>
+            </div>
+            {capNote && (
+                <div style={{ fontSize: '11.5px', color: '#B45309', marginTop: '6px' }}>{capNote}</div>
+            )}
+            {droppedNote && (
+                <div style={{ fontSize: '11.5px', color: '#B45309', marginTop: '6px' }}>{droppedNote}</div>
+            )}
+            {isFullyAllocated && (
+                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '6px' }}>
+                    {remaining === 0
+                        ? 'The full course fee is already allocated. Lower a subject’s fee or raise the course fee to add another subject.'
+                        : 'Allocated fees exceed the course fee. Lower a subject’s fee or raise the course fee before adding another subject.'}
+                </div>
+            )}
+            {!isFullyAllocated && suggestions.length > 0 && (
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>Suggested:</span>
+                    {suggestions.map(s => (
+                        <button type="button" key={s} className="badge badge-secondary" style={{ cursor: 'pointer', border: '1px dashed var(--cs-border)' }} onClick={() => tryAdd(s)}>
+                            <Plus size={10} /> {s}
+                        </button>
+                    ))}
+                </div>
+            )}
+        </div>
     );
 }
