@@ -2,9 +2,10 @@
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import React, { useState } from 'react';
-import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText } from 'lucide-react';
-import { api, useApi, formatDate } from '@/lib/api';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check } from 'lucide-react';
+import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 
 interface Notice {
@@ -20,14 +21,24 @@ interface Notice {
     authorName: string | null;
     publishedAt: string;
     expiresAt: string | null;
+    eventStartAt: string | null;
+    eventEndAt: string | null;
+    venue: string | null;
+    meetingLink: string | null;
+    targetStudents: Array<{ studentId: string; name: string; enrollmentNumber: string | null }> | null;
+    targetBatchName: string | null;
 }
 
-const typeConfig: Record<string, { icon: React.ElementType; color: string }> = {
-    announcement: { icon: Megaphone, color: '#6C63FF' },
-    notice: { icon: Info, color: '#06B6D4' },
-    alert: { icon: AlertTriangle, color: '#EF4444' },
-    event: { icon: Calendar, color: '#10B981' },
+const typeConfig: Record<string, { icon: React.ElementType; color: string; label: string; hint: string }> = {
+    announcement: { icon: Megaphone, color: '#6C63FF', label: 'Announcement', hint: 'General news for everyone, such as new batches or results.' },
+    notice: { icon: Info, color: '#06B6D4', label: 'Notice', hint: 'Official information or instructions, such as holidays or timetable changes.' },
+    alert: { icon: AlertTriangle, color: '#EF4444', label: 'Alert', hint: 'Something that needs attention right away, such as a class cancellation.' },
+    event: { icon: Calendar, color: '#10B981', label: 'Event', hint: 'Something happening at a place and time. Add the start, end and venue.' },
+    meeting: { icon: Video, color: '#8B5CF6', label: 'Meeting', hint: 'An online meeting. Add the time and the link people should join with.' },
 };
+
+const fmtDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const toIso = (v: string) => (v ? new Date(v).toISOString() : null);
 
 const statusConfig: Record<string, { label: string; cls: string }> = {
     published: { label: 'Published', cls: 'badge-success' },
@@ -42,11 +53,199 @@ const priorityConfig: Record<string, { label: string; color: string }> = {
     low: { label: '⚪ Low', color: 'var(--cs-text-muted)' },
 };
 
-const audienceLabel: Record<string, string> = { all: 'All Users', guardians: 'Guardians', students: 'Students', staff: 'Staff', batch: 'Batch' };
+const audienceLabel: Record<string, string> = { all: 'All Users', guardians: 'Guardians', students: 'Students', staff: 'Staff', batch: 'Batch', individual: 'Particular Student(s)' };
+
+type PickedStudent = { studentId: string; name: string; enrollmentNumber: string | null };
+
+/** Search-and-pick for sending a notice to particular students. */
+function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: (next: PickedStudent[]) => void }) {
+    const [search, setSearch] = useState('');
+    const [results, setResults] = useState<PickedStudent[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [open, setOpen] = useState(false);
+    const [menuPos, setMenuPos] = useState<{ left: number; width: number; top?: number; bottom?: number }>({ left: 0, width: 320 });
+    const wrapRef = useRef<HTMLDivElement>(null);
+
+    const updatePosition = () => {
+        if (!wrapRef.current) return;
+        const rect = wrapRef.current.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const spaceAbove = rect.top;
+        const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+        setMenuPos({
+            left: rect.left,
+            width: rect.width,
+            ...(openUp
+                ? { bottom: window.innerHeight - rect.top + 6 }
+                : { top: rect.bottom + 6 }),
+        });
+    };
+
+    useEffect(() => {
+        if (!open && !search.trim()) return;
+        const q = search.trim();
+        let active = true;
+        setLoading(true);
+        const timer = setTimeout(async () => {
+            try {
+                const base = q ? `/students?q=${encodeURIComponent(q)}&limit=200` : '/students?limit=200';
+                const first = await api<{ students: Array<{ studentId: string; firstName: string; lastName: string; enrollmentNumber?: string | null }>; total?: number }>(base);
+                let all = [...first.students];
+                const total = first.total ?? all.length;
+                while (all.length < total && all.length < 1000) {
+                    const next = await api<{ students: Array<{ studentId: string; firstName: string; lastName: string; enrollmentNumber?: string | null }> }>(`${base}&offset=${all.length}`);
+                    if (!next.students?.length) break;
+                    all = [...all, ...next.students];
+                }
+                if (active) setResults(all.map(s => ({ studentId: s.studentId, name: `${s.firstName} ${s.lastName}`.trim(), enrollmentNumber: s.enrollmentNumber ?? null })));
+            } catch {
+                if (active) setResults([]);
+            } finally {
+                if (active) setLoading(false);
+            }
+        }, q ? 200 : 0);
+        return () => { active = false; clearTimeout(timer); };
+    }, [search, open]);
+
+    const add = (s: PickedStudent) => {
+        if (!value.some(v => v.studentId === s.studentId)) onChange([...value, s]);
+        setSearch('');
+        setResults([]);
+    };
+
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div ref={wrapRef} style={{ position: 'relative' }}>
+                <Search size={14} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#64748B', pointerEvents: 'none' }} />
+                <input
+                    className="cs-input"
+                    placeholder="Click to browse or type student name / ID…"
+                    value={search}
+                    onChange={e => {
+                        setSearch(e.target.value);
+                        updatePosition();
+                        setOpen(true);
+                    }}
+                    onFocus={() => {
+                        updatePosition();
+                        setOpen(true);
+                    }}
+                    onBlur={() => setTimeout(() => setOpen(false), 160)}
+                    style={{ background: '#FFFFFF', paddingLeft: '34px' }}
+                />
+                {open && typeof document !== 'undefined' && createPortal(
+                    <div
+                        onMouseDown={e => e.preventDefault()}
+                        style={{
+                            position: 'fixed',
+                            left: menuPos.left,
+                            width: menuPos.width,
+                            ...(menuPos.top !== undefined ? { top: menuPos.top } : { bottom: menuPos.bottom }),
+                            zIndex: 10050,
+                            maxHeight: '216px',
+                            overflowY: 'auto',
+                            padding: '6px',
+                            background: '#FFFFFF',
+                            border: '1px solid #E2E8F0',
+                            borderRadius: '12px',
+                            boxShadow: '0 16px 36px -6px rgba(15, 23, 42, 0.16), 0 6px 14px -4px rgba(15, 23, 42, 0.08)',
+                        }}
+                    >
+                        {loading && <div style={{ padding: '12px', fontSize: '12px', color: '#64748B', textAlign: 'center' }}>Loading students…</div>}
+                        {!loading && results.length === 0 && <div style={{ padding: '12px', fontSize: '12px', color: '#64748B', textAlign: 'center' }}>No students found.</div>}
+                        {!loading && results.map(s => {
+                            const picked = value.some(v => v.studentId === s.studentId);
+                            return (
+                                <button
+                                    key={s.studentId}
+                                    type="button"
+                                    disabled={picked}
+                                    onClick={() => add(s)}
+                                    style={{
+                                        display: 'flex',
+                                        width: '100%',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '10px',
+                                        padding: '7px 10px',
+                                        border: 'none',
+                                        borderRadius: '8px',
+                                        background: picked ? '#EEF2FF' : 'transparent',
+                                        textAlign: 'left',
+                                        cursor: picked ? 'default' : 'pointer',
+                                        opacity: picked ? 0.75 : 1,
+                                        color: '#0F172A',
+                                        transition: 'background 0.12s ease',
+                                    }}
+                                    onMouseEnter={e => { if (!picked) e.currentTarget.style.background = '#F8FAFC'; }}
+                                    onMouseLeave={e => { if (!picked) e.currentTarget.style.background = 'transparent'; }}
+                                >
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                                        <span style={{
+                                            width: 26,
+                                            height: 26,
+                                            borderRadius: '7px',
+                                            background: picked ? '#4F46E5' : '#EEF2FF',
+                                            color: picked ? '#FFFFFF' : '#4F46E5',
+                                            fontSize: '10.5px',
+                                            fontWeight: 700,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            flexShrink: 0,
+                                        }}>
+                                            {initials(s.name)}
+                                        </span>
+                                        <span style={{ fontSize: '12.5px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            {s.name}
+                                        </span>
+                                    </span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                                        {s.enrollmentNumber && (
+                                            <span style={{
+                                                fontSize: '10.5px',
+                                                fontWeight: 600,
+                                                fontFamily: 'monospace',
+                                                padding: '2px 6px',
+                                                borderRadius: '5px',
+                                                background: '#F1F5F9',
+                                                color: '#475569',
+                                            }}>
+                                                {s.enrollmentNumber}
+                                            </span>
+                                        )}
+                                        {picked && <Check size={14} style={{ color: '#4F46E5' }} />}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>,
+                    document.body
+                )}
+            </div>
+            {value.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {value.map(s => (
+                        <span key={s.studentId} style={{
+                            display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 6px 4px 10px', borderRadius: '999px',
+                            background: 'rgba(108,99,255,0.1)', border: '1px solid rgba(108,99,255,0.3)', fontSize: '12px', color: 'var(--cs-text-primary)', fontWeight: 600,
+                        }}>
+                            {s.name}{s.enrollmentNumber && <span style={{ fontWeight: 400, color: 'var(--cs-text-muted)' }}>{s.enrollmentNumber}</span>}
+                            <button type="button" aria-label={`Remove ${s.name}`} onClick={() => onChange(value.filter(v => v.studentId !== s.studentId))}
+                                style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--cs-text-muted)', display: 'flex', padding: 0 }}>
+                                <X size={13} />
+                            </button>
+                        </span>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
 const CHANNELS = ['in-app', 'email', 'sms', 'whatsapp'];
 const channelIcons: Record<string, string> = { 'in-app': '📱', email: '✉️', sms: '💬', whatsapp: '💚' };
 
-const emptyForm = { title: '', content: '', noticeType: 'notice', priority: 'normal', targetAudience: 'all', targetBatchId: '', channels: ['in-app'], status: 'published', scheduledAt: '', expiresAt: '' };
+const emptyForm = { title: '', content: '', noticeType: 'notice', priority: 'normal', targetAudience: 'all', targetBatchId: '', channels: ['in-app'], status: 'published', scheduledAt: '', expiresAt: '', eventStartAt: '', eventEndAt: '', venue: '', meetingLink: '', targetStudents: [] as PickedStudent[] };
 
 export default function NoticesPage() {
     const session = useSession();
@@ -75,8 +274,18 @@ export default function NoticesPage() {
         e.preventDefault();
         setSaving(true);
         setFormError(null);
+        if (!form.title.trim() || !form.content.trim()) {
+            setFormError('Title and message are required.');
+            setSaving(false);
+            return;
+        }
         if (form.targetAudience === 'students' && !form.targetBatchId) {
             setFormError('Please select which batch students you want to send this notice to.');
+            setSaving(false);
+            return;
+        }
+        if (form.targetAudience === 'individual' && form.targetStudents.length === 0) {
+            setFormError('Please choose at least one student to send this notice to.');
             setSaving(false);
             return;
         }
@@ -85,9 +294,28 @@ export default function NoticesPage() {
             setSaving(false);
             return;
         }
+        const isEvent = form.noticeType === 'event';
+        const isMeeting = form.noticeType === 'meeting';
+        const detailError =
+            isEvent && (!form.eventStartAt || !form.eventEndAt || !form.venue.trim()) ? 'Please add the start time, end time and venue for this event.'
+            : isMeeting && (!form.eventStartAt || !form.meetingLink.trim()) ? 'Please add the start time and meeting link for this meeting.'
+            : (isEvent || isMeeting) && form.eventEndAt && form.eventEndAt <= form.eventStartAt ? 'End time must be after the start time.'
+            : isMeeting && !/^https?:\/\/\S+$/i.test(form.meetingLink.trim()) ? 'Meeting link must start with http:// or https://'
+            : null;
+        if (detailError) {
+            setFormError(detailError);
+            setSaving(false);
+            return;
+        }
         try {
+            const { targetStudents, ...rest } = form;
             const payload = {
-                ...form,
+                ...rest,
+                targetStudentIds: form.targetAudience === 'individual' ? targetStudents.map(s => s.studentId) : null,
+                eventStartAt: isEvent || isMeeting ? toIso(form.eventStartAt) : null,
+                eventEndAt: isEvent || isMeeting ? toIso(form.eventEndAt) : null,
+                venue: isEvent ? form.venue.trim() : null,
+                meetingLink: isMeeting ? form.meetingLink.trim() : null,
                 targetBatchId: form.targetAudience === 'students' && form.targetBatchId !== 'all-batches' ? form.targetBatchId : null,
                 scheduledAt: form.status === 'scheduled' ? form.scheduledAt : null,
                 expiresAt: form.expiresAt || null,
@@ -179,13 +407,43 @@ export default function NoticesPage() {
                                             <div style={{ flex: 1 }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
                                                     <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{n.title}</span>
+                                                    <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: `${tc.color}18`, color: tc.color, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{tc.label}</span>
                                                     <span className={`badge ${sc.cls}`} style={{ fontSize: '10px' }}>{sc.label}</span>
                                                     <span style={{ fontSize: '11px', color: pc.color, fontWeight: 600 }}>{pc.label}</span>
                                                 </div>
                                                 <p style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', lineHeight: 1.5, marginBottom: '10px' }}>{n.content}</p>
+                                                {(n.noticeType === 'event' || n.noticeType === 'meeting') && n.eventStartAt && (
+                                                    <div style={{
+                                                        display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap',
+                                                        padding: '10px 12px', marginBottom: '10px', borderRadius: '10px',
+                                                        background: `${tc.color}0F`, border: `1px solid ${tc.color}30`, fontSize: '12.5px', color: 'var(--cs-text-primary)',
+                                                    }}>
+                                                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                            <Clock size={13} color={tc.color} /> {fmtDateTime(n.eventStartAt)}{n.eventEndAt && ` – ${fmtDateTime(n.eventEndAt)}`}
+                                                        </span>
+                                                        {n.venue && (
+                                                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                                <MapPin size={13} color={tc.color} /> {n.venue}
+                                                            </span>
+                                                        )}
+                                                        {n.meetingLink && (
+                                                            <a href={n.meetingLink} target="_blank" rel="noopener noreferrer"
+                                                                style={{ display: 'flex', alignItems: 'center', gap: '6px', color: tc.color, fontWeight: 600, textDecoration: 'none' }}>
+                                                                <Link2 size={13} /> Join meeting
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                )}
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                                        <Users size={12} /> {audienceLabel[n.targetAudience] ?? n.targetAudience} • {n.branchName}
+                                                        {n.targetAudience === 'individual' && n.targetStudents?.length ? (
+                                                            <span title={n.targetStudents.map(s => s.name).join(', ')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                                <UserCheck size={12} /> To: {n.targetStudents.slice(0, 2).map(s => s.name).join(', ')}
+                                                                {n.targetStudents.length > 2 && ` +${n.targetStudents.length - 2} more`}
+                                                            </span>
+                                                        ) : (
+                                                            <><Users size={12} /> {audienceLabel[n.targetAudience] ?? n.targetAudience}{n.targetBatchName ? ` (${n.targetBatchName})` : ''} • {n.branchName}</>
+                                                        )}
                                                     </div>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
                                                         <Globe size={12} /> {n.channels.map(c => channelIcons[c]).join(' ')} {n.channels.join(', ')}
@@ -216,18 +474,18 @@ export default function NoticesPage() {
                 >
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
-                            <label className="cs-label">Title</label>
-                            <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                            <label className="cs-label">Title <span style={{ color: '#EF4444' }}>*</span></label>
+                            <input className="cs-input" required maxLength={255} placeholder="e.g. Holiday on Monday" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                         </div>
                         <div>
-                            <label className="cs-label">Message</label>
+                            <label className="cs-label">Message <span style={{ color: '#EF4444' }}>*</span></label>
                             <textarea className="cs-input" required rows={3} value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} style={{ resize: 'vertical' }} />
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
                             <div>
                                 <label className="cs-label">Type</label>
                                 <select className="cs-input" value={form.noticeType} onChange={e => setForm({ ...form, noticeType: e.target.value })}>
-                                    {Object.keys(typeConfig).map(t => <option key={t} value={t}>{t}</option>)}
+                                    {Object.entries(typeConfig).map(([t, c]) => <option key={t} value={t}>{c.label}</option>)}
                                 </select>
                             </div>
                             <div>
@@ -250,10 +508,98 @@ export default function NoticesPage() {
                                         }));
                                     }}
                                 >
-                                    {['all', 'guardians', 'students', 'staff'].map(a => <option key={a} value={a}>{audienceLabel[a]}</option>)}
+                                    {['all', 'guardians', 'students', 'individual', 'staff'].map(a => <option key={a} value={a}>{audienceLabel[a]}</option>)}
                                 </select>
                             </div>
                         </div>
+
+                        {/* Particular students */}
+                        {form.targetAudience === 'individual' && (
+                            <div style={{
+                                background: 'rgba(108, 99, 255, 0.06)', border: '1px solid rgba(108, 99, 255, 0.25)', borderRadius: '10px',
+                                padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px',
+                            }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' }}>
+                                    <label className="cs-label" style={{ marginBottom: 0, fontWeight: 700, color: 'var(--cs-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <UserCheck size={14} color="#6C63FF" /> Which students should receive this? <span style={{ color: '#EF4444' }}>*</span>
+                                    </label>
+                                    {form.targetStudents.length > 0 && (
+                                        <span style={{ fontSize: '11px', color: '#6C63FF', fontWeight: 600 }}>{form.targetStudents.length} selected</span>
+                                    )}
+                                </div>
+                                <StudentPicker value={form.targetStudents} onChange={next => setForm(f => ({ ...f, targetStudents: next }))} />
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <Info size={13} color="var(--cs-text-muted)" />
+                                    {form.targetStudents.length === 0
+                                        ? 'Search and add one or more students.'
+                                        : 'Only the selected students and their parents will see this notice.'}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* What the selected type means */}
+                        {(() => {
+                            const tc = typeConfig[form.noticeType] ?? typeConfig.notice;
+                            return (
+                                <div style={{
+                                    display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 14px', borderRadius: '10px',
+                                    background: `${tc.color}10`, border: `1px solid ${tc.color}35`, fontSize: '12.5px', color: 'var(--cs-text-secondary)',
+                                }}>
+                                    <tc.icon size={16} color={tc.color} style={{ flexShrink: 0 }} />
+                                    <span><strong style={{ color: tc.color }}>{tc.label}:</strong> {tc.hint}</span>
+                                </div>
+                            );
+                        })()}
+
+                        {/* Event / meeting details */}
+                        {(form.noticeType === 'event' || form.noticeType === 'meeting') && (() => {
+                            const tc = typeConfig[form.noticeType];
+                            const isEvent = form.noticeType === 'event';
+                            return (
+                                <div style={{
+                                    background: `${tc.color}0D`, border: `1px solid ${tc.color}40`, borderRadius: '10px',
+                                    padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '12px',
+                                }}>
+                                    <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--cs-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <tc.icon size={14} color={tc.color} /> {isEvent ? 'Event details' : 'Meeting details'}
+                                    </div>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                        <div>
+                                            <label className="cs-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <Clock size={13} /> Starts at <span style={{ color: '#EF4444' }}>*</span>
+                                            </label>
+                                            <input type="datetime-local" className="cs-input" required value={form.eventStartAt}
+                                                onChange={e => setForm({ ...form, eventStartAt: e.target.value })} style={{ background: 'var(--cs-surface)' }} />
+                                        </div>
+                                        <div>
+                                            <label className="cs-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <Clock size={13} /> Ends at {isEvent ? <span style={{ color: '#EF4444' }}>*</span> : <span style={{ color: 'var(--cs-text-muted)', fontWeight: 400 }}>(optional)</span>}
+                                            </label>
+                                            <input type="datetime-local" className="cs-input" required={isEvent} value={form.eventEndAt}
+                                                min={form.eventStartAt || undefined}
+                                                onChange={e => setForm({ ...form, eventEndAt: e.target.value })} style={{ background: 'var(--cs-surface)' }} />
+                                        </div>
+                                    </div>
+                                    {isEvent ? (
+                                        <div>
+                                            <label className="cs-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <MapPin size={13} /> Venue <span style={{ color: '#EF4444' }}>*</span>
+                                            </label>
+                                            <input className="cs-input" required maxLength={255} placeholder="e.g. Main hall, 2nd floor" value={form.venue}
+                                                onChange={e => setForm({ ...form, venue: e.target.value })} style={{ background: 'var(--cs-surface)' }} />
+                                        </div>
+                                    ) : (
+                                        <div>
+                                            <label className="cs-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <Link2 size={13} /> Meeting link <span style={{ color: '#EF4444' }}>*</span>
+                                            </label>
+                                            <input type="url" className="cs-input" required maxLength={500} placeholder="https://meet.google.com/… or https://zoom.us/j/…" value={form.meetingLink}
+                                                onChange={e => setForm({ ...form, meetingLink: e.target.value })} style={{ background: 'var(--cs-surface)' }} />
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })()}
 
                         {/* Batch selection when audience is students */}
                         {form.targetAudience === 'students' && (

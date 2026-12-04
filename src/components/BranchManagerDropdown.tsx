@@ -2,8 +2,7 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
-    ChevronDown, Check, UserX, UserPlus, Search, User, X,
-    Shield, Briefcase
+    ChevronDown, Check, UserX, Search, User, X
 } from 'lucide-react';
 import { initials } from '@/lib/api';
 import { ROLE_LABELS } from '@/lib/session';
@@ -48,9 +47,20 @@ export default function BranchManagerDropdown({
     placeholder = 'No Manager Assigned'
 }: BranchManagerDropdownProps) {
     const [isOpen, setIsOpen] = useState(false);
+    const [openUpward, setOpenUpward] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const dropdownRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
+
+    const toggleOpen = () => {
+        if (!isOpen && dropdownRef.current) {
+            const rect = dropdownRef.current.getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom;
+            const spaceAbove = rect.top;
+            setOpenUpward(spaceBelow < 280 && spaceAbove > spaceBelow);
+        }
+        setIsOpen(prev => !prev);
+    };
 
     // Close on click outside
     useEffect(() => {
@@ -178,7 +188,7 @@ export default function BranchManagerDropdown({
             {/* Custom Styled Trigger Box */}
             <button
                 type="button"
-                onClick={() => setIsOpen(!isOpen)}
+                onClick={toggleOpen}
                 style={{
                     width: '100%',
                     height: '42px',
@@ -321,18 +331,19 @@ export default function BranchManagerDropdown({
             {isOpen && (
                 <div style={{
                     position: 'absolute',
-                    top: 'calc(100% + 6px)',
+                    ...(openUpward
+                        ? { bottom: 'calc(100% + 6px)' }
+                        : { top: 'calc(100% + 6px)' }),
                     left: 0,
                     right: 0,
                     background: '#FFFFFF',
-                    border: '1px solid var(--cs-border, #E2E8F0)',
+                    border: '1px solid #E2E8F0',
                     borderRadius: '12px',
-                    boxShadow: '0 14px 30px -4px rgba(15, 23, 42, 0.16), 0 6px 12px -3px rgba(15, 23, 42, 0.08)',
+                    boxShadow: '0 16px 36px -6px rgba(15, 23, 42, 0.16), 0 6px 14px -4px rgba(15, 23, 42, 0.08)',
                     zIndex: 9999,
                     display: 'flex',
                     flexDirection: 'column',
                     overflow: 'hidden',
-                    animation: 'cs-dropdown-in 0.15s cubic-bezier(0.16, 1, 0.3, 1)'
                 }}>
                     {/* Search Input (Shown if staff list has multiple members) */}
                     {(staffList && staffList.length > 2) && (
@@ -340,23 +351,24 @@ export default function BranchManagerDropdown({
                             display: 'flex',
                             alignItems: 'center',
                             gap: '8px',
-                            padding: '8px 12px',
+                            padding: '9px 12px',
                             background: '#F8FAFC',
-                            borderBottom: '1px solid #F1F5F9'
+                            borderBottom: '1px solid #E2E8F0',
+                            flexShrink: 0,
                         }}>
-                            <Search size={14} style={{ color: '#94A3B8', flexShrink: 0 }} />
+                            <Search size={14} style={{ color: '#64748B', flexShrink: 0 }} />
                             <input
                                 ref={searchInputRef}
                                 type="text"
                                 value={searchQuery}
                                 onChange={e => setSearchQuery(e.target.value)}
-                                placeholder="Search by name or role..."
+                                placeholder="Search staff by name or role..."
                                 style={{
                                     width: '100%',
                                     border: 'none',
                                     outline: 'none',
                                     background: 'transparent',
-                                    fontSize: '12px',
+                                    fontSize: '12.5px',
                                     color: '#0F172A',
                                     fontWeight: 500
                                 }}
@@ -365,24 +377,25 @@ export default function BranchManagerDropdown({
                                 <button
                                     type="button"
                                     onClick={() => setSearchQuery('')}
+                                    aria-label="Clear search"
                                     style={{
                                         border: 'none',
                                         background: 'transparent',
                                         color: '#94A3B8',
                                         cursor: 'pointer',
-                                        fontSize: '11px',
-                                        fontWeight: 600,
-                                        padding: '0 4px'
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        padding: '2px'
                                     }}
                                 >
-                                    Clear
+                                    <X size={13} />
                                 </button>
                             )}
                         </div>
                     )}
 
                     {/* Scrollable Options List */}
-                    <div style={{ maxHeight: '250px', overflowY: 'auto', padding: '4px' }}>
+                    <div style={{ maxHeight: '216px', overflowY: 'auto', padding: '6px' }}>
                         {/* Option 1: No Manager Assigned */}
                         <div
                             onClick={() => {
@@ -393,10 +406,10 @@ export default function BranchManagerDropdown({
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
-                                padding: '8px 10px',
+                                padding: '7px 10px',
                                 borderRadius: '8px',
                                 cursor: 'pointer',
-                                background: (!selectedUserId && !customName) ? 'rgba(108, 99, 255, 0.08)' : 'transparent',
+                                background: (!selectedUserId && !customName) ? '#EEF2FF' : 'transparent',
                                 transition: 'background 0.12s ease'
                             }}
                             onMouseEnter={e => {
@@ -406,43 +419,38 @@ export default function BranchManagerDropdown({
                                 if (selectedUserId || customName) e.currentTarget.style.background = 'transparent';
                             }}
                         >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
                                 <div style={{
-                                    width: 28,
-                                    height: 28,
-                                    borderRadius: '50%',
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: '6px',
                                     background: '#F1F5F9',
                                     display: 'flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    color: '#94A3B8'
+                                    color: '#64748B'
                                 }}>
-                                    <UserX size={14} />
+                                    <UserX size={13} />
                                 </div>
-                                <div>
-                                    <div style={{
-                                        fontSize: '12.5px',
-                                        fontWeight: 600,
-                                        color: (!selectedUserId && !customName) ? 'var(--cs-primary, #6C63FF)' : 'var(--cs-text-primary, #0F172A)'
-                                    }}>
-                                        No Manager Assigned
-                                    </div>
-                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #94A3B8)' }}>
-                                        Leave branch without a designated manager
-                                    </div>
-                                </div>
+                                <span style={{
+                                    fontSize: '12.5px',
+                                    fontWeight: 600,
+                                    color: (!selectedUserId && !customName) ? '#4F46E5' : '#475569'
+                                }}>
+                                    No Manager Assigned
+                                </span>
                             </div>
                             {(!selectedUserId && !customName) && (
-                                <Check size={15} style={{ color: 'var(--cs-primary, #6C63FF)', flexShrink: 0 }} />
+                                <Check size={14} style={{ color: '#4F46E5', flexShrink: 0 }} />
                             )}
                         </div>
 
                         {/* Divider */}
-                        <div style={{ height: '1px', background: '#F1F5F9', margin: '4px 6px' }} />
+                        <div style={{ height: '1px', background: '#F1F5F9', margin: '4px 4px' }} />
 
                         {/* Staff Members List */}
                         {filteredStaff.length === 0 ? (
-                            <div style={{ padding: '16px 12px', textAlign: 'center', fontSize: '12px', color: '#94A3B8' }}>
+                            <div style={{ padding: '14px 12px', textAlign: 'center', fontSize: '12px', color: '#94A3B8' }}>
                                 No matching staff members found
                             </div>
                         ) : (
@@ -461,11 +469,12 @@ export default function BranchManagerDropdown({
                                             display: 'flex',
                                             alignItems: 'center',
                                             justifyContent: 'space-between',
-                                            padding: '8px 10px',
+                                            padding: '7px 10px',
                                             borderRadius: '8px',
                                             cursor: 'pointer',
-                                            background: isSelected ? 'rgba(108, 99, 255, 0.08)' : 'transparent',
-                                            transition: 'background 0.12s ease'
+                                            background: isSelected ? '#EEF2FF' : 'transparent',
+                                            transition: 'background 0.12s ease',
+                                            gap: '8px'
                                         }}
                                         onMouseEnter={e => {
                                             if (!isSelected) e.currentTarget.style.background = '#F8FAFC';
@@ -474,14 +483,14 @@ export default function BranchManagerDropdown({
                                             if (!isSelected) e.currentTarget.style.background = 'transparent';
                                         }}
                                     >
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0, flex: 1 }}>
                                             <div style={{
-                                                width: 28,
-                                                height: 28,
-                                                borderRadius: '50%',
-                                                background: 'linear-gradient(135deg, #6C63FF 0%, #4F46E5 100%)',
-                                                color: '#FFFFFF',
-                                                fontSize: '11px',
+                                                width: 26,
+                                                height: 26,
+                                                borderRadius: '7px',
+                                                background: isSelected ? '#4F46E5' : '#EEF2FF',
+                                                color: isSelected ? '#FFFFFF' : '#4F46E5',
+                                                fontSize: '10.5px',
                                                 fontWeight: 700,
                                                 display: 'flex',
                                                 alignItems: 'center',
@@ -492,94 +501,65 @@ export default function BranchManagerDropdown({
                                             </div>
 
                                             <div style={{ minWidth: 0, flex: 1 }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                                     <span style={{
-                                                        fontSize: '13px',
+                                                        fontSize: '12.5px',
                                                         fontWeight: 600,
-                                                        color: isSelected ? 'var(--cs-primary, #6C63FF)' : 'var(--cs-text-primary, #0F172A)'
+                                                        color: isSelected ? '#4F46E5' : '#0F172A',
+                                                        overflow: 'hidden',
+                                                        textOverflow: 'ellipsis',
+                                                        whiteSpace: 'nowrap'
                                                     }}>
                                                         {s.fullName}
                                                     </span>
                                                     <span style={{
                                                         fontSize: '10px',
-                                                        fontWeight: 700,
+                                                        fontWeight: 600,
                                                         padding: '1px 6px',
-                                                        borderRadius: '4px',
+                                                        borderRadius: '5px',
                                                         background: ROLE_STYLES[s.role]?.bg || '#F1F5F9',
                                                         color: ROLE_STYLES[s.role]?.color || '#475569',
-                                                        border: `1px solid ${ROLE_STYLES[s.role]?.border || '#E2E8F0'}`
+                                                        border: `1px solid ${ROLE_STYLES[s.role]?.border || '#E2E8F0'}`,
+                                                        flexShrink: 0
                                                     }}>
                                                         {ROLE_LABELS[s.role] || s.role}
                                                     </span>
                                                 </div>
 
-                                                <div style={{
-                                                    fontSize: '11px',
-                                                    color: 'var(--cs-text-muted, #94A3B8)',
-                                                    display: 'flex',
-                                                    alignItems: 'center',
-                                                    gap: '6px',
-                                                    marginTop: '1px'
-                                                }}>
-                                                    {s.email && <span>{s.email}</span>}
-                                                    {isManagingOther && (
-                                                        <span style={{ color: '#D97706', fontWeight: 500 }}>
-                                                            • Currently: {s.branchName}
-                                                        </span>
-                                                    )}
-                                                </div>
+                                                {(s.email || isManagingOther) && (
+                                                    <div style={{
+                                                        fontSize: '11px',
+                                                        color: '#64748B',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '5px',
+                                                        marginTop: '1px',
+                                                        overflow: 'hidden',
+                                                        textOverflow: 'ellipsis',
+                                                        whiteSpace: 'nowrap'
+                                                    }}>
+                                                        {s.email && (
+                                                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                                {s.email}
+                                                            </span>
+                                                        )}
+                                                        {isManagingOther && (
+                                                            <span style={{ color: '#D97706', fontWeight: 500, flexShrink: 0 }}>
+                                                                · {s.branchName}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
 
                                         {isSelected && (
-                                            <Check size={15} style={{ color: 'var(--cs-primary, #6C63FF)', flexShrink: 0, marginLeft: '8px' }} />
+                                            <Check size={14} style={{ color: '#4F46E5', flexShrink: 0 }} />
                                         )}
                                     </div>
                                 );
                             })
                         )}
-                    </div>
-
-                    {/* Bottom Action: Custom Name Option */}
-                    <div style={{
-                        padding: '6px 8px',
-                        borderTop: '1px solid #F1F5F9',
-                        background: '#FAFAFA'
-                    }}>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setIsOpen(false);
-                                onToggleCustomMode(true);
-                            }}
-                            style={{
-                                width: '100%',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px',
-                                padding: '8px 10px',
-                                borderRadius: '8px',
-                                background: '#FFFFFF',
-                                border: '1px dashed #CBD5E1',
-                                cursor: 'pointer',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                                color: 'var(--cs-primary, #6C63FF)',
-                                transition: 'all 0.15s ease',
-                                textAlign: 'left'
-                            }}
-                            onMouseEnter={e => {
-                                e.currentTarget.style.borderColor = 'var(--cs-primary, #6C63FF)';
-                                e.currentTarget.style.background = 'rgba(108, 99, 255, 0.04)';
-                            }}
-                            onMouseLeave={e => {
-                                e.currentTarget.style.borderColor = '#CBD5E1';
-                                e.currentTarget.style.background = '#FFFFFF';
-                            }}
-                        >
-                            <UserPlus size={14} style={{ color: 'var(--cs-primary, #6C63FF)' }} />
-                            <span>+ Enter Custom Manager Name Directly...</span>
-                        </button>
                     </div>
                 </div>
             )}

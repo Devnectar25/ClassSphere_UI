@@ -1,11 +1,13 @@
 'use client';
+import { useState } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
-import { useApi, formatMoney } from '@/lib/api';
+import Modal from '@/components/Modal';
+import { api, useApi, formatMoney, formatDate } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import {
     BarChart3, TrendingUp, Download, Filter,
-    CreditCard, Users, BookOpen, ClipboardList, Bell, FileText
+    CreditCard, Users, BookOpen, ClipboardList, Bell, FileText, Search, Loader2
 } from 'lucide-react';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -18,16 +20,51 @@ interface CollectionReport {
     summary: { totalCollected: number; collectedLast6Months: number; totalRefunds: number; collectionRate: number };
 }
 
-const reports = [
-    { title: 'Fee Collection Summary', desc: 'Opening due, billed, collected, refunds, adjustments and closing due', icon: CreditCard, color: '#6C63FF' },
-    { title: 'Outstanding & Aging', desc: 'Current, overdue and configurable aging buckets per student', icon: TrendingUp, color: '#EF4444' },
-    { title: 'Student Enrollment', desc: 'Admissions, active, on hold, completed and withdrawn', icon: Users, color: '#10B981' },
-    { title: 'Batch Capacity', desc: 'Capacity, enrolled seats, vacancy and utilization percentage', icon: BookOpen, color: '#F59E0B' },
-    { title: 'Attendance Summary', desc: 'Present, absent, late, leave and percentage per batch/student', icon: ClipboardList, color: '#06B6D4' },
-    { title: 'Notification Delivery', desc: 'Sent, delivered, failed, read where available by channel', icon: Bell, color: '#8B5CF6' },
-    { title: 'Subscription Usage', desc: 'Students, staff, branches, storage and message credits used', icon: BarChart3, color: '#EC4899' },
-    { title: 'Audit Report', desc: 'Sensitive actions by date, user, module and target record', icon: FileText, color: '#64748B' },
+type ReportKey =
+    | 'collection'
+    | 'aging'
+    | 'fee_heads'
+    | 'courses'
+    | 'subjects'
+    | 'branches'
+    | 'installments'
+    | 'enrollment'
+    | 'capacity'
+    | 'attendance'
+    | 'notifications'
+    | 'usage'
+    | 'audit';
+
+interface ReportMeta {
+    key: ReportKey;
+    title: string;
+    desc: string;
+    icon: React.ElementType;
+    color: string;
+}
+
+const REPORTS: ReportMeta[] = [
+    { key: 'collection', title: 'Fee Collection Summary', desc: 'Opening due, billed, collected, refunds, adjustments and closing due', icon: CreditCard, color: '#6C63FF' },
+    { key: 'aging', title: 'Outstanding & Aging', desc: 'Current, overdue and configurable aging buckets per student', icon: TrendingUp, color: '#EF4444' },
+    { key: 'fee_heads', title: 'Fee Head Collection', desc: 'Billed, collected, and outstanding breakdown per Fee Head', icon: BarChart3, color: '#6366F1' },
+    { key: 'courses', title: 'Course-wise Collection', desc: 'Enrollments, billed tuition, collected, and dues per course', icon: BookOpen, color: '#0EA5E9' },
+    { key: 'subjects', title: 'Subject-wise Collection', desc: 'Subject enrollments, billed, collected, and outstanding fees', icon: BookOpen, color: '#14B8A6' },
+    { key: 'branches', title: 'Branch-wise Collection', desc: 'Students, billed, collected, and outstanding per branch', icon: Users, color: '#F97316' },
+    { key: 'installments', title: 'Installment Collection', desc: 'Installment schedules, due dates, paid amounts, and balances', icon: ClipboardList, color: '#8B5CF6' },
+    { key: 'enrollment', title: 'Student Enrollment', desc: 'Admissions, active, on hold, completed and withdrawn', icon: Users, color: '#10B981' },
+    { key: 'capacity', title: 'Batch Capacity', desc: 'Capacity, enrolled seats, vacancy and utilization percentage', icon: BookOpen, color: '#F59E0B' },
+    { key: 'attendance', title: 'Attendance Summary', desc: 'Present, absent, late, leave and percentage per batch/student', icon: ClipboardList, color: '#06B6D4' },
+    { key: 'notifications', title: 'Notification Delivery', desc: 'Sent, delivered, failed, read where available by channel', icon: Bell, color: '#8B5CF6' },
+    { key: 'usage', title: 'Subscription Usage', desc: 'Students, staff, branches, storage and message credits used', icon: BarChart3, color: '#EC4899' },
+    { key: 'audit', title: 'Audit Report', desc: 'Sensitive actions by date, user, module and target record', icon: FileText, color: '#64748B' },
 ];
+
+interface LoadedReportData {
+    meta: ReportMeta;
+    summary: Array<{ label: string; value: string }>;
+    columns: string[];
+    rows: Array<Array<string | number>>;
+}
 
 interface TooltipPayloadItem {
     name: string;
@@ -60,9 +97,32 @@ const CustomTooltip = ({ active, payload, label, currency }: CustomTooltipProps)
     return null;
 };
 
+function downloadCsv(filename: string, columns: string[], rows: Array<Array<string | number>>) {
+    const esc = (v: string | number) => {
+        const s = String(v ?? '');
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const csv = [columns.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
 export default function ReportsPage() {
     const { currency } = useWorkspace();
     const { data, error } = useApi<CollectionReport>('/reports?type=collection');
+    const [trendRange, setTrendRange] = useState<'6m' | '3m'>('6m');
+    const [activeReport, setActiveReport] = useState<LoadedReportData | null>(null);
+    const [loadingKey, setLoadingKey] = useState<ReportKey | null>(null);
+    const [reportError, setReportError] = useState<string | null>(null);
+    const [modalSearch, setModalSearch] = useState('');
+
     const money = (v: number) => formatMoney(v, currency);
     const summary = data ? [
         { label: 'Total Collected', value: money(data.summary.totalCollected), sub: 'All posted payments', color: '#10B981' },
@@ -71,10 +131,310 @@ export default function ReportsPage() {
         { label: 'Collection Rate', value: `${data.summary.collectionRate}%`, sub: 'Paid vs billed (non-void invoices)', color: '#F59E0B' },
     ] : [];
 
+    const displayedTrend = data
+        ? (trendRange === '3m' ? data.enrollmentTrend.slice(-3) : data.enrollmentTrend)
+        : [];
+
+    const fetchReportData = async (meta: ReportMeta): Promise<LoadedReportData> => {
+        switch (meta.key) {
+            case 'collection': {
+                const res = await api<CollectionReport>('/reports?type=collection');
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Total Collected', value: money(res.summary.totalCollected) },
+                        { label: 'Last 6 Months', value: money(res.summary.collectedLast6Months) },
+                        { label: 'Refunds', value: money(res.summary.totalRefunds) },
+                        { label: 'Collection Rate', value: `${res.summary.collectionRate}%` },
+                    ],
+                    columns: ['Month', 'Online', 'Offline', 'Refunds', 'Net Collected'],
+                    rows: res.monthlyCollection.map(m => [
+                        m.month,
+                        money(m.online),
+                        money(m.offline),
+                        money(m.refunds),
+                        money(m.online + m.offline - m.refunds),
+                    ]),
+                };
+            }
+            case 'aging': {
+                const res = await api<{
+                    current: number;
+                    days1To30: number;
+                    days31To60: number;
+                    days61Plus: number;
+                    overdueInvoices: Array<{ invoiceNumber: string; studentName: string; dueDate: string; balanceAmount: number; daysOverdue: number }>;
+                }>('/reports?type=aging');
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Current', value: money(res.current) },
+                        { label: '1–30 Days', value: money(res.days1To30) },
+                        { label: '31–60 Days', value: money(res.days31To60) },
+                        { label: '61+ Days', value: money(res.days61Plus) },
+                    ],
+                    columns: ['Invoice #', 'Student', 'Due Date', 'Days Overdue', 'Balance Due'],
+                    rows: (res.overdueInvoices ?? []).map(inv => [
+                        inv.invoiceNumber,
+                        inv.studentName,
+                        formatDate(inv.dueDate),
+                        inv.daysOverdue,
+                        money(inv.balanceAmount),
+                    ]),
+                };
+            }
+            case 'fee_heads': {
+                const rows = await api<Array<{ code: string; name: string; billedAmount: number; collectedAmount: number; outstandingAmount: number; invoiceCount: number }>>('/reports?type=fee_heads');
+                const billed = rows.reduce((a, r) => a + r.billedAmount, 0);
+                const collected = rows.reduce((a, r) => a + r.collectedAmount, 0);
+                const outstanding = rows.reduce((a, r) => a + r.outstandingAmount, 0);
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Fee Heads', value: String(rows.length) },
+                        { label: 'Total Billed', value: money(billed) },
+                        { label: 'Collected', value: money(collected) },
+                        { label: 'Outstanding', value: money(outstanding) },
+                    ],
+                    columns: ['Code', 'Fee Head', 'Invoices', 'Billed', 'Collected', 'Outstanding'],
+                    rows: rows.map(r => [r.code, r.name, r.invoiceCount, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
+                };
+            }
+            case 'courses': {
+                const rows = await api<Array<{ title: string; code: string | null; enrollments: number; billedAmount: number; collectedAmount: number; outstandingAmount: number }>>('/reports?type=courses');
+                const billed = rows.reduce((a, r) => a + r.billedAmount, 0);
+                const collected = rows.reduce((a, r) => a + r.collectedAmount, 0);
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Courses', value: String(rows.length) },
+                        { label: 'Total Billed', value: money(billed) },
+                        { label: 'Collected', value: money(collected) },
+                        { label: 'Outstanding', value: money(Math.max(0, billed - collected)) },
+                    ],
+                    columns: ['Course', 'Code', 'Enrollments', 'Billed', 'Collected', 'Outstanding'],
+                    rows: rows.map(r => [r.title, r.code || '—', r.enrollments, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
+                };
+            }
+            case 'subjects': {
+                const rows = await api<Array<{ subjectName: string; courseTitle: string; subjectFee: number; activeEnrollments: number; billedAmount: number; collectedAmount: number; outstandingAmount: number }>>('/reports?type=subjects');
+                const billed = rows.reduce((a, r) => a + r.billedAmount, 0);
+                const collected = rows.reduce((a, r) => a + r.collectedAmount, 0);
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Subjects', value: String(rows.length) },
+                        { label: 'Total Billed', value: money(billed) },
+                        { label: 'Collected', value: money(collected) },
+                        { label: 'Outstanding', value: money(Math.max(0, billed - collected)) },
+                    ],
+                    columns: ['Course', 'Subject', 'Subject Fee', 'Active', 'Billed', 'Collected', 'Outstanding'],
+                    rows: rows.map(r => [r.courseTitle, r.subjectName, money(r.subjectFee), r.activeEnrollments, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
+                };
+            }
+            case 'branches': {
+                const rows = await api<Array<{ name: string; students: number; billedAmount: number; collectedAmount: number; outstandingAmount: number }>>('/reports?type=branches');
+                const billed = rows.reduce((a, r) => a + r.billedAmount, 0);
+                const collected = rows.reduce((a, r) => a + r.collectedAmount, 0);
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Branches', value: String(rows.length) },
+                        { label: 'Total Billed', value: money(billed) },
+                        { label: 'Collected', value: money(collected) },
+                        { label: 'Outstanding', value: money(Math.max(0, billed - collected)) },
+                    ],
+                    columns: ['Branch', 'Students', 'Billed', 'Collected', 'Outstanding'],
+                    rows: rows.map(r => [r.name, r.students, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
+                };
+            }
+            case 'installments': {
+                const rows = await api<Array<{ invoiceNumber: string; studentName: string; installmentNumber: number; dueDate: string; totalAmount: number; paidAmount: number; balanceAmount: number; status: string }>>('/reports?type=installments');
+                const total = rows.reduce((a, r) => a + r.totalAmount, 0);
+                const paid = rows.reduce((a, r) => a + r.paidAmount, 0);
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Installments', value: String(rows.length) },
+                        { label: 'Total Scheduled', value: money(total) },
+                        { label: 'Collected', value: money(paid) },
+                        { label: 'Balance', value: money(Math.max(0, total - paid)) },
+                    ],
+                    columns: ['Invoice #', 'Student', 'Inst #', 'Due Date', 'Amount', 'Paid', 'Balance', 'Status'],
+                    rows: rows.map(r => [r.invoiceNumber, r.studentName, r.installmentNumber, formatDate(r.dueDate), money(r.totalAmount), money(r.paidAmount), money(r.balanceAmount), r.status]),
+                };
+            }
+            case 'enrollment': {
+                const res = await api<{
+                    students: Array<{ enrollmentNumber: string; firstName: string; lastName: string; status: string; branchName: string | null; batches: string | null }>;
+                    total: number;
+                    statusCounts?: Record<string, number>;
+                }>('/students?limit=200');
+                const counts = res.statusCounts ?? {};
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Total Students', value: String(res.total ?? res.students.length) },
+                        { label: 'Active', value: String(counts.active ?? res.students.filter(s => s.status === 'active').length) },
+                        { label: 'On Hold', value: String(counts.on_hold ?? res.students.filter(s => s.status === 'on_hold').length) },
+                        { label: 'Withdrawn', value: String(counts.withdrawn ?? res.students.filter(s => s.status === 'withdrawn').length) },
+                    ],
+                    columns: ['Student ID', 'Name', 'Status', 'Branch', 'Batches'],
+                    rows: res.students.map(s => [
+                        s.enrollmentNumber || '—',
+                        `${s.firstName} ${s.lastName}`.trim(),
+                        s.status,
+                        s.branchName || 'All Branches',
+                        s.batches || '—',
+                    ]),
+                };
+            }
+            case 'capacity': {
+                const batches = await api<Array<{ name: string; courseTitle: string; branchName: string | null; capacity: number; enrolledCount: number; status: string }>>('/batches');
+                const totalCap = batches.reduce((acc, b) => acc + (b.capacity || 0), 0);
+                const totalEnrolled = batches.reduce((acc, b) => acc + (b.enrolledCount || 0), 0);
+                const util = totalCap > 0 ? Math.round((totalEnrolled / totalCap) * 100) : 0;
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Total Batches', value: String(batches.length) },
+                        { label: 'Total Capacity', value: String(totalCap) },
+                        { label: 'Enrolled Seats', value: String(totalEnrolled) },
+                        { label: 'Utilization', value: `${util}%` },
+                    ],
+                    columns: ['Batch', 'Course', 'Branch', 'Enrolled / Capacity', 'Vacancy', 'Utilization'],
+                    rows: batches.map(b => {
+                        const cap = b.capacity || 0;
+                        const enr = b.enrolledCount || 0;
+                        const vac = Math.max(0, cap - enr);
+                        const pct = cap > 0 ? `${Math.round((enr / cap) * 100)}%` : '0%';
+                        return [b.name, b.courseTitle, b.branchName || 'Main', `${enr} / ${cap}`, vac, pct];
+                    }),
+                };
+            }
+            case 'attendance': {
+                const rows = await api<Array<{ batchName: string; courseTitle: string; present: number; absent: number; late: number; excused: number; total: number; rate: number }>>('/reports?type=attendance');
+                const totals = rows.reduce((a, r) => ({ present: a.present + r.present, absent: a.absent + r.absent, late: a.late + r.late, total: a.total + r.total }), { present: 0, absent: 0, late: 0, total: 0 });
+                const overallRate = totals.total > 0 ? Math.round(((totals.present + totals.late) / totals.total) * 100) : 0;
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Total Records', value: String(totals.total) },
+                        { label: 'Present', value: String(totals.present) },
+                        { label: 'Absent', value: String(totals.absent) },
+                        { label: 'Overall Rate', value: `${overallRate}%` },
+                    ],
+                    columns: ['Batch', 'Course', 'Present', 'Late', 'Absent', 'Excused', 'Rate'],
+                    rows: rows.map(r => [r.batchName, r.courseTitle, r.present, r.late, r.absent, r.excused, `${r.rate}%`]),
+                };
+            }
+            case 'notifications': {
+                const notices = await api<Array<{ title: string; noticeType: string; targetAudience: string; channels: string[]; status: string; publishedAt: string }>>('/notices');
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Total Notices', value: String(notices.length) },
+                        { label: 'Published', value: String(notices.filter(n => n.status === 'published').length) },
+                        { label: 'Scheduled', value: String(notices.filter(n => n.status === 'scheduled').length) },
+                        { label: 'Drafts', value: String(notices.filter(n => n.status === 'draft').length) },
+                    ],
+                    columns: ['Title', 'Type', 'Audience', 'Channels', 'Status', 'Published'],
+                    rows: notices.map(n => [
+                        n.title,
+                        n.noticeType,
+                        n.targetAudience,
+                        (n.channels || []).join(', ') || 'in-app',
+                        n.status,
+                        n.publishedAt ? formatDate(n.publishedAt) : '—',
+                    ]),
+                };
+            }
+            case 'usage': {
+                const [dash, staff, branches, batches] = await Promise.all([
+                    api<{ stats: { activeStudents: number; classesToday: number; revenueThisMonth: number; collectionRate: number } }>('/reports?type=dashboard'),
+                    api<Array<{ isActive: boolean }>>('/staff').catch(() => []),
+                    api<Array<{ branchId: string }>>('/branches').catch(() => []),
+                    api<Array<{ batchId: string }>>('/batches').catch(() => []),
+                ]);
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Active Students', value: String(dash.stats.activeStudents) },
+                        { label: 'Staff Accounts', value: String(staff.length) },
+                        { label: 'Branches', value: String(branches.length) },
+                        { label: 'Batches', value: String(batches.length) },
+                    ],
+                    columns: ['Resource', 'Current Usage', 'Details'],
+                    rows: [
+                        ['Active Students', dash.stats.activeStudents, 'Enrolled learners'],
+                        ['Staff & Instructors', staff.length, `${staff.filter(s => s.isActive).length} active accounts`],
+                        ['Branches', branches.length, 'Active academy locations'],
+                        ['Batches', batches.length, `${dash.stats.classesToday} classes scheduled today`],
+                        ['Revenue This Month', money(dash.stats.revenueThisMonth), `Collection rate ${dash.stats.collectionRate}%`],
+                    ],
+                };
+            }
+            case 'audit': {
+                const res = await api<{
+                    logs: Array<{ action: string; actorName: string | null; entityType: string; entityId: string; createdAt: string }>;
+                    total: number;
+                }>('/reports?type=audit&limit=100');
+                return {
+                    meta,
+                    summary: [
+                        { label: 'Total Audit Events', value: String(res.total) },
+                        { label: 'Showing', value: String(res.logs.length) },
+                    ],
+                    columns: ['Timestamp', 'Actor', 'Action', 'Module', 'Target ID'],
+                    rows: res.logs.map(l => [
+                        formatDate(l.createdAt),
+                        l.actorName || 'System',
+                        l.action,
+                        l.entityType,
+                        l.entityId,
+                    ]),
+                };
+            }
+        }
+    };
+
+    const handleViewReport = async (meta: ReportMeta) => {
+        setReportError(null);
+        setLoadingKey(meta.key);
+        setModalSearch('');
+        try {
+            const loaded = await fetchReportData(meta);
+            setActiveReport(loaded);
+        } catch (err) {
+            setReportError((err as Error).message || `Failed to load ${meta.title}.`);
+        } finally {
+            setLoadingKey(null);
+        }
+    };
+
+    const handleDownloadCsv = async (meta: ReportMeta) => {
+        setReportError(null);
+        setLoadingKey(meta.key);
+        try {
+            const loaded = await fetchReportData(meta);
+            downloadCsv(`${meta.key}-report.csv`, loaded.columns, loaded.rows);
+        } catch (err) {
+            setReportError((err as Error).message || `Failed to export ${meta.title}.`);
+        } finally {
+            setLoadingKey(null);
+        }
+    };
+
     return (
         <>
             <Topbar title="Reports & Analytics" subtitle="Financial summaries, attendance, enrollment, and audit trails" />
             <div className="page-body">
+                {reportError && (
+                    <div className="cs-card" style={{ padding: '12px 16px', fontSize: '13px', color: 'var(--cs-danger)', borderLeft: '4px solid var(--cs-danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span>{reportError}</span>
+                        <button type="button" className="btn-ghost" style={{ padding: '2px 8px', fontSize: '12px' }} onClick={() => setReportError(null)}>Dismiss</button>
+                    </div>
+                )}
 
                 {/* Summary stats */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px' }}>
@@ -96,7 +456,18 @@ export default function ReportsPage() {
                                 <div className="section-title">Monthly Collection Breakdown</div>
                                 <div className="section-subtitle">Online vs offline payments, last 6 months</div>
                             </div>
-                            <button className="btn-secondary" style={{ fontSize: '12px' }}><Download size={13} /> Export</button>
+                            <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ fontSize: '12px' }}
+                                onClick={() => downloadCsv(
+                                    'monthly-collection.csv',
+                                    ['Month', 'Online', 'Offline', 'Refunds', 'Net'],
+                                    data.monthlyCollection.map(m => [m.month, m.online, m.offline, m.refunds, m.online + m.offline - m.refunds])
+                                )}
+                            >
+                                <Download size={13} /> Export
+                            </button>
                         </div>
                         <ResponsiveContainer width="100%" height={220}>
                             <BarChart data={data.monthlyCollection}>
@@ -115,12 +486,19 @@ export default function ReportsPage() {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
                             <div>
                                 <div className="section-title">Enrollment Trend</div>
-                                <div className="section-subtitle">Active students over time</div>
+                                <div className="section-subtitle">Active students over time ({trendRange === '6m' ? 'last 6 months' : 'last 3 months'})</div>
                             </div>
-                            <button className="btn-secondary" style={{ fontSize: '12px' }}><Filter size={13} /> Filter</button>
+                            <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ fontSize: '12px' }}
+                                onClick={() => setTrendRange(r => r === '6m' ? '3m' : '6m')}
+                            >
+                                <Filter size={13} /> {trendRange === '6m' ? 'Last 3 Months' : 'Last 6 Months'}
+                            </button>
                         </div>
                         <ResponsiveContainer width="100%" height={220}>
-                            <LineChart data={data.enrollmentTrend}>
+                            <LineChart data={displayedTrend}>
                                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
                                 <XAxis dataKey="month" tick={{ fill: 'var(--cs-text-muted)', fontSize: 12 }} axisLine={false} tickLine={false} />
                                 <YAxis tick={{ fill: 'var(--cs-text-muted)', fontSize: 12 }} axisLine={false} tickLine={false} />
@@ -141,30 +519,122 @@ export default function ReportsPage() {
                         <div className="section-subtitle">Click any report to generate with filters</div>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
-                        {reports.map(r => (
-                            <div key={r.title} className="cs-card" style={{ padding: '20px', cursor: 'pointer' }}>
-                                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px' }}>
-                                    <div style={{
-                                        width: 44, height: 44, borderRadius: '12px', background: `${r.color}20`,
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-                                        border: `1px solid ${r.color}30`
-                                    }}>
-                                        <r.icon size={20} color={r.color} />
+                        {REPORTS.map(r => {
+                            const isBusy = loadingKey === r.key;
+                            return (
+                                <div
+                                    key={r.title}
+                                    className="cs-card"
+                                    style={{ padding: '20px', cursor: 'pointer' }}
+                                    onClick={() => handleViewReport(r)}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px' }}>
+                                        <div style={{
+                                            width: 44, height: 44, borderRadius: '12px', background: `${r.color}20`,
+                                            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                                            border: `1px solid ${r.color}30`
+                                        }}>
+                                            <r.icon size={20} color={r.color} />
+                                        </div>
+                                        <div style={{ flex: 1 }}>
+                                            <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-text-primary)', marginBottom: '4px' }}>{r.title}</div>
+                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', lineHeight: 1.4 }}>{r.desc}</div>
+                                        </div>
                                     </div>
-                                    <div style={{ flex: 1 }}>
-                                        <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-text-primary)', marginBottom: '4px' }}>{r.title}</div>
-                                        <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', lineHeight: 1.4 }}>{r.desc}</div>
+                                    <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }} onClick={e => e.stopPropagation()}>
+                                        <button
+                                            type="button"
+                                            className="btn-secondary"
+                                            disabled={isBusy}
+                                            style={{ fontSize: '11px', padding: '6px 12px', flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
+                                            onClick={() => handleViewReport(r)}
+                                        >
+                                            {isBusy ? <Loader2 size={11} style={{ animation: 'spin 1s linear infinite' }} /> : <Filter size={11} />}
+                                            {isBusy ? 'Loading…' : 'Filter & View'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn-secondary"
+                                            disabled={isBusy}
+                                            style={{ fontSize: '11px', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                            onClick={() => handleDownloadCsv(r)}
+                                        >
+                                            <Download size={11} /> CSV
+                                        </button>
                                     </div>
                                 </div>
-                                <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
-                                    <button className="btn-secondary" style={{ fontSize: '11px', padding: '6px 12px', flex: 1 }}><Filter size={11} /> Filter & View</button>
-                                    <button className="btn-secondary" style={{ fontSize: '11px', padding: '6px 12px' }}><Download size={11} /> CSV</button>
-                                </div>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 </div>
             </div>
+
+            {activeReport && (() => {
+                const q = modalSearch.trim().toLowerCase();
+                const filteredRows = q
+                    ? activeReport.rows.filter(row => row.some(cell => String(cell).toLowerCase().includes(q)))
+                    : activeReport.rows;
+                return (
+                    <Modal title={activeReport.meta.title} onClose={() => setActiveReport(null)} maxWidth="880px">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, activeReport.summary.length))}, 1fr)`, gap: '10px' }}>
+                                {activeReport.summary.map(s => (
+                                    <div key={s.label} style={{ background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px 14px' }}>
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>{s.label}</div>
+                                        <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--cs-text-primary)', marginTop: '2px' }}>{s.value}</div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                                <div style={{ position: 'relative', flex: '1 1 240px' }}>
+                                    <Search size={14} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--cs-text-muted)' }} />
+                                    <input
+                                        className="cs-input"
+                                        placeholder="Filter rows..."
+                                        value={modalSearch}
+                                        onChange={e => setModalSearch(e.target.value)}
+                                        style={{ paddingLeft: '34px' }}
+                                    />
+                                </div>
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    onClick={() => downloadCsv(`${activeReport.meta.key}-report.csv`, activeReport.columns, filteredRows)}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                >
+                                    <Download size={14} /> Download CSV ({filteredRows.length})
+                                </button>
+                            </div>
+                            <div style={{ maxHeight: '380px', overflow: 'auto', border: '1px solid var(--cs-border)', borderRadius: '10px' }}>
+                                <table className="cs-table" style={{ width: '100%' }}>
+                                    <thead>
+                                        <tr>
+                                            {activeReport.columns.map(col => (
+                                                <th key={col}>{col}</th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filteredRows.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={activeReport.columns.length} style={{ textAlign: 'center', padding: '28px', color: 'var(--cs-text-muted)' }}>
+                                                    No matching records found.
+                                                </td>
+                                            </tr>
+                                        ) : filteredRows.map((row, idx) => (
+                                            <tr key={idx}>
+                                                {row.map((cell, cIdx) => (
+                                                    <td key={cIdx}>{cell}</td>
+                                                ))}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </Modal>
+                );
+            })()}
         </>
     );
 }

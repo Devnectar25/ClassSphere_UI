@@ -351,7 +351,7 @@ function GuardiansContent() {
                 {/* 2. Main Table Card with Toolbar, Selection Bar and DataTable */}
                 <div className="cs-card" style={{
                     width: '100%',
-                    overflow: 'hidden',
+                    overflow: 'visible',
                     borderRadius: '16px',
                     border: '1px solid var(--cs-border)',
                     boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)'
@@ -366,7 +366,7 @@ function GuardiansContent() {
                         gap: '16px',
                         flexWrap: 'wrap'
                     }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', flex: '1', minWidth: '300px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', flex: '1', minWidth: 0 }}>
                             {/* Search */}
                             <div style={{
                                 display: 'flex',
@@ -378,8 +378,9 @@ function GuardiansContent() {
                                 padding: '0 12px',
                                 height: '38px',
                                 boxSizing: 'border-box',
-                                width: '280px',
-                                flexShrink: 0
+                                flex: '1 1 220px',
+                                maxWidth: '300px',
+                                minWidth: 0
                             }}>
                                 <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                                 <input

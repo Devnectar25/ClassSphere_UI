@@ -57,12 +57,12 @@ export default function DataTable({
     }, [isIndeterminate]);
 
     return (
-        <div style={{ width: '100%', overflow: 'hidden' }}>
+        <div style={{ width: '100%' }}>
             <div className="cs-table-container" style={{ width: '100%', overflowX: 'auto' }}>
                 <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
                     <thead>
                         <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
-                            <th style={{ width: '48px', padding: '14px 8px 14px 18px', textAlign: 'center' }}>
+                            <th style={{ width: '48px', padding: '14px 8px 14px 16px', textAlign: 'center' }}>
                                 <input
                                     ref={selectAllCheckboxRef}
                                     type="checkbox"
@@ -72,11 +72,11 @@ export default function DataTable({
                                     style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--cs-primary)' }}
                                 />
                             </th>
-                            <th style={{ width: '28%', padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Parent</th>
-                            <th style={{ width: '24%', padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Children</th>
-                            <th style={{ width: '18%', padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Dues</th>
-                            <th style={{ width: '22%', padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Portal</th>
-                            <th style={{ width: '8%', padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center' }}>Actions</th>
+                            <th style={{ padding: '14px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Parent</th>
+                            <th style={{ width: '23%', padding: '14px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Children</th>
+                            <th style={{ width: '16%', padding: '14px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Dues</th>
+                            <th style={{ width: '18%', padding: '14px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Portal</th>
+                            <th style={{ width: '88px', padding: '14px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center' }}>Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -116,7 +116,7 @@ export default function DataTable({
                                     >
                                         {/* 1. Checkbox */}
                                         <td
-                                            style={{ padding: '14px 8px 14px 18px', textAlign: 'center', verticalAlign: 'middle' }}
+                                            style={{ padding: '14px 8px 14px 16px', textAlign: 'center', verticalAlign: 'middle' }}
                                             onClick={e => e.stopPropagation()}
                                         >
                                             <input
@@ -129,8 +129,8 @@ export default function DataTable({
                                         </td>
 
                                         {/* 2. Parent Avatar, Name, Relationship and Phone */}
-                                        <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                        <td style={{ padding: '14px 16px', textAlign: 'left', verticalAlign: 'middle' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                                                 <div
                                                     style={{
                                                         width: 38,
@@ -150,7 +150,7 @@ export default function DataTable({
                                                 >
                                                     {initials(g.fullName)}
                                                 </div>
-                                                <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                                                <div style={{ minWidth: 0, flex: 1 }}>
                                                     <div
                                                         style={{
                                                             fontSize: '14px',
@@ -158,6 +158,7 @@ export default function DataTable({
                                                             color: 'var(--cs-text-primary)',
                                                             letterSpacing: '-0.01em',
                                                             lineHeight: 1.25,
+                                                            overflowWrap: 'anywhere',
                                                         }}
                                                     >
                                                         {g.fullName}
@@ -191,7 +192,7 @@ export default function DataTable({
                                         </td>
 
                                         {/* 3. Children Pills */}
-                                        <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                        <td style={{ padding: '14px 16px', textAlign: 'left', verticalAlign: 'middle' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                 {g.students.map(s => (
                                                     <span
@@ -204,7 +205,8 @@ export default function DataTable({
                                                             fontWeight: 600,
                                                             padding: '3px 9px',
                                                             borderRadius: '6px',
-                                                            whiteSpace: 'nowrap',
+                                                            maxWidth: '100%',
+                                                            overflowWrap: 'anywhere',
                                                         }}
                                                     >
                                                         {s.name}
@@ -217,7 +219,7 @@ export default function DataTable({
                                         </td>
 
                                         {/* 4. Dues */}
-                                        <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                        <td style={{ padding: '14px 16px', textAlign: 'left', verticalAlign: 'middle' }}>
                                             <StatusBadge
                                                 type="dues"
                                                 payerStatus={g.payerStatus}
@@ -228,7 +230,7 @@ export default function DataTable({
 
                                         {/* 5. Portal */}
                                         <td
-                                            style={{ padding: '14px 18px', verticalAlign: 'middle' }}
+                                            style={{ padding: '14px 16px', textAlign: 'left', verticalAlign: 'middle' }}
                                             onClick={e => e.stopPropagation()}
                                         >
                                             <StatusBadge
@@ -249,7 +251,7 @@ export default function DataTable({
 
                                         {/* 6. Action Menu */}
                                         <td
-                                            style={{ padding: '14px 18px', textAlign: 'center', verticalAlign: 'middle' }}
+                                            style={{ padding: '14px 16px', textAlign: 'center', verticalAlign: 'middle' }}
                                             onClick={e => e.stopPropagation()}
                                         >
                                             <RowActionsMenu

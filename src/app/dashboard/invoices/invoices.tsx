@@ -38,6 +38,7 @@ interface Invoice {
     waived_at?: string | null;
     paidOn: string | null;
     payments?: PaymentTerm[];
+    items?: Array<{ itemId: string; itemType: string; description: string; amount: number; subjectId: string | null }>;
 }
 
 interface Ledger {
@@ -511,14 +512,14 @@ export default function InvoicesPage() {
                                 <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                                     <thead>
                                         <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Invoice #</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Student</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Batch</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Fee Type</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Amount</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Due Date</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Status</th>
-                                            <th style={{ padding: '14px 20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right' }}>Actions</th>
+                                            <th style={{ padding: '12px 10px 12px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', whiteSpace: 'nowrap' }}>Invoice #</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Student</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Batch</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Fee Type</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Amount</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', whiteSpace: 'nowrap' }}>Due Date</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Status</th>
+                                            <th style={{ padding: '12px 16px 12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right' }}>Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -544,51 +545,51 @@ export default function InvoicesPage() {
 
                                                 return (
                                                     <tr key={inv.invoiceId} style={{ borderBottom: '1px solid var(--cs-border)' }}>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                                        <td style={{ padding: '12px 10px 12px 16px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                                                             <code style={{
-                                                                fontSize: '12px',
+                                                                fontSize: '11.5px',
                                                                 fontFamily: 'monospace',
                                                                 fontWeight: 600,
                                                                 background: 'rgba(99, 102, 241, 0.08)',
                                                                 color: 'var(--cs-primary)',
                                                                 border: '1px solid rgba(99, 102, 241, 0.18)',
-                                                                padding: '4px 9px',
+                                                                padding: '3px 7px',
                                                                 borderRadius: '6px',
                                                                 display: 'inline-flex',
                                                                 alignItems: 'center',
-                                                                gap: '5px',
+                                                                gap: '4px',
                                                                 letterSpacing: '-0.01em'
                                                             }}>
-                                                                <FileText size={12} color="var(--cs-primary)" />
+                                                                <FileText size={11} color="var(--cs-primary)" />
                                                                 {inv.invoiceNumber}
                                                             </code>
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle' }}>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                                                 <div style={{
-                                                                    width: 34,
-                                                                    height: 34,
+                                                                    width: 28,
+                                                                    height: 28,
                                                                     borderRadius: '50%',
                                                                     background: 'linear-gradient(135deg, var(--cs-primary) 0%, #4338ca 100%)',
                                                                     color: '#ffffff',
                                                                     display: 'flex',
                                                                     alignItems: 'center',
                                                                     justifyContent: 'center',
-                                                                    fontSize: '11.5px',
+                                                                    fontSize: '10.5px',
                                                                     fontWeight: 700,
                                                                     flexShrink: 0,
                                                                     boxShadow: '0 2px 5px rgba(99, 102, 241, 0.2)'
                                                                 }}>
                                                                     {initials(inv.studentName)}
                                                                 </div>
-                                                                <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--cs-text-primary)' }}>
+                                                                <div style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--cs-text-primary)' }}>
                                                                     {inv.studentName}
                                                                 </div>
                                                             </div>
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle' }}>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                             {!inv.batches ? (
-                                                                <span style={{ color: 'var(--cs-text-muted)', fontSize: '13px' }}>—</span>
+                                                                <span style={{ color: 'var(--cs-text-muted)', fontSize: '12.5px' }}>—</span>
                                                             ) : (
                                                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
                                                                     {Array.from(new Set(inv.batches.split(/,\s*/).map(b => b.trim()).filter(Boolean))).map((b, idx) => (
@@ -597,13 +598,14 @@ export default function InvoicesPage() {
                                                                             style={{
                                                                                 display: 'inline-flex',
                                                                                 alignItems: 'center',
-                                                                                fontSize: '11.5px',
+                                                                                fontSize: '11px',
                                                                                 fontWeight: 600,
-                                                                                padding: '3px 8px',
+                                                                                padding: '2px 7px',
                                                                                 borderRadius: '6px',
                                                                                 background: 'rgba(99, 102, 241, 0.08)',
                                                                                 color: 'var(--cs-primary)',
-                                                                                border: '1px solid rgba(99, 102, 241, 0.15)'
+                                                                                border: '1px solid rgba(99, 102, 241, 0.15)',
+                                                                                whiteSpace: 'nowrap'
                                                                             }}
                                                                         >
                                                                             {b}
@@ -612,25 +614,34 @@ export default function InvoicesPage() {
                                                                 </div>
                                                             )}
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle' }}>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle', maxWidth: '190px' }}>
                                                             {feeParts.length > 1 ? (
                                                                 <div>
-                                                                    <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--cs-text-primary)' }}>
+                                                                    <div style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--cs-text-primary)' }}>
                                                                         {feeParts[0]}
                                                                     </div>
-                                                                    <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '2px', fontWeight: 500 }}>
+                                                                    <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '2px', fontWeight: 500 }}>
                                                                         {feeParts.slice(1).join(' — ')}
                                                                     </div>
                                                                 </div>
                                                             ) : (
-                                                                <div style={{ fontSize: '13px', color: 'var(--cs-text-primary)', fontWeight: 600 }}>
+                                                                <div style={{ fontSize: '12.5px', color: 'var(--cs-text-primary)', fontWeight: 600 }}>
                                                                     {inv.designation}
                                                                 </div>
                                                             )}
+                                                            {inv.items && inv.items.some(it => it.subjectId) && (
+                                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '4px' }}>
+                                                                    {inv.items.filter(it => it.subjectId).map(it => (
+                                                                        <span key={it.itemId} style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(99, 102, 241, 0.08)', color: 'var(--cs-primary)', fontWeight: 600 }}>
+                                                                            {it.description.replace(/\s*\(Tuition\)$/, '')}: {money(it.amount)}
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            )}
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle' }}>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                                                             <div style={{
-                                                                fontSize: '14.5px',
+                                                                fontSize: '13.5px',
                                                                 fontWeight: 800,
                                                                 fontFamily: "'Plus Jakarta Sans', sans-serif",
                                                                 color: inv.status === 'paid' ? '#059669' : inv.status === 'overdue' ? '#DC2626' : 'var(--cs-text-primary)'
@@ -643,17 +654,17 @@ export default function InvoicesPage() {
                                                                 </div>
                                                             )}
                                                             {inv.balanceAmount > 0 && inv.balanceAmount < (inv.totalAmount + Number(inv.late_fee_amount || 0)) && (
-                                                                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '2px', fontWeight: 500 }}>
+                                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '2px', fontWeight: 500 }}>
                                                                     Bal: {money(inv.balanceAmount)}
                                                                 </div>
                                                             )}
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                                                            <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--cs-text-secondary)' }}>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                                            <div style={{ fontSize: '12.5px', fontWeight: 500, color: 'var(--cs-text-secondary)' }}>
                                                                 {formatDate(inv.dueDate)}
                                                             </div>
                                                             {inv.paidOn && inv.status === 'paid' && (
-                                                                <div style={{ color: '#059669', fontSize: '11.5px', fontWeight: 600, marginTop: '2px' }}>
+                                                                <div style={{ color: '#059669', fontSize: '11px', fontWeight: 600, marginTop: '2px' }}>
                                                                     Paid: {formatDate(inv.paidOn)}
                                                                 </div>
                                                             )}
@@ -663,7 +674,7 @@ export default function InvoicesPage() {
                                                                 </div>
                                                             )}
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                                                             {inv.overdue_status === 'waived' ? (
                                                                 <span style={{
                                                                     display: 'inline-flex',
@@ -744,8 +755,8 @@ export default function InvoicesPage() {
                                                                 </span>
                                                             )}
                                                         </td>
-                                                        <td style={{ padding: '16px 20px', textAlign: 'right', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                                                            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px' }}>
+                                                        <td style={{ padding: '12px 16px 12px 10px', textAlign: 'right', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                                            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}>
                                                                 {canCollect && Number(inv.late_fee_amount || 0) > 0 && (
                                                                     <button
                                                                         type="button"

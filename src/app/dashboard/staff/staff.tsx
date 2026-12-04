@@ -8,7 +8,7 @@ import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber }
 import {
     Mail, Phone, Shield, Users, ShieldCheck, CheckCircle2, Eye, Lock,
     MapPin, Plus, Trash2, RotateCcw, Search, Sliders, X, ChevronLeft, ChevronRight,
-    UserCheck, UserX, Loader2
+    UserCheck, UserX, Loader2, RefreshCw, Copy, Check, KeyRound, Send
 } from 'lucide-react';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, ROLE_LABELS, useSession } from '@/lib/session';
@@ -422,6 +422,26 @@ const buildDefaultAccessMap = (): RolePageAccessMap => {
     return map;
 };
 
+const ROLE_PASSWORD_PREFIX: Record<string, string> = {
+    TenantAdmin: 'Admin',
+    BranchManager: 'Manager',
+    Finance: 'Finance',
+    Instructor: 'Instructor',
+    Staff: 'Staff',
+};
+
+function generateRolePassword(role: string): string {
+    const prefix = ROLE_PASSWORD_PREFIX[role] ?? 'User';
+    const arr = new Uint32Array(1);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+        window.crypto.getRandomValues(arr);
+    } else {
+        arr[0] = Math.floor(Math.random() * 9000);
+    }
+    const digits = 1000 + (arr[0] % 9000);
+    return `${prefix}@${digits}`;
+}
+
 const emptyUser = { fullName: '', email: '', phone: '', title: '', role: 'Instructor', branchId: '', password: '', assignments: NO_ASSIGNMENTS };
 
 interface PaginationControlsProps {
@@ -615,7 +635,10 @@ export default function StaffPage() {
     const [message, setMessage] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [togglingId, setTogglingId] = useState<string | null>(null);
+    const [resettingId, setResettingId] = useState<string | null>(null);
     const [accessOf, setAccessOf] = useState<StaffMember | null>(null);
+    const [staffCredentials, setStaffCredentials] = useState<{ fullName: string; email: string; role: string; password: string } | null>(null);
+    const [copiedCreds, setCopiedCreds] = useState(false);
     const canManage = can(session, 'staff.write');
 
     const stats = [
@@ -805,7 +828,7 @@ export default function StaffPage() {
         setBusy(true);
         try {
             const finalPhone = phoneDigits ? `${phoneCountry.dialCode} ${phoneDigits}`.trim() : null;
-            await api('/staff', {
+            const created = await api<{ membershipId: string; temporaryPassword?: string }>('/staff', {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
@@ -814,7 +837,14 @@ export default function StaffPage() {
                     assignments: ['Instructor', 'Staff'].includes(form.role) ? form.assignments : undefined
                 })
             });
-            setMessage(`${form.fullName} can now sign in as ${form.email} with the temporary password.`);
+            const assignedPassword = created?.temporaryPassword || form.password;
+            setStaffCredentials({
+                fullName: form.fullName,
+                email: form.email,
+                role: form.role,
+                password: assignedPassword,
+            });
+            setCopiedCreds(false);
             setAdding(false);
             setForm(emptyUser);
             setPhoneError('');
@@ -824,6 +854,28 @@ export default function StaffPage() {
             setMessage((err as Error).message);
         } finally {
             setBusy(false);
+        }
+    };
+
+    const resetStaffPassword = async (member: StaffMember) => {
+        setResettingId(member.membershipId);
+        try {
+            const res = await api<{ temporaryPassword: string; email: string; role: string; fullName: string }>('/staff', {
+                method: 'PUT',
+                body: JSON.stringify({ action: 'reset_password', membershipId: member.membershipId }),
+            });
+            setStaffCredentials({
+                fullName: res.fullName || member.fullName,
+                email: res.email || member.email,
+                role: res.role || member.role,
+                password: res.temporaryPassword,
+            });
+            setCopiedCreds(false);
+        } catch (err) {
+            setToastMessage({ text: (err as Error).message, type: 'danger' });
+            setTimeout(() => setToastMessage(null), 4000);
+        } finally {
+            setResettingId(null);
         }
     };
 
@@ -918,7 +970,12 @@ export default function StaffPage() {
                     {canManage && (
                         <button
                             className="btn-primary"
-                            onClick={() => { setForm(emptyUser); setPhoneError(''); setPhoneTouched(false); setAdding(true); }}
+                            onClick={() => {
+                                setForm({ ...emptyUser, password: generateRolePassword(emptyUser.role) });
+                                setPhoneError('');
+                                setPhoneTouched(false);
+                                setAdding(true);
+                            }}
                             style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', fontSize: '13px', fontWeight: 700 }}
                         >
                             <Plus size={15} /> Add User
@@ -1040,11 +1097,23 @@ export default function StaffPage() {
                                                                     <Shield size={11} /> You
                                                                 </span>
                                                             ) : (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => toggleActive(s)}
-                                                                    disabled={togglingId === s.membershipId}
-                                                                    style={{
+                                                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-secondary"
+                                                                        onClick={() => resetStaffPassword(s)}
+                                                                        disabled={resettingId === s.membershipId}
+                                                                        title={`Generate a new ${ROLE_LABELS[s.role] ?? s.role} sign-in password`}
+                                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: 600, padding: '6px 10px', borderRadius: '8px', height: 'auto' }}
+                                                                    >
+                                                                        {resettingId === s.membershipId ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <KeyRound size={13} />}
+                                                                        <span>Password</span>
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => toggleActive(s)}
+                                                                        disabled={togglingId === s.membershipId}
+                                                                        style={{
                                                                         display: 'inline-flex',
                                                                         alignItems: 'center',
                                                                         justifyContent: 'center',
@@ -1111,6 +1180,7 @@ export default function StaffPage() {
                                                                         </>
                                                                     )}
                                                                 </button>
+                                                                </div>
                                                             )}
                                                         </td>
                                                     )}
@@ -1717,7 +1787,14 @@ export default function StaffPage() {
                             </div>
                             <div>
                                 <label className="cs-label">Role</label>
-                                <select className="cs-input" value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}>
+                                <select
+                                    className="cs-input"
+                                    value={form.role}
+                                    onChange={e => {
+                                        const nextRole = e.target.value;
+                                        setForm(f => ({ ...f, role: nextRole, password: generateRolePassword(nextRole) }));
+                                    }}
+                                >
                                     {Object.keys(ROLE_HELP).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                                 </select>
                             </div>
@@ -1747,8 +1824,28 @@ export default function StaffPage() {
                             />
                         )}
                         <div>
-                            <label className="cs-label">Temporary Password (min. 8 characters)</label>
-                            <input className="cs-input" required minLength={8} value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
+                            <label className="cs-label">Auto-Generated Role Password (min. 8 characters)</label>
+                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                <input
+                                    className="cs-input"
+                                    required
+                                    minLength={8}
+                                    value={form.password}
+                                    onChange={e => setForm({ ...form, password: e.target.value })}
+                                    style={{ fontFamily: 'monospace', fontWeight: 600 }}
+                                />
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => setForm(f => ({ ...f, password: generateRolePassword(f.role) }))}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', height: '40px', padding: '0 14px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                                >
+                                    <RefreshCw size={14} /> Regenerate
+                                </button>
+                            </div>
+                            <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
+                                Automatically generated for <strong>{ROLE_LABELS[form.role] ?? form.role}</strong> to sign in at <code>/login</code>.
+                            </div>
                         </div>
                         <button className="btn-primary" type="submit" disabled={busy || !branches} style={{ alignSelf: 'flex-end' }}>
                             {busy ? 'Creating…' : 'Create User'}
@@ -1756,6 +1853,65 @@ export default function StaffPage() {
                     </form>
                 </Modal>
             )}
+
+            {staffCredentials && (() => {
+                const loginUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
+                const roleName = ROLE_LABELS[staffCredentials.role] ?? staffCredentials.role;
+                const copyText = `Hi ${staffCredentials.fullName},\n\nYour ${roleName} account is ready.\n\nSign in page: ${loginUrl}\nEmail: ${staffCredentials.email}\nPassword: ${staffCredentials.password}`;
+                return (
+                    <Modal title="Sign-In Credentials" onClose={() => setStaffCredentials(null)} maxWidth="480px">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
+                                Share these sign-in details with <strong>{staffCredentials.fullName}</strong> ({roleName}).
+                            </div>
+                            <div style={{
+                                background: 'var(--cs-surface-2)',
+                                border: '1px solid var(--cs-border)',
+                                borderRadius: '10px',
+                                padding: '14px 16px',
+                                display: 'grid',
+                                gridTemplateColumns: '100px 1fr',
+                                gap: '8px 12px',
+                                fontSize: '13px',
+                                alignItems: 'center',
+                            }}>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>Sign-in page</span>
+                                <span style={{ wordBreak: 'break-all' }}>{loginUrl}</span>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>Role</span>
+                                <span style={{ fontWeight: 600 }}>{roleName}</span>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>Email</span>
+                                <span style={{ fontWeight: 600 }}>{staffCredentials.email}</span>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>Password</span>
+                                <code style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-primary)' }}>{staffCredentials.password}</code>
+                            </div>
+                            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={async () => {
+                                        try {
+                                            await navigator.clipboard.writeText(copyText);
+                                            setCopiedCreds(true);
+                                            setTimeout(() => setCopiedCreds(false), 2000);
+                                        } catch {}
+                                    }}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                >
+                                    {copiedCreds ? <Check size={14} color="#10B981" /> : <Copy size={14} />}
+                                    {copiedCreds ? 'Copied' : 'Copy credentials'}
+                                </button>
+                                <a
+                                    className="btn-primary"
+                                    href={`mailto:${staffCredentials.email}?subject=${encodeURIComponent(`Your ${roleName} sign-in credentials`)}&body=${encodeURIComponent(copyText)}`}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textDecoration: 'none' }}
+                                >
+                                    <Send size={14} /> Email to user
+                                </a>
+                            </div>
+                        </div>
+                    </Modal>
+                );
+            })()}
         </>
     );
 }

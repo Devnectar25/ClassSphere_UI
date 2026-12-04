@@ -3,11 +3,12 @@ import { useState } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus } from 'lucide-react';
+import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus, CheckCircle2, Lock, RotateCcw } from 'lucide-react';
 import { api, useApi, formatDate } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { TEST_TYPES, gradeClass } from '@/lib/academy';
+import { confirmDialog, errorDialog, successDialog } from '@/lib/dialogs';
 
 interface TestSummary {
     testId: string;
@@ -15,6 +16,8 @@ interface TestSummary {
     testType: string;
     testDate: string;
     status: 'scheduled' | 'completed' | 'published';
+    startTime: string | null;
+    endTime: string | null;
     batchName: string;
     courseTitle: string;
     subjects: Array<{ name: string; maxMarks: number }>;
@@ -25,7 +28,7 @@ interface TestSummary {
 interface Mark { marks: number | null; absent: boolean; remarks: string | null; grade: string | null }
 
 interface Report {
-    test: { testId: string; title: string; testType: string; testDate: string; status: string; batchName: string; courseTitle: string };
+    test: { testId: string; title: string; testType: string; testDate: string; startTime: string | null; endTime: string | null; status: string; batchName: string; courseTitle: string };
     subjects: Array<{ subjectId: string; name: string; maxMarks: number }>;
     maxTotal: number;
     students: Array<{
@@ -35,7 +38,23 @@ interface Report {
     summary: { classSize: number; graded: number; averagePercentage: number | null; highestPercentage: number | null; passed: number };
 }
 
-const STATUS: Record<string, string> = { scheduled: 'badge-warning', completed: 'badge-info', published: 'badge-success' };
+/** "14:30" → "2:30 PM" */
+const formatTime = (t: string | null | undefined) => {
+    if (!t) return '';
+    const [h, m] = t.split(':').map(Number);
+    return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};
+const formatDuration = (start: string, end: string) => {
+    const [sh, sm] = start.split(':').map(Number);
+    const [eh, em] = end.split(':').map(Number);
+    const mins = eh * 60 + em - (sh * 60 + sm);
+    const h = Math.floor(mins / 60);
+    return [h ? `${h} hr` : '', mins % 60 ? `${mins % 60} min` : ''].filter(Boolean).join(' ');
+};
+const formatTimeRange = (start: string | null | undefined, end: string | null | undefined) =>
+    start && end ? `${formatTime(start)} – ${formatTime(end)}` : '';
+
+const STATUS: Record<string, string> ={ scheduled: 'badge-warning', completed: 'badge-info', published: 'badge-success' };
 
 export default function TestsPage() {
     const session = useSession();
@@ -210,9 +229,12 @@ export default function TestsPage() {
                                             </div>
                                         </td>
                                         <td style={{ padding: '7px 8px', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
-                                            <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
+                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', lineHeight: 1.3 }}>
                                                 {formatDate(t.testDate)}
-                                            </span>
+                                                {t.startTime && t.endTime && (
+                                                    <div style={{ fontSize: '10.5px' }}>{formatTimeRange(t.startTime, t.endTime)}</div>
+                                                )}
+                                            </div>
                                         </td>
                                         <td style={{ padding: '7px 8px', verticalAlign: 'middle' }}>
                                             <span className={`badge ${STATUS[t.status]}`} style={{ fontSize: '10px', padding: '1px 6px', textTransform: 'capitalize' }}>
@@ -241,7 +263,7 @@ export default function TestsPage() {
                                                 onClick={() => setOpenTest(t.testId)}
                                             >
                                                 <ClipboardCheck size={12} />
-                                                <span>{canEdit && t.status !== 'published' ? 'Enter marks' : 'Results'}</span>
+                                                <span>{!canEdit || t.status === 'published' ? 'Results' : t.status === 'completed' ? 'Enter marks' : 'Open'}</span>
                                             </button>
                                         </td>
                                     </tr>
@@ -260,7 +282,7 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
     const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; courseTitle: string }>>('/batches?branchId=all');
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code?: string; subjects: Array<{ subjectId: string; name: string }> }>>('/courses?branchId=all');
     const [selectedCourseId, setSelectedCourseId] = useState('');
-    const [form, setForm] = useState({ batchId: '', title: '', testType: TEST_TYPES[0], testDate: new Date().toISOString().split('T')[0] });
+    const [form, setForm] = useState({ batchId: '', title: '', testType: TEST_TYPES[0], testDate: new Date().toISOString().split('T')[0], startTime: '', endTime: '' });
     const [maxMarks, setMaxMarks] = useState<Record<string, string>>({});
     const [error, setError] = useState<string | null>(null);
 
@@ -285,6 +307,14 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
         }
         if (!form.batchId) {
             setError('Please select a batch.');
+            return;
+        }
+        if (!form.startTime || !form.endTime) {
+            setError('Please enter the start and end time of the test.');
+            return;
+        }
+        if (form.endTime <= form.startTime) {
+            setError('End time must be after the start time.');
             return;
         }
         const chosen = Object.entries(maxMarks).filter(([, v]) => Number(v) > 0).map(([subjectId, v]) => ({ subjectId, maxMarks: Number(v) }));
@@ -369,6 +399,23 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                         <input className="cs-input" type="date" required value={form.testDate} onChange={e => setForm({ ...form, testDate: e.target.value })} />
                     </div>
                 </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
+                    <div>
+                        <label className="cs-label">Start Time <span style={{ color: '#EF4444' }}>*</span></label>
+                        <input className="cs-input" type="time" required value={form.startTime} onChange={e => setForm({ ...form, startTime: e.target.value })} />
+                    </div>
+                    <div>
+                        <label className="cs-label">End Time <span style={{ color: '#EF4444' }}>*</span></label>
+                        <input className="cs-input" type="time" required min={form.startTime || undefined} value={form.endTime}
+                            onChange={e => setForm({ ...form, endTime: e.target.value })}
+                            style={form.startTime && form.endTime && form.endTime <= form.startTime ? { borderColor: 'var(--cs-danger)' } : undefined} />
+                    </div>
+                    <div style={{ fontSize: '12px', paddingBottom: '10px', color: form.startTime && form.endTime && form.endTime <= form.startTime ? 'var(--cs-danger)' : 'var(--cs-text-muted)' }}>
+                        {form.startTime && form.endTime
+                            ? form.endTime <= form.startTime ? 'End time must be after the start time.' : `Duration: ${formatDuration(form.startTime, form.endTime)}`
+                            : 'Duration shows here'}
+                    </div>
+                </div>
                 {batch && (
                     <div>
                         <label className="cs-label">Subjects & maximum marks</label>
@@ -399,16 +446,26 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
     );
 }
 
+const GRADE_SCALE: Array<[number, string]> = [[90, 'A+'], [80, 'A'], [70, 'B+'], [60, 'B'], [50, 'C'], [40, 'D']];
+const gradeFor = (pct: number | null) => pct === null ? null : (GRADE_SCALE.find(([min]) => pct >= min)?.[1] ?? 'F');
+const localToday = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 function MarksSheet({ testId, canEdit, onBack }: { testId: string; canEdit: boolean; onBack: () => void }) {
     const { workspace } = useWorkspace();
     const { data: report, error, reload } = useApi<Report>(`/tests/report?testId=${testId}`);
     const [edits, setEdits] = useState<Record<string, { marks: string; absent: boolean }>>({});
-    const [message, setMessage] = useState<string | null>(null);
+    const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
     const [busy, setBusy] = useState(false);
 
     if (!report) return <><Topbar title="Tests & Results" /><div className="page-body"><PageState error={error} /></div></>;
 
-    const editable = canEdit && report.test.status !== 'published';
+    const status = report.test.status;
+    const editable = canEdit && status === 'completed';
+    const testDay = String(report.test.testDate).slice(0, 10);
+    const canComplete = testDay <= localToday();
     const key = (studentId: string, subjectId: string) => `${studentId}:${subjectId}`;
     const cell = (studentId: string, subjectId: string) => {
         const saved = report.students.find(s => s.studentId === studentId)?.marks[subjectId];
@@ -417,7 +474,43 @@ function MarksSheet({ testId, canEdit, onBack }: { testId: string; canEdit: bool
     const setCell = (studentId: string, subjectId: string, value: { marks: string; absent: boolean }) =>
         setEdits(e => ({ ...e, [key(studentId, subjectId)]: value }));
 
+    const cellError = (value: { marks: string; absent: boolean }, max: number) => {
+        if (value.absent || value.marks === '') return null;
+        const n = Number(value.marks);
+        if (!Number.isFinite(n)) return 'Not a number';
+        if (n < 0) return 'Cannot be negative';
+        if (n > max) return `Max ${max}`;
+        if (Math.round(n * 2) !== n * 2) return 'Use steps of 0.5';
+        return null;
+    };
+
+    // Live totals from what is on screen (saved marks plus unsaved edits)
+    const liveRow = (studentId: string) => {
+        let total = 0;
+        let anyMarks = false;
+        let entered = 0;
+        for (const s of report.subjects) {
+            const c = cell(studentId, s.subjectId);
+            if (c.absent) { entered++; continue; }
+            if (c.marks !== '' && !cellError(c, s.maxMarks)) { total += Number(c.marks); anyMarks = true; entered++; }
+        }
+        const pct = anyMarks && report.maxTotal > 0 ? Math.round((total * 1000) / report.maxTotal) / 10 : null;
+        return { total: anyMarks ? total : null, pct, grade: gradeFor(pct), entered };
+    };
+
+    const dirtyCount = Object.keys(edits).length;
+    const invalid = Object.entries(edits).filter(([k, v]) => {
+        const subj = report.subjects.find(s => s.subjectId === k.split(':')[1]);
+        return subj ? cellError(v, subj.maxMarks) !== null : false;
+    }).length;
+    const totalCells = report.students.length * report.subjects.length;
+    const filledCells = report.students.reduce((n, st) => n + liveRow(st.studentId).entered, 0);
+
     const save = async () => {
+        if (invalid > 0) {
+            setMessage({ text: `Fix ${invalid} invalid mark${invalid === 1 ? '' : 's'} (shown in red) before saving.`, type: 'error' });
+            return;
+        }
         setBusy(true);
         setMessage(null);
         try {
@@ -427,24 +520,70 @@ function MarksSheet({ testId, canEdit, onBack }: { testId: string; canEdit: bool
             });
             await api('/tests/report', { method: 'PUT', body: JSON.stringify({ testId, results }) });
             setEdits({});
-            setMessage('Marks saved. Totals, grades and ranks are updated.');
+            setMessage({ text: 'Marks saved. Totals, grades and ranks are updated.', type: 'success' });
             reload();
         } catch (err) {
-            setMessage((err as Error).message);
+            setMessage({ text: (err as Error).message, type: 'error' });
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const markCompleted = async () => {
+        if (!(await confirmDialog('Mark test as completed?', 'Marks entry will open for every student in this batch.', 'Yes, mark completed'))) return;
+        setBusy(true);
+        setMessage(null);
+        try {
+            await api('/tests/complete', { method: 'POST', body: JSON.stringify({ testId }) });
+            setMessage({ text: 'Test marked as completed. You can now enter marks.', type: 'success' });
+            reload();
+        } catch (err) {
+            setMessage({ text: (err as Error).message, type: 'error' });
         } finally {
             setBusy(false);
         }
     };
 
     const publish = async () => {
-        if (!confirm('Publish these results to the parent portal?')) return;
+        if (dirtyCount > 0) {
+            setMessage({ text: 'Save or discard your unsaved marks before publishing.', type: 'error' });
+            return;
+        }
+        const ungraded = report.summary.classSize - report.summary.graded;
+        const ok = await confirmDialog(
+            'Publish these results?',
+            `${ungraded > 0 ? `${ungraded} of ${report.summary.classSize} students have no marks yet. ` : ''}Marks can no longer be changed after publishing.`,
+            'Yes, publish',
+            { icon: 'warning' },
+        );
+        if (!ok) return;
+        setBusy(true);
         try {
             await api('/tests/publish', { method: 'POST', body: JSON.stringify({ testId }) });
-            setMessage('Results published — parents can now see them in the portal.');
+            setMessage(null);
+            await successDialog('Results published', `${report.test.title} results are now published.`);
             reload();
         } catch (err) {
-            setMessage((err as Error).message);
+            await errorDialog((err as Error).message, 'Could not publish results');
+        } finally {
+            setBusy(false);
         }
+    };
+
+    const back = async () => {
+        if (dirtyCount > 0 && !(await confirmDialog('Leave without saving?', `You have ${dirtyCount} unsaved change${dirtyCount === 1 ? '' : 's'} that will be lost.`, 'Leave', { icon: 'warning', cancelText: 'Stay' }))) return;
+        onBack();
+    };
+
+    // Enter / arrow keys move between mark boxes like a spreadsheet
+    const focusCell = (row: number, col: number) => {
+        const el = document.querySelector<HTMLInputElement>(`[data-cell="${row}-${col}"]`);
+        if (el) { el.focus(); el.select(); }
+    };
+    const onCellKey = (e: React.KeyboardEvent<HTMLInputElement>, row: number, col: number) => {
+        if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); focusCell(row + 1, col); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); focusCell(row - 1, col); }
+        else if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
     };
 
     const printReportCard = (student: Report['students'][0]) => {
@@ -471,29 +610,115 @@ th,td{border:1px solid #e2e8f0;padding:8px;text-align:left}th{background:#f1f5f9
         w.document.close();
     };
 
+    const steps: Array<{ id: string; label: string }> = [
+        { id: 'scheduled', label: 'Scheduled' },
+        { id: 'completed', label: 'Completed · enter marks' },
+        { id: 'published', label: 'Published' },
+    ];
+    const stepIndex = steps.findIndex(s => s.id === status);
+    const stat = (label: string, value: React.ReactNode) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '90px' }}>
+            <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600 }}>{label}</span>
+            <span style={{ fontSize: '16px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{value}</span>
+        </div>
+    );
+
     return (
         <>
-            <Topbar title={report.test.title} subtitle={`${report.test.testType} • ${report.test.batchName} • ${formatDate(report.test.testDate)}`} />
+            <Topbar title={report.test.title} subtitle={`${report.test.testType} • ${report.test.courseTitle} • ${report.test.batchName} • ${formatDate(report.test.testDate)}${report.test.startTime && report.test.endTime ? `, ${formatTimeRange(report.test.startTime, report.test.endTime)}` : ''}`} />
             <div className="page-body">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    <button className="btn-ghost" onClick={onBack}><ArrowLeft size={14} /> All tests</button>
-                    <span className={`badge ${STATUS[report.test.status]}`}>{report.test.status}</span>
-                    <span style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
-                        Graded {report.summary.graded}/{report.summary.classSize} • Class average {report.summary.averagePercentage ?? '—'}% • Highest {report.summary.highestPercentage ?? '—'}% • Passed {report.summary.passed}
-                    </span>
+                {/* Header: back, status steps, actions */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                    <button className="btn-ghost" onClick={back}><ArrowLeft size={14} /> All tests</button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        {steps.map((s, i) => (
+                            <span key={s.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px', borderRadius: '999px', fontSize: '12px', fontWeight: 600,
+                                    background: i === stepIndex ? 'rgba(108,99,255,0.12)' : 'transparent',
+                                    color: i < stepIndex ? '#059669' : i === stepIndex ? 'var(--cs-primary)' : 'var(--cs-text-muted)',
+                                    border: `1px solid ${i === stepIndex ? 'rgba(108,99,255,0.35)' : 'var(--cs-border)'}`,
+                                }}>
+                                    {i < stepIndex ? <CheckCircle2 size={13} /> : <span style={{ fontSize: '11px' }}>{i + 1}</span>} {s.label}
+                                </span>
+                                {i < steps.length - 1 && <span style={{ width: '14px', height: '1px', background: 'var(--cs-border)' }} />}
+                            </span>
+                        ))}
+                    </div>
                     <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px' }}>
-                        {editable && <button className="btn-secondary" disabled={busy || Object.keys(edits).length === 0} onClick={save}><Save size={14} /> Save marks</button>}
-                        {canEdit && report.test.status === 'completed' && <button className="btn-primary" onClick={publish}><Send size={14} /> Publish to parents</button>}
+                        {canEdit && status === 'scheduled' && (
+                            <button className="btn-primary" disabled={busy || !canComplete} onClick={markCompleted}
+                                title={canComplete ? undefined : `Available from ${formatDate(report.test.testDate)}`}>
+                                <CheckCircle2 size={14} /> Mark as completed
+                            </button>
+                        )}
+                        {canEdit && status === 'completed' && (
+                            <button className="btn-primary" disabled={busy || report.summary.graded === 0} onClick={publish}
+                                title={report.summary.graded === 0 ? 'Save marks first' : undefined}>
+                                <Send size={14} /> Publish results
+                            </button>
+                        )}
                     </div>
                 </div>
-                {message && <div className="cs-card" style={{ padding: '10px 14px', fontSize: '13px' }}>{message}</div>}
+
+                {/* Scheduled: explain why marks are locked */}
+                {status === 'scheduled' && (
+                    <div className="cs-card" style={{ padding: '14px 18px', display: 'flex', alignItems: 'center', gap: '12px', background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.3)' }}>
+                        <Lock size={18} color="#D97706" style={{ flexShrink: 0 }} />
+                        <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
+                            <strong style={{ color: 'var(--cs-text-primary)' }}>Marks entry opens after the test is completed.</strong>{' '}
+                            {canComplete
+                                ? 'Once the test has been conducted, click "Mark as completed" to start entering marks.'
+                                : `This test is on ${formatDate(report.test.testDate)}. You can mark it as completed on or after that date.`}
+                        </div>
+                    </div>
+                )}
+                {status === 'published' && (
+                    <div className="cs-card" style={{ padding: '12px 18px', display: 'flex', alignItems: 'center', gap: '12px', background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.3)', fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
+                        <Lock size={16} color="#059669" /> Results are published and locked.
+                    </div>
+                )}
+
+                {message && (
+                    <div className="cs-card" style={{
+                        padding: '10px 14px', fontSize: '13px',
+                        color: message.type === 'error' ? 'var(--cs-danger)' : '#059669',
+                        border: `1px solid ${message.type === 'error' ? 'rgba(239,68,68,0.3)' : 'rgba(16,185,129,0.3)'}`,
+                    }}>{message.text}</div>
+                )}
+
+                {/* Summary */}
+                <div className="cs-card" style={{ padding: '14px 20px', display: 'flex', gap: '28px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {stat('Students', report.summary.classSize)}
+                    {stat('Graded', `${report.summary.graded}/${report.summary.classSize}`)}
+                    {stat('Class average', report.summary.averagePercentage !== null ? `${report.summary.averagePercentage}%` : '—')}
+                    {stat('Highest', report.summary.highestPercentage !== null ? `${report.summary.highestPercentage}%` : '—')}
+                    {stat('Passed', report.summary.passed)}
+                    {editable && totalCells > 0 && (
+                        <div style={{ marginLeft: 'auto', minWidth: '180px' }}>
+                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                                Entries filled: {filledCells} of {totalCells}
+                            </div>
+                            <div style={{ height: '6px', borderRadius: '999px', background: 'var(--cs-surface-2)', overflow: 'hidden' }}>
+                                <div style={{ width: `${Math.round((filledCells / totalCells) * 100)}%`, height: '100%', background: 'var(--cs-primary)' }} />
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                {/* Marks table */}
                 <div className="cs-card" style={{ overflowX: 'auto' }}>
-                    <table className="cs-table">
+                    <table className="cs-table" style={{ minWidth: `${420 + report.subjects.length * 150}px` }}>
                         <thead>
                             <tr>
+                                <th style={{ width: '40px', textAlign: 'center' }}>#</th>
                                 <th>Student</th>
-                                {report.subjects.map(s => <th key={s.subjectId} style={{ textAlign: 'center' }}>{s.name}<div style={{ fontWeight: 400 }}>/ {s.maxMarks}</div></th>)}
-                                <th style={{ textAlign: 'center' }}>Total<div style={{ fontWeight: 400 }}>/ {report.maxTotal}</div></th>
+                                {report.subjects.map(s => (
+                                    <th key={s.subjectId} style={{ textAlign: 'center', minWidth: '140px' }}>
+                                        {s.name}<div style={{ fontWeight: 400, fontSize: '11px' }}>out of {s.maxMarks}</div>
+                                    </th>
+                                ))}
+                                <th style={{ textAlign: 'center' }}>Total<div style={{ fontWeight: 400, fontSize: '11px' }}>out of {report.maxTotal}</div></th>
                                 <th style={{ textAlign: 'center' }}>%</th>
                                 <th style={{ textAlign: 'center' }}>Grade</th>
                                 <th style={{ textAlign: 'center' }}>Rank</th>
@@ -501,48 +726,112 @@ th,td{border:1px solid #e2e8f0;padding:8px;text-align:left}th{background:#f1f5f9
                             </tr>
                         </thead>
                         <tbody>
-                            {report.students.map(st => (
-                                <tr key={st.studentId}>
-                                    <td>
-                                        <div style={{ fontWeight: 600, fontSize: '13px' }} className="cell-nowrap">{st.name}</div>
-                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{st.enrollmentNumber}</div>
-                                    </td>
-                                    {report.subjects.map(s => {
-                                        const c = cell(st.studentId, s.subjectId);
-                                        const saved = st.marks[s.subjectId];
-                                        return (
-                                            <td key={s.subjectId} style={{ textAlign: 'center' }}>
-                                                {editable ? (
-                                                    <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', alignItems: 'center' }}>
-                                                        <input className="cs-input" type="number" min="0" max={s.maxMarks} step="0.5" disabled={c.absent}
-                                                            aria-label={`${st.name} ${s.name} marks`} style={{ width: '64px', padding: '4px 6px', textAlign: 'center' }}
-                                                            value={c.absent ? '' : c.marks} onChange={e => setCell(st.studentId, s.subjectId, { marks: e.target.value, absent: false })} />
-                                                        <button type="button" title="Mark absent" className={`badge ${c.absent ? 'badge-danger' : 'badge-secondary'}`} style={{ cursor: 'pointer' }}
-                                                            onClick={() => setCell(st.studentId, s.subjectId, { marks: '', absent: !c.absent })}>AB</button>
-                                                    </div>
-                                                ) : saved?.absent ? <span className="badge badge-danger">AB</span> : (
-                                                    <span style={{ fontSize: '13px' }}>{saved?.marks ?? '—'}{saved?.grade && <span className={`badge ${gradeClass(saved.grade)}`} style={{ marginLeft: 6 }}>{saved.grade}</span>}</span>
-                                                )}
-                                            </td>
-                                        );
-                                    })}
-                                    <td style={{ textAlign: 'center', fontWeight: 700 }}>{st.total ?? '—'}</td>
-                                    <td style={{ textAlign: 'center' }}>{st.percentage ?? '—'}</td>
-                                    <td style={{ textAlign: 'center' }}>{st.grade ? <span className={`badge ${gradeClass(st.grade)}`}>{st.grade}</span> : '—'}</td>
-                                    <td style={{ textAlign: 'center' }}>{st.rank ?? '—'}</td>
-                                    <td>
-                                        {st.total !== null && (
-                                            <button className="btn-ghost cell-nowrap" style={{ padding: '4px 8px', fontSize: '12px' }} onClick={() => printReportCard(st)}>
-                                                <Printer size={12} /> Report card
-                                            </button>
-                                        )}
+                            {report.students.length === 0 ? (
+                                <tr>
+                                    <td colSpan={report.subjects.length + 7} style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--cs-text-muted)', fontSize: '13px' }}>
+                                        No students are enrolled in <b>{report.test.batchName}</b> yet. Enroll students into this batch first to enter marks.
                                     </td>
                                 </tr>
-                            ))}
+                            ) : report.students.map((st, row) => {
+                                const live = liveRow(st.studentId);
+                                const rowDirty = report.subjects.some(s => key(st.studentId, s.subjectId) in edits);
+                                return (
+                                    <tr key={st.studentId} style={rowDirty ? { background: 'rgba(108,99,255,0.04)' } : undefined}>
+                                        <td style={{ textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '12px' }}>{row + 1}</td>
+                                        <td>
+                                            <div style={{ fontWeight: 600, fontSize: '13px' }} className="cell-nowrap">{st.name}</div>
+                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{st.enrollmentNumber}</div>
+                                        </td>
+                                        {report.subjects.map((s, col) => {
+                                            const c = cell(st.studentId, s.subjectId);
+                                            const saved = st.marks[s.subjectId];
+                                            const err = cellError(c, s.maxMarks);
+                                            return (
+                                                <td key={s.subjectId} style={{ textAlign: 'center' }}>
+                                                    {editable ? (
+                                                        <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '3px' }}>
+                                                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                                                <div style={{
+                                                                    display: 'flex', alignItems: 'center', height: '34px', borderRadius: '8px', overflow: 'hidden',
+                                                                    border: `1px solid ${err ? 'var(--cs-danger)' : 'var(--cs-border)'}`,
+                                                                    background: c.absent ? 'var(--cs-surface-2)' : 'var(--cs-surface)',
+                                                                }}>
+                                                                    <input type="number" inputMode="decimal" min="0" max={s.maxMarks} step="0.5" disabled={c.absent}
+                                                                        data-cell={`${row}-${col}`}
+                                                                        placeholder={c.absent ? 'AB' : '–'}
+                                                                        aria-label={`${st.name} ${s.name} marks out of ${s.maxMarks}`}
+                                                                        aria-invalid={!!err}
+                                                                        style={{ width: '56px', height: '100%', border: 'none', outline: 'none', background: 'transparent', textAlign: 'right', fontSize: '14px', fontWeight: 600, padding: '0 4px 0 8px', color: 'var(--cs-text-primary)' }}
+                                                                        value={c.absent ? '' : c.marks}
+                                                                        onKeyDown={e => onCellKey(e, row, col)}
+                                                                        onFocus={e => e.target.select()}
+                                                                        onChange={e => setCell(st.studentId, s.subjectId, { marks: e.target.value, absent: false })} />
+                                                                    <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', paddingRight: '8px', whiteSpace: 'nowrap' }}>/ {s.maxMarks}</span>
+                                                                </div>
+                                                                <button type="button" title={c.absent ? 'Marked absent — click to undo' : 'Mark absent'}
+                                                                    aria-pressed={c.absent}
+                                                                    onClick={() => setCell(st.studentId, s.subjectId, { marks: '', absent: !c.absent })}
+                                                                    style={{
+                                                                        height: '34px', minWidth: '38px', borderRadius: '8px', cursor: 'pointer', fontSize: '11px', fontWeight: 700,
+                                                                        border: `1px solid ${c.absent ? 'rgba(239,68,68,0.5)' : 'var(--cs-border)'}`,
+                                                                        background: c.absent ? 'rgba(239,68,68,0.1)' : 'var(--cs-surface)',
+                                                                        color: c.absent ? '#DC2626' : 'var(--cs-text-muted)',
+                                                                    }}>AB</button>
+                                                            </div>
+                                                            {err && <span style={{ fontSize: '10.5px', color: 'var(--cs-danger)' }}>{err}</span>}
+                                                        </div>
+                                                    ) : saved?.absent ? <span className="badge badge-danger">AB</span> : (
+                                                        <span style={{ fontSize: '13px' }}>{saved?.marks ?? '—'}{saved?.grade && <span className={`badge ${gradeClass(saved.grade)}`} style={{ marginLeft: 6 }}>{saved.grade}</span>}</span>
+                                                    )}
+                                                </td>
+                                            );
+                                        })}
+                                        <td style={{ textAlign: 'center', fontWeight: 700 }}>{(editable ? live.total : st.total) ?? '—'}</td>
+                                        <td style={{ textAlign: 'center' }}>{(editable ? live.pct : st.percentage) ?? '—'}</td>
+                                        <td style={{ textAlign: 'center' }}>
+                                            {(() => {
+                                                const g = editable ? live.grade : st.grade;
+                                                return g ? <span className={`badge ${gradeClass(g)}`}>{g}</span> : '—';
+                                            })()}
+                                        </td>
+                                        <td style={{ textAlign: 'center' }} title={rowDirty ? 'Rank updates after saving' : undefined}>{rowDirty ? '…' : st.rank ?? '—'}</td>
+                                        <td>
+                                            {st.total !== null && !rowDirty && (
+                                                <button className="btn-ghost cell-nowrap" style={{ padding: '4px 8px', fontSize: '12px' }} onClick={() => printReportCard(st)}>
+                                                    <Printer size={12} /> Report card
+                                                </button>
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
                         </tbody>
                     </table>
                 </div>
-                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>Grading scale: A+ ≥ 90% • A ≥ 80% • B+ ≥ 70% • B ≥ 60% • C ≥ 50% • D ≥ 40% • F below 40%</div>
+
+                {/* Save bar */}
+                {editable && report.students.length > 0 && (
+                    <div className="cs-card" style={{
+                        position: 'sticky', bottom: '12px', zIndex: 5, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap',
+                        boxShadow: '0 6px 24px rgba(15,23,42,0.08)',
+                    }}>
+                        <span style={{ fontSize: '13px', color: invalid > 0 ? 'var(--cs-danger)' : 'var(--cs-text-secondary)' }}>
+                            {dirtyCount === 0
+                                ? 'All marks saved. Tip: press Enter to move to the next student.'
+                                : `${dirtyCount} unsaved change${dirtyCount === 1 ? '' : 's'}${invalid > 0 ? ` • ${invalid} invalid` : ''}`}
+                        </span>
+                        <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px' }}>
+                            <button className="btn-ghost" disabled={busy || dirtyCount === 0} onClick={() => { setEdits({}); setMessage(null); }}>
+                                <RotateCcw size={14} /> Discard
+                            </button>
+                            <button className="btn-primary" disabled={busy || dirtyCount === 0 || invalid > 0} onClick={save}>
+                                <Save size={14} /> {busy ? 'Saving…' : 'Save marks'}
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>Grading scale: A+ ≥ 90% • A ≥ 80% • B+ ≥ 70% • B ≥ 60% • C ≥ 50% • D ≥ 40% • F below 40% • Absent (AB) counts as 0</div>
             </div>
         </>
     );

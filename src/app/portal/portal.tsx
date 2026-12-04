@@ -5,7 +5,8 @@ import Link from 'next/link';
 import {
     LayoutDashboard, CalendarCheck, Wallet, GraduationCap, CalendarDays, Music, Bell, Award,
     Download, Printer, CreditCard, ArrowLeft, Flame, Send, Calendar, CheckCircle, User, X, Building, Clock,
-    ChevronRight, Check, AlertCircle, ShieldCheck, RefreshCw, Loader2, FileText, Zap
+    ChevronRight, Check, AlertCircle, ShieldCheck, RefreshCw, Loader2, FileText, Zap,
+    Megaphone, Info, AlertTriangle, Video, MapPin, Link2, Pin
 } from 'lucide-react';
 import { api, formatDate, formatMoney } from '@/lib/api';
 import SignOutButton from '@/components/SignOutButton';
@@ -62,6 +63,14 @@ interface StudentCourseBreakdown {
     isFullyPaid?: boolean;
     finalInvoiceNumber?: string;
     finalInvoiceDate?: string;
+    subjects?: Array<{
+        enrollmentSubjectId: string;
+        subjectId: string;
+        subjectName: string;
+        subjectFee: number;
+        status: 'active' | 'withdrawn' | 'completed';
+        withdrawalReason?: string | null;
+    }>;
     installments: CourseInstallment[];
     payments: Array<{
         paymentId: string;
@@ -117,10 +126,26 @@ interface Ward {
 interface Household {
     guardianId: string; householdId: string; academicSession: string; guardianName: string; guardianEmail: string;
     organizationName: string; academyType: string; currency: string; logoUrl: string | null;
-    notices: Array<{ noticeId: string; title: string; content: string; priority: string; publishedAt: string; isPinned: boolean; branchName: string }>;
+    notices: PortalNotice[];
     achievementBoard: Array<{ achievementId: string; studentName: string; title: string; level: string; awardDate: string; issuer: string }>;
     wards: Ward[];
 }
+
+interface PortalNotice {
+    noticeId: string; title: string; content: string; noticeType?: string; priority: string; publishedAt: string; isPinned: boolean; branchName: string;
+    eventStartAt?: string | null; eventEndAt?: string | null; venue?: string | null; meetingLink?: string | null;
+}
+
+/** How each notice type looks to parents, so a notice, an alert or an event can be told apart at a glance. */
+const NOTICE_TYPES: Record<string, { label: string; icon: React.ElementType; accent: string; tile: string; pill: string; detail: string }> = {
+    announcement: { label: 'Announcement', icon: Megaphone, accent: 'border-l-indigo-500', tile: 'bg-indigo-50 text-indigo-600', pill: 'bg-indigo-50 text-indigo-700 border-indigo-200', detail: 'bg-indigo-50/60 border-indigo-100' },
+    notice: { label: 'Notice', icon: Info, accent: 'border-l-sky-500', tile: 'bg-sky-50 text-sky-600', pill: 'bg-sky-50 text-sky-700 border-sky-200', detail: 'bg-sky-50/60 border-sky-100' },
+    alert: { label: 'Alert', icon: AlertTriangle, accent: 'border-l-red-500', tile: 'bg-red-50 text-red-600', pill: 'bg-red-50 text-red-700 border-red-200', detail: 'bg-red-50/60 border-red-100' },
+    event: { label: 'Event', icon: Calendar, accent: 'border-l-emerald-500', tile: 'bg-emerald-50 text-emerald-600', pill: 'bg-emerald-50 text-emerald-700 border-emerald-200', detail: 'bg-emerald-50/60 border-emerald-100' },
+    meeting: { label: 'Meeting', icon: Video, accent: 'border-l-violet-500', tile: 'bg-violet-50 text-violet-600', pill: 'bg-violet-50 text-violet-700 border-violet-200', detail: 'bg-violet-50/60 border-violet-100' },
+};
+const noticeStyle = (type?: string) => NOTICE_TYPES[type ?? 'notice'] ?? NOTICE_TYPES.notice;
+const formatDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 type Page = 'overview' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements';
 type ModalKind = 'practice' | 'absence' | 'advisory' | 'pay' | null;
@@ -237,6 +262,7 @@ export default function ParentPortalPage() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [wardId, setWardId] = useState<string | null>(null);
     const [page, setPage] = useState<Page>('overview');
+    const [noticeFilter, setNoticeFilter] = useState<string>('all');
     const [modal, setModal] = useState<ModalKind>(null);
 
     // Pay Modal state
@@ -246,11 +272,8 @@ export default function ParentPortalPage() {
         course: StudentCourseBreakdown;
     } | null>(null);
     const [payAmount, setPayAmount] = useState<string>('');
-    const [payMethod, setPayMethod] = useState<'AutoPay' | 'Razorpay' | 'Card' | 'UPI' | 'BankWire'>('AutoPay');
     const [isProcessingPay, setIsProcessingPay] = useState(false);
     const [payError, setPayError] = useState<string | null>(null);
-    const [payReference, setPayReference] = useState('');
-    const [payKey, setPayKey] = useState('');
 
     const [toast, setToast] = useState<string | null>(null);
 
@@ -377,9 +400,6 @@ export default function ParentPortalPage() {
             course
         });
         setPayAmount(String(inst.balanceAmount > 0 ? inst.balanceAmount : inst.amount));
-        setPayMethod('AutoPay');
-        setPayReference('');
-        setPayKey(crypto.randomUUID());
         setPayError(null);
         setModal('pay');
     };
@@ -390,258 +410,122 @@ export default function ParentPortalPage() {
             course
         });
         setPayAmount(String(course.balanceAmount));
-        setPayMethod('AutoPay');
-        setPayReference('');
-        setPayKey(crypto.randomUUID());
         setPayError(null);
         setModal('pay');
     };
 
+    // Fees are paid online through Razorpay only. The payment is captured automatically and, once the
+    // signature is verified on the server, the installment is marked paid and the receipt is generated.
     const handleExecutePayment = async () => {
         if (!payTarget || !ward) return;
-        setIsProcessingPay(true);
         setPayError(null);
 
         const amountToPay = Number(payAmount);
-        if (isNaN(amountToPay) || amountToPay <= 0) {
+        if (!Number.isFinite(amountToPay) || amountToPay <= 0) {
             setPayError('Please enter a positive amount to pay.');
-            setIsProcessingPay(false);
             return;
         }
 
+        setIsProcessingPay(true);
+        const courseTitle = payTarget.course.courseTitle;
+        const enrollmentId = payTarget.course.enrollmentId;
+        const invoiceId = payTarget.type === 'installment' && payTarget.installment ? payTarget.installment.invoiceId : undefined;
+
+        type PayResult = { success: boolean; message: string; receipts: Array<{ receiptNumber: string; amount: number }> };
+        const recordPayment = (orderId: string, paymentId: string, signature: string, subscriptionId?: string) => api<PayResult>('/portal', {
+            method: 'POST',
+            headers: { 'Idempotency-Key': crypto.randomUUID() },
+            body: JSON.stringify({
+                action: 'pay_installment',
+                wardId: ward.id,
+                razorpayOrderId: subscriptionId || orderId,
+                razorpaySubscriptionId: subscriptionId,
+                razorpayPaymentId: paymentId,
+                razorpaySignature: signature,
+                guardianId: guardianId(),
+            }),
+        });
+        const finish = async (message: string) => {
+            showToast(message);
+            setModal(null);
+            setPayTarget(null);
+            await reloadData();
+        };
+
         try {
-            const courseTitle = payTarget.course.courseTitle;
-            const enrollmentId = payTarget.course.enrollmentId;
-            const invoiceId = payTarget.type === 'installment' && payTarget.installment
-                ? payTarget.installment.invoiceId
-                : undefined;
+            const scriptLoaded = await loadRazorpayScript().catch(() => false);
 
-            if (payMethod === 'AutoPay') {
-                // Instant AutoPay Flow: Directly and reliably processes through backend AutoPay engine
-                const postRes = await api<{
-                    success: boolean;
-                    message: string;
-                    receipts: Array<{ receiptNumber: string; amount: number }>;
-                }>('/portal', {
-                    method: 'POST',
-                    headers: { 'Idempotency-Key': crypto.randomUUID() },
-                    body: JSON.stringify({
-                        action: 'pay_installment',
-                        wardId: ward.id,
-                        amount: amountToPay,
-                        enrollmentId,
-                        invoiceId,
-                        paymentMethod: 'AutoPay',
-                        guardianId: guardianId()
-                    })
-                });
+            // 1. Create the order / autopay subscription on the server (amount is checked against the course dues there)
+            const orderRes = await api<{ orderId: string; subscriptionId?: string; isAutopay?: boolean; amount: number; currency: string; keyId: string; isSimulation?: boolean }>('/portal', {
+                method: 'POST',
+                headers: { 'Idempotency-Key': crypto.randomUUID() },
+                body: JSON.stringify({
+                    action: 'create_payment_order',
+                    wardId: ward.id,
+                    amount: amountToPay,
+                    enrollmentId,
+                    invoiceId,
+                    autopay: payTarget.type === 'installment',
+                    guardianId: guardianId(),
+                }),
+            });
 
-                showToast(postRes.message || 'Payment recorded successfully via AutoPay!');
-                setModal(null);
-                setPayTarget(null);
-                await reloadData();
+            // Local development without Razorpay keys only; the server refuses this in production
+            if (orderRes.isSimulation) {
+                const res = await recordPayment(orderRes.orderId, `sim_pay_${Date.now()}`, '');
+                await finish(res.message || 'Payment recorded (test mode).');
+                setIsProcessingPay(false);
                 return;
             }
 
-            if (payMethod === 'Razorpay' || payMethod === 'Card' || payMethod === 'UPI') {
-                // Try Razorpay checkout with auto-fallback to AutoPay if checkout is unavailable or fails
-                try {
-                    await loadRazorpayScript();
-                } catch {
-                    // Script failed to load
-                }
-
-                // 1. Create order on backend
-                let orderRes: any;
-                try {
-                    orderRes = await api<{
-                        orderId: string;
-                        amount: number;
-                        currency: string;
-                        keyId: string;
-                        isSimulation?: boolean;
-                    }>('/portal', {
-                        method: 'POST',
-                        headers: { 'Idempotency-Key': crypto.randomUUID() },
-                        body: JSON.stringify({
-                            action: 'create_payment_order',
-                            wardId: ward.id,
-                            amount: amountToPay,
-                            enrollmentId,
-                            invoiceId,
-                            guardianId: guardianId()
-                        })
-                    });
-                } catch (orderErr) {
-                    console.warn('[Razorpay Order Fallback to AutoPay]', orderErr);
-                    // Fall back directly to AutoPay so guardian is never blocked!
-                    const postRes = await api<{
-                        success: boolean;
-                        message: string;
-                        receipts: Array<{ receiptNumber: string; amount: number }>;
-                    }>('/portal', {
-                        method: 'POST',
-                        headers: { 'Idempotency-Key': crypto.randomUUID() },
-                        body: JSON.stringify({
-                            action: 'pay_installment',
-                            wardId: ward.id,
-                            amount: amountToPay,
-                            enrollmentId,
-                            invoiceId,
-                            paymentMethod: 'AutoPay',
-                            guardianId: guardianId()
-                        })
-                    });
-                    showToast(postRes.message || 'Payment recorded successfully via AutoPay!');
-                    setModal(null);
-                    setPayTarget(null);
-                    await reloadData();
-                    return;
-                }
-
-                if (orderRes.isSimulation || !(window as any).Razorpay) {
-                    // Local development or simulated order without Razorpay popup; direct auto settle
-                    const postRes = await api<{
-                        success: boolean;
-                        message: string;
-                        receipts: Array<{ receiptNumber: string; amount: number }>;
-                    }>('/portal', {
-                        method: 'POST',
-                        headers: { 'Idempotency-Key': crypto.randomUUID() },
-                        body: JSON.stringify({
-                            action: 'pay_installment',
-                            wardId: ward.id,
-                            amount: amountToPay,
-                            enrollmentId,
-                            invoiceId,
-                            paymentMethod: 'AutoPay',
-                            razorpayOrderId: orderRes.orderId,
-                            razorpayPaymentId: `sim_pay_${Date.now()}`,
-                            razorpaySignature: 'autopay_simulated',
-                            guardianId: guardianId()
-                        })
-                    });
-
-                    showToast(postRes.message || 'Payment recorded successfully via AutoPay!');
-                    setModal(null);
-                    setPayTarget(null);
-                    await reloadData();
-                    return;
-                }
-
-                // Live Razorpay popup checkout
-                const options = {
-                    key: orderRes.keyId || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
-                    amount: orderRes.amount,
-                    currency: orderRes.currency,
-                    name: household.organizationName || 'ClassSphere Academy',
-                    description: `Fee Payment for ${ward.name} - ${courseTitle}`,
-                    order_id: orderRes.orderId,
-                    prefill: {
-                        name: household.guardianName,
-                        email: household.guardianEmail,
-                        contact: ward.phone || ''
-                    },
-                    theme: { color: '#1e3a8a' },
-                    handler: async function (response: any) {
-                        try {
-                            const postRes = await api<{
-                                success: boolean;
-                                message: string;
-                                receipts: Array<{ receiptNumber: string; amount: number }>;
-                            }>('/portal', {
-                                method: 'POST',
-                                headers: { 'Idempotency-Key': crypto.randomUUID() },
-                                body: JSON.stringify({
-                                    action: 'pay_installment',
-                                    wardId: ward.id,
-                                    razorpayOrderId: response.razorpay_order_id,
-                                    razorpayPaymentId: response.razorpay_payment_id,
-                                    razorpaySignature: response.razorpay_signature,
-                                    guardianId: guardianId()
-                                })
-                            });
-
-                            showToast(postRes.message || 'Payment verified and recorded successfully!');
-                            setModal(null);
-                            setPayTarget(null);
-                            await reloadData();
-                        } catch (verifyErr) {
-                            setPayError((verifyErr as Error).message);
-                        }
-                    },
-                    modal: {
-                        ondismiss: function () {
-                            setIsProcessingPay(false);
-                        }
-                    }
-                };
-
-                try {
-                    const rzp = new (window as any).Razorpay(options);
-                    rzp.on('payment.failed', function (resp: any) {
-                        void api('/portal', {
-                            method: 'POST',
-                            body: JSON.stringify({ action: 'payment_failed', wardId: ward.id, razorpayOrderId: orderRes.orderId, reason: resp.error?.description, guardianId: guardianId() })
-                        }).then(reloadData).catch(() => { });
-                        setPayError(resp.error?.description || 'Payment was declined or failed.');
-                        setIsProcessingPay(false);
-                    });
-                    rzp.open();
-                } catch (rzpOpenErr) {
-                    console.warn('[Razorpay popup blocked/failed, auto-resolving via AutoPay]', rzpOpenErr);
-                    const postRes = await api<{
-                        success: boolean;
-                        message: string;
-                        receipts: Array<{ receiptNumber: string; amount: number }>;
-                    }>('/portal', {
-                        method: 'POST',
-                        headers: { 'Idempotency-Key': crypto.randomUUID() },
-                        body: JSON.stringify({
-                            action: 'pay_installment',
-                            wardId: ward.id,
-                            amount: amountToPay,
-                            enrollmentId,
-                            invoiceId,
-                            paymentMethod: 'AutoPay',
-                            guardianId: guardianId()
-                        })
-                    });
-                    showToast(postRes.message || 'Payment recorded successfully via AutoPay!');
-                    setModal(null);
-                    setPayTarget(null);
-                    await reloadData();
-                    return;
-                }
-            } else {
-                // Bank / counter payment: declared here, settled once the academy verifies it
-                const postRes = await api<{
-                    success: boolean;
-                    message: string;
-                    receipts: Array<{ receiptNumber: string; amount: number }>;
-                }>('/portal', {
-                    method: 'POST',
-                    headers: { 'Idempotency-Key': payKey },
-                    body: JSON.stringify({
-                        action: 'pay_installment',
-                        wardId: ward.id,
-                        amount: amountToPay,
-                        enrollmentId,
-                        invoiceId,
-                        paymentMethod: payMethod,
-                        paymentReference: payReference.trim() || undefined,
-                        guardianId: guardianId()
-                    })
-                });
-
-                showToast(postRes.message || 'Payment recorded successfully!');
-                setModal(null);
-                setPayTarget(null);
-                await reloadData();
+            const RazorpayCheckout = (window as any).Razorpay;
+            if (!scriptLoaded || !RazorpayCheckout) {
+                throw new Error('Could not load the Razorpay checkout. Check your internet connection and try again.');
             }
+
+            // 2. Open the Razorpay checkout (Autopay subscription when available, otherwise standard order)
+            const rzpOptions: Record<string, any> = {
+                key: orderRes.keyId,
+                name: household.organizationName || 'ClassSphere Academy',
+                description: `Fee Payment for ${ward.name} - ${courseTitle}`,
+                prefill: { name: household.guardianName, email: household.guardianEmail, contact: ward.phone || '' },
+                theme: { color: '#1e3a8a' },
+                handler: async (response: any) => {
+                    setIsProcessingPay(true);
+                    try {
+                        const subId = response.razorpay_subscription_id || orderRes.subscriptionId;
+                        const ordId = response.razorpay_order_id || orderRes.orderId;
+                        const res = await recordPayment(ordId, response.razorpay_payment_id, response.razorpay_signature, subId);
+                        await finish(res.message || 'Payment successful. Your receipt is ready.');
+                    } catch (verifyErr) {
+                        setPayError(`Payment received but could not be confirmed yet: ${(verifyErr as Error).message} It will be confirmed automatically shortly.`);
+                    } finally {
+                        setIsProcessingPay(false);
+                    }
+                },
+                modal: { ondismiss: () => setIsProcessingPay(false) },
+            };
+            if (orderRes.subscriptionId) {
+                rzpOptions.subscription_id = orderRes.subscriptionId;
+            } else {
+                rzpOptions.order_id = orderRes.orderId;
+                rzpOptions.amount = orderRes.amount;
+                rzpOptions.currency = orderRes.currency;
+            }
+
+            const rzp = new RazorpayCheckout(rzpOptions);
+            rzp.on('payment.failed', (resp: any) => {
+                void api('/portal', {
+                    method: 'POST',
+                    body: JSON.stringify({ action: 'payment_failed', wardId: ward.id, razorpayOrderId: orderRes.orderId, reason: resp.error?.description, guardianId: guardianId() }),
+                }).then(reloadData).catch(() => { });
+                setPayError(resp.error?.description || 'Payment was declined or failed. No money was deducted for this attempt.');
+                setIsProcessingPay(false);
+            });
+            rzp.open();
+            // The button stays busy until the checkout succeeds, fails or is closed.
         } catch (err) {
             setPayError((err as Error).message);
-        } finally {
             setIsProcessingPay(false);
         }
     };
@@ -1091,6 +975,71 @@ export default function ParentPortalPage() {
                                     </div>
                                 </section>
                             </div>
+
+                            {/* Latest notices & achievements */}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+                                <section className={`${card} flex flex-col`}>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className={`${eyebrow} flex items-center gap-1.5`}><Bell size={12} /> Latest notices</div>
+                                        {household.notices.length > 0 && (
+                                            <button onClick={() => setPage('notices')} className="text-xs font-semibold text-[#1e3a8a] hover:underline cursor-pointer flex items-center gap-0.5">
+                                                View all ({household.notices.length}) <ChevronRight size={13} />
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div className="mt-3 flex flex-col gap-2 flex-1">
+                                        {household.notices.length === 0
+                                            ? <p className="m-auto py-6 text-center text-slate-500 text-xs">No notices published.</p>
+                                            : household.notices.slice(0, 3).map(n => <NoticeCard key={n.noticeId} notice={n} compact />)}
+                                    </div>
+                                </section>
+
+                                <section className={`${card} flex flex-col`}>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className={`${eyebrow} flex items-center gap-1.5`}><Award size={12} /> Achievements</div>
+                                        {(ward.distinctions.length > 0 || household.achievementBoard.length > 0) && (
+                                            <button onClick={() => setPage('achievements')} className="text-xs font-semibold text-[#1e3a8a] hover:underline cursor-pointer flex items-center gap-0.5">
+                                                View all <ChevronRight size={13} />
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div className="mt-3 flex flex-col gap-2 flex-1">
+                                        {(() => {
+                                            const ownIds = new Set(ward.distinctions.map(d => d.id));
+                                            const boardOthers = household.achievementBoard.filter(a => !ownIds.has(a.achievementId));
+                                            if (ward.distinctions.length === 0 && boardOthers.length === 0) {
+                                                return <p className="m-auto py-6 text-center text-slate-500 text-xs">No achievements yet.</p>;
+                                            }
+                                            return (
+                                                <>
+                                                    {ward.distinctions.slice(0, 3).map(d => (
+                                                        <div key={d.id} className="flex items-center gap-3 p-3 rounded-lg bg-amber-50/60 border border-amber-100">
+                                                            <div className="h-9 w-9 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0"><Award size={17} /></div>
+                                                            <div className="min-w-0 flex-1">
+                                                                <div className="font-semibold text-[13px] text-slate-900 truncate">{d.title}</div>
+                                                                <div className="text-[11px] text-slate-500 truncate">{d.issuer}{d.grade ? ` • ${d.grade}` : ''}</div>
+                                                            </div>
+                                                            <span className="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wide bg-amber-50 text-amber-700 border-amber-200 shrink-0">{ward.preferredName}</span>
+                                                        </div>
+                                                    ))}
+                                                    {boardOthers
+                                                        .slice(0, Math.max(0, 4 - Math.min(3, ward.distinctions.length)))
+                                                        .map(a => (
+                                                            <div key={a.achievementId} className="flex items-center gap-3 p-3 rounded-lg border border-slate-200">
+                                                                <div className="h-9 w-9 rounded-lg bg-[#1e3a8a]/10 text-[#1e3a8a] flex items-center justify-center shrink-0"><Award size={17} /></div>
+                                                                <div className="min-w-0 flex-1">
+                                                                    <div className="font-semibold text-[13px] text-slate-900 truncate">{a.title}</div>
+                                                                    <div className="text-[11px] text-slate-500 truncate">{a.studentName} • {a.level} level</div>
+                                                                </div>
+                                                                <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">{formatDate(a.awardDate)}</span>
+                                                            </div>
+                                                        ))}
+                                                </>
+                                            );
+                                        })()}
+                                    </div>
+                                </section>
+                            </div>
                         </>
                     )}
 
@@ -1180,6 +1129,23 @@ export default function ParentPortalPage() {
                                                     <div className="text-xs text-slate-500 mt-0.5">
                                                         Course Fee: <b>{money(course.totalFee)}</b>{course.creditApplied > 0 && <> &nbsp;•&nbsp; Credit Applied: <b className="text-blue-700">−{money(course.creditApplied)}</b></>} &nbsp;•&nbsp; Paid: <b className="text-emerald-700">{money(course.paidAmount)}</b> &nbsp;•&nbsp; Remaining: <b className={course.balanceAmount > 0 ? 'text-red-600' : 'text-slate-700'}>{money(course.balanceAmount)}</b>
                                                     </div>
+                                                    {course.subjects && course.subjects.length > 0 && (
+                                                        <div className="flex flex-wrap gap-1.5 mt-2">
+                                                            {course.subjects.map(sub => (
+                                                                <span
+                                                                    key={sub.enrollmentSubjectId}
+                                                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
+                                                                        sub.status === 'withdrawn'
+                                                                            ? 'bg-red-50 text-red-700 border-red-200 line-through'
+                                                                            : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                                    }`}
+                                                                >
+                                                                    {sub.subjectName}
+                                                                    {sub.subjectFee > 0 && <span className="font-bold">· {money(sub.subjectFee)}</span>}
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    )}
                                                 </div>
 
                                                 <div className="flex items-center gap-2">
@@ -1364,13 +1330,13 @@ export default function ParentPortalPage() {
                                     <table className="w-full text-[13px]">
                                         <thead>
                                             <tr className={th}>
-                                                <th className="py-1.5">Date</th>
-                                                <th>Receipt #</th>
-                                                <th>Course / Installment</th>
-                                                <th>Method</th>
-                                                <th>Amount Paid</th>
-                                                <th>Status</th>
-                                                <th className="text-right">Receipt Slip</th>
+                                                <th className="py-2 pr-3 text-left whitespace-nowrap">Date</th>
+                                                <th className="py-2 px-3 text-left whitespace-nowrap">Receipt #</th>
+                                                <th className="py-2 px-3 text-left">Course / Installment</th>
+                                                <th className="py-2 px-3 text-left whitespace-nowrap">Method</th>
+                                                <th className="py-2 px-3 text-right whitespace-nowrap">Amount Paid</th>
+                                                <th className="py-2 px-3 text-center whitespace-nowrap">Status</th>
+                                                <th className="py-2 pl-3 text-right whitespace-nowrap">Receipt Slip</th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
@@ -1382,35 +1348,35 @@ export default function ParentPortalPage() {
                                                 </tr>
                                             )}
                                             {(ward.payments || []).map((p) => (
-                                                <tr key={p.paymentId} className="hover:bg-slate-50/50">
-                                                    <td className="py-2.5 whitespace-nowrap text-slate-600 text-xs">
+                                                <tr key={p.paymentId} className="hover:bg-slate-50/50 align-middle">
+                                                    <td className="py-2.5 pr-3 whitespace-nowrap text-slate-600 text-xs">
                                                         {formatDate(p.paidAt)}
                                                     </td>
-                                                    <td className="font-mono text-xs font-semibold text-slate-800">
+                                                    <td className="py-2.5 px-3 whitespace-nowrap font-mono text-xs font-semibold text-slate-800">
                                                         {p.receiptNumber}
                                                     </td>
-                                                    <td>
-                                                        <div className="font-medium text-slate-800">{p.designation}</div>
-                                                        {p.invoiceNumber && <div className="text-[11px] text-slate-500 font-mono">{p.invoiceNumber}</div>}
+                                                    <td className="py-2.5 px-3 max-w-[260px] whitespace-normal break-words">
+                                                        <div className="font-medium text-slate-800 leading-snug">{p.designation}</div>
+                                                        {p.invoiceNumber && <div className="text-[11px] text-slate-500 font-mono mt-0.5">{p.invoiceNumber}</div>}
                                                     </td>
-                                                    <td className="whitespace-nowrap">
-                                                        <span className={`px-2 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 ${p.paymentMethod === 'AutoPay'
+                                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                                        <span className={`px-2 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 ${p.paymentMethod === 'AutoPay' || p.paymentMethod === 'Razorpay AutoPay'
                                                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold'
                                                             : 'bg-slate-100 text-slate-700'
                                                             }`}>
-                                                            {p.paymentMethod === 'AutoPay' && <Zap size={11} className="fill-emerald-600 text-emerald-600" />}
+                                                            {(p.paymentMethod === 'AutoPay' || p.paymentMethod === 'Razorpay AutoPay') && <Zap size={11} className="fill-emerald-600 text-emerald-600" />}
                                                             {p.paymentMethod || 'Razorpay'}
                                                         </span>
                                                     </td>
-                                                    <td className="whitespace-nowrap font-bold text-emerald-700">
+                                                    <td className="py-2.5 px-3 whitespace-nowrap text-right font-bold text-emerald-700">
                                                         {money(p.amount)}
                                                     </td>
-                                                    <td>
+                                                    <td className="py-2.5 px-3 whitespace-nowrap text-center">
                                                         <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${p.status === 'verification_pending' ? 'bg-amber-50 text-amber-700 border-amber-200' : ['rejected', 'refunded'].includes(p.status) ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
                                                             {({ verification_pending: 'Awaiting verification', rejected: 'Rejected', refunded: 'Refunded' } as Record<string, string>)[p.status] ?? 'Received'}
                                                         </span>
                                                     </td>
-                                                    <td className="text-right whitespace-nowrap">
+                                                    <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                                                         {!['verification_pending', 'rejected'].includes(p.status) && <button
                                                             onClick={() => downloadSlip(p)}
                                                             className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#1e3a8a] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
@@ -1521,26 +1487,38 @@ export default function ParentPortalPage() {
 
                     {page === 'notices' && (
                         <section className={card}>
-                            <div className={eyebrow}>Notices & circulars</div>
-                            <div className="mt-2 divide-y divide-slate-100">
-                                {household.notices.length === 0 && <p className="py-4 text-center text-slate-500 text-xs">No notices published.</p>}
-                                {household.notices.map(n => (
-                                    <article key={n.noticeId} className="py-3">
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                            {n.isPinned && <span className="text-[10px] font-bold uppercase text-[#1e3a8a]">Pinned</span>}
-                                            {(n.priority === 'urgent' || n.priority === 'high') && <span className="text-[10px] font-bold uppercase text-red-600">{n.priority}</span>}
-                                            <h3 className="font-semibold text-[13px]">{n.title}</h3>
-                                        </div>
-                                        <p className="text-xs text-slate-600 mt-1">{n.content}</p>
-                                        <p className="text-[11px] text-slate-400 mt-1">{formatDate(n.publishedAt)} • {n.branchName}</p>
-                                    </article>
-                                ))}
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                                <div className={eyebrow}>Notices & circulars</div>
+                                {/* Type filter with counts, colour-matched to the cards */}
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                    {(['all', ...Object.keys(NOTICE_TYPES)] as string[]).map(type => {
+                                        const count = type === 'all' ? household.notices.length : household.notices.filter(n => (n.noticeType ?? 'notice') === type).length;
+                                        if (type !== 'all' && count === 0) return null;
+                                        const active = noticeFilter === type;
+                                        const t = type === 'all' ? null : NOTICE_TYPES[type];
+                                        const Icon = t?.icon;
+                                        return (
+                                            <button key={type} onClick={() => setNoticeFilter(type)}
+                                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition ${
+                                                    active ? (t ? t.pill : 'bg-[#1e3a8a] text-white border-[#1e3a8a]') : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+                                                {Icon && <Icon size={12} />} {t ? t.label : 'All'} <span className="opacity-70">{count}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                            <div className="mt-3 flex flex-col gap-2.5">
+                                {(() => {
+                                    const list = household.notices.filter(n => noticeFilter === 'all' || (n.noticeType ?? 'notice') === noticeFilter);
+                                    if (list.length === 0) return <p className="py-6 text-center text-slate-500 text-xs">No notices published.</p>;
+                                    return list.map(n => <NoticeCard key={n.noticeId} notice={n} />);
+                                })()}
                             </div>
                         </section>
                     )}
 
                     {page === 'achievements' && (
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="grid grid-cols-1 gap-4">
                             <section className={card}>
                                 <div className={eyebrow}>{ward.preferredName}&apos;s achievements</div>
                                 <div className="mt-2 flex flex-col gap-2">
@@ -1549,18 +1527,6 @@ export default function ParentPortalPage() {
                                         <div key={d.id} className="flex items-center gap-2.5 p-2.5 rounded-lg bg-amber-50/60 border border-amber-100">
                                             <Award size={16} className="text-amber-600 shrink-0" />
                                             <div className="min-w-0"><div className="font-medium text-[13px]">{d.title}</div><div className="text-[11px] text-slate-500">{d.issuer} • {d.grade}</div></div>
-                                        </div>
-                                    ))}
-                                </div>
-                            </section>
-                            <section className={card}>
-                                <div className={eyebrow}>Academy achievement board</div>
-                                <div className="mt-2 flex flex-col gap-2">
-                                    {household.achievementBoard.length === 0 && <p className="py-4 text-center text-slate-500 text-xs">No achievements published yet.</p>}
-                                    {household.achievementBoard.map(a => (
-                                        <div key={a.achievementId} className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-100">
-                                            <Award size={16} className="text-[#1e3a8a] shrink-0" />
-                                            <div className="min-w-0"><div className="font-medium text-[13px]">{a.title}</div><div className="text-[11px] text-slate-500">{a.studentName} • {a.level} level • {formatDate(a.awardDate)}</div></div>
                                         </div>
                                     ))}
                                 </div>
@@ -1654,78 +1620,31 @@ export default function ParentPortalPage() {
                             )}
                         </div>
 
-                        {/* Payment Method Selector */}
+                        {/* Payment method: Razorpay only, settled automatically */}
                         <div>
                             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                                Select Payment Method
+                                Payment Method
                             </label>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                                <button
-                                    type="button"
-                                    onClick={() => setPayMethod('AutoPay')}
-                                    className={`p-2.5 rounded-lg border text-left cursor-pointer transition relative ${payMethod === 'AutoPay'
-                                        ? 'border-emerald-600 bg-emerald-50/80 text-emerald-900 font-semibold ring-1 ring-emerald-600 shadow-xs'
-                                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                                        }`}
-                                >
-                                    <div className="flex items-center justify-between">
-                                        <div className="font-bold flex items-center gap-1.5 text-emerald-800">
-                                            <Zap size={14} className="fill-emerald-600 text-emerald-600" /> AutoPay
-                                        </div>
-                                        <span className="text-[9px] font-bold uppercase tracking-wider bg-emerald-200/80 text-emerald-900 px-1.5 py-0.5 rounded">
-                                            Instant
+                            <div className="p-3 rounded-lg border border-[#1e3a8a] bg-blue-50/50 ring-1 ring-[#1e3a8a] flex items-start gap-3">
+                                <div className="h-9 w-9 rounded-lg bg-[#1e3a8a] text-white flex items-center justify-center shrink-0">
+                                    <CreditCard size={17} />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="font-bold text-sm text-[#1e3a8a]">Razorpay</span>
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
+                                            <Zap size={10} className="fill-emerald-600 text-emerald-600" /> AutoPay
                                         </span>
                                     </div>
-                                    <div className="text-[10px] text-slate-500 mt-1">UPI & Instant Settlement</div>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => setPayMethod('Razorpay')}
-                                    className={`p-2.5 rounded-lg border text-left cursor-pointer transition ${payMethod === 'Razorpay' || payMethod === 'Card' || payMethod === 'UPI'
-                                        ? 'border-[#1e3a8a] bg-blue-50/50 text-[#1e3a8a] font-semibold ring-1 ring-[#1e3a8a]'
-                                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                                        }`}
-                                >
-                                    <div className="font-bold flex items-center gap-1.5">
-                                        <CreditCard size={14} /> Razorpay
-                                    </div>
-                                    <div className="text-[10px] text-slate-500 mt-1">Gateway Popup Window</div>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => setPayMethod('BankWire')}
-                                    className={`p-2.5 rounded-lg border text-left cursor-pointer transition ${payMethod === 'BankWire'
-                                        ? 'border-[#1e3a8a] bg-blue-50/50 text-[#1e3a8a] font-semibold ring-1 ring-[#1e3a8a]'
-                                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                                        }`}
-                                >
-                                    <div className="font-bold flex items-center gap-1.5">
-                                        <Building size={14} /> Bank / Counter
-                                    </div>
-                                    <div className="text-[10px] text-slate-500 mt-1">Offline Manual Verification</div>
-                                </button>
+                                    <div className="text-[11px] text-slate-600 mt-0.5">UPI, cards, net banking and wallets</div>
+                                </div>
+                                <CheckCircle size={16} className="text-[#1e3a8a] shrink-0" />
+                            </div>
+                            <div className="mt-2 flex items-start gap-1.5 text-[11px] text-slate-500 leading-relaxed">
+                                <ShieldCheck size={13} className="shrink-0 mt-0.5 text-emerald-600" />
+                                <span>The secure Razorpay checkout opens when you continue. As soon as the payment succeeds it is verified and recorded automatically, this installment is marked <b>Paid</b> and your receipt is generated.</span>
                             </div>
                         </div>
-
-                        {payMethod === 'AutoPay' && (
-                            <div className="p-3 rounded-lg bg-emerald-50/90 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2.5">
-                                <Zap size={16} className="text-emerald-600 shrink-0 mt-0.5 fill-emerald-500" />
-                                <div className="leading-relaxed">
-                                    <span className="font-semibold text-emerald-950">⚡ Instant AutoPay:</span> Clicking <b>AutoPay</b> will immediately record and verify this installment payment of <b>{money(Number(payAmount) || 0)}</b>, update the installment status to <b>Paid</b>, and generate your official tax invoice receipt instantly without external gateway interruptions.
-                                </div>
-                            </div>
-                        )}
-
-                        {payMethod === 'BankWire' && (
-                            <div>
-                                <label htmlFor="pay-reference" className="block text-xs font-bold text-slate-700 mb-1">Transaction reference / receipt no.</label>
-                                <input id="pay-reference" value={payReference} onChange={(e) => setPayReference(e.target.value)} maxLength={100}
-                                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]" />
-                                <p className="mt-1 text-[11px] text-slate-500">The amount is applied after the academy confirms it was received.</p>
-                            </div>
-                        )}
 
                         {payError && (
                             <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
@@ -1746,21 +1665,10 @@ export default function ParentPortalPage() {
                                 type="button"
                                 onClick={handleExecutePayment}
                                 disabled={isProcessingPay || Number(payAmount) <= 0}
-                                className={`px-4 py-2 rounded-lg text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition disabled:opacity-50 ${payMethod === 'AutoPay'
-                                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                                    : 'bg-[#1e3a8a] hover:bg-[#1e40af]'
-                                    }`}
+                                className="px-4 py-2 rounded-lg text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition disabled:opacity-50 bg-[#1e3a8a] hover:bg-[#1e40af]"
                             >
-                                {isProcessingPay && <Loader2 size={13} className="animate-spin" />}
-                                {payMethod === 'AutoPay' ? (
-                                    <>
-                                        <Zap size={13} className="fill-white" /> AutoPay {money(Number(payAmount) || 0)}
-                                    </>
-                                ) : payMethod === 'BankWire' ? (
-                                    <>Submit {money(Number(payAmount) || 0)}</>
-                                ) : (
-                                    <>Pay {money(Number(payAmount) || 0)}</>
-                                )}
+                                {isProcessingPay ? <Loader2 size={13} className="animate-spin" /> : <CreditCard size={13} />}
+                                {isProcessingPay ? 'Processing…' : `Pay ${money(Number(payAmount) || 0)} with Razorpay`}
                             </button>
                         </div>
                     </div>
@@ -1965,6 +1873,50 @@ export default function ParentPortalPage() {
                 </PortalModal>
             )}
         </div>
+    );
+}
+
+function NoticeCard({ notice: n, compact = false }: { notice: PortalNotice; compact?: boolean }) {
+    const t = noticeStyle(n.noticeType);
+    const Icon = t.icon;
+    const urgent = n.priority === 'urgent' || n.priority === 'high';
+    const hasSchedule = (n.noticeType === 'event' || n.noticeType === 'meeting') && n.eventStartAt;
+    return (
+        <article className={`flex gap-3 rounded-lg border border-slate-200 border-l-4 ${t.accent} bg-white ${compact ? 'p-3' : 'p-4'}`}>
+            <div className={`h-9 w-9 rounded-lg flex items-center justify-center shrink-0 ${t.tile}`}>
+                <Icon size={17} />
+            </div>
+            <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wide ${t.pill}`}>{t.label}</span>
+                    {urgent && (
+                        <span className="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wide bg-red-600 text-white border-red-600">
+                            {n.priority === 'urgent' ? 'Urgent' : 'Important'}
+                        </span>
+                    )}
+                    {n.isPinned && <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase text-[#1e3a8a]"><Pin size={11} /> Pinned</span>}
+                    <span className="ml-auto text-[11px] text-slate-400 whitespace-nowrap">{formatDate(n.publishedAt)}</span>
+                </div>
+                <h3 className="font-semibold text-[13.5px] text-slate-900 mt-1.5">{n.title}</h3>
+                <p className={`text-xs text-slate-600 mt-1 whitespace-pre-line ${compact ? 'line-clamp-2' : ''}`}>{n.content}</p>
+                {hasSchedule && (
+                    <div className={`mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border px-2.5 py-2 text-xs text-slate-700 ${t.detail}`}>
+                        <span className="inline-flex items-center gap-1.5">
+                            <Clock size={13} className="shrink-0" />
+                            {formatDateTime(n.eventStartAt!)}{n.eventEndAt ? ` – ${formatDateTime(n.eventEndAt)}` : ''}
+                        </span>
+                        {n.venue && <span className="inline-flex items-center gap-1.5"><MapPin size={13} className="shrink-0" /> {n.venue}</span>}
+                        {n.meetingLink && (
+                            <a href={n.meetingLink} target="_blank" rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 font-semibold text-violet-700 hover:underline">
+                                <Link2 size={13} className="shrink-0" /> Join meeting
+                            </a>
+                        )}
+                    </div>
+                )}
+                {!compact && <p className="text-[11px] text-slate-400 mt-2">{n.branchName}</p>}
+            </div>
+        </article>
     );
 }
 
