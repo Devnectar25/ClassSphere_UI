@@ -37,6 +37,60 @@ export async function GET(req: NextRequest) {
     }
 }
 
+interface ParsedSubjectInput {
+    name: string;
+    feeAmount: number;
+    hasExplicitFee: boolean;
+}
+
+function parseAndValidateSubjects(
+    rawSubjects: unknown,
+    totalCourseFee: number,
+    requireAllocationMatch: boolean
+): { subjects: ParsedSubjectInput[] } | { error: string } {
+    if (!Array.isArray(rawSubjects)) return { subjects: [] };
+    const seen = new Set<string>();
+    const subjects: ParsedSubjectInput[] = [];
+
+    for (const item of rawSubjects) {
+        let name = '';
+        let feeAmount = 0;
+        let hasExplicitFee = false;
+
+        if (typeof item === 'string') {
+            name = item.trim();
+        } else if (item && typeof item === 'object') {
+            const obj = item as Record<string, unknown>;
+            name = String(obj.name ?? '').trim();
+            if (obj.feeAmount !== undefined || obj.fee_amount !== undefined) {
+                hasExplicitFee = true;
+                feeAmount = Number(obj.feeAmount ?? obj.fee_amount ?? 0);
+            }
+        }
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) {
+            return { error: `Duplicate subject '${name}' is not allowed within the same course.` };
+        }
+        seen.add(key);
+
+        if (!Number.isFinite(feeAmount) || feeAmount < 0) {
+            return { error: `Subject fee for '${name}' cannot be negative.` };
+        }
+        subjects.push({ name, feeAmount: Math.round(feeAmount * 100) / 100, hasExplicitFee });
+    }
+
+    const anyExplicit = subjects.some(s => s.hasExplicitFee);
+    if (subjects.length > 0 && requireAllocationMatch && (anyExplicit || subjects.some(s => s.feeAmount > 0))) {
+        const allocated = Math.round(subjects.reduce((acc, s) => acc + s.feeAmount, 0) * 100) / 100;
+        const total = Math.round(totalCourseFee * 100) / 100;
+        if (allocated !== total) {
+            return { error: `Sum of subject fees (${allocated}) must equal total course fee (${total}).` };
+        }
+    }
+    return { subjects };
+}
+
 /** Creates a course with its subjects. */
 export async function POST(req: NextRequest) {
     const context = await authorize(req, 'courses.write');
@@ -63,13 +117,22 @@ export async function POST(req: NextRequest) {
             return problem(context, req, 400, 'Validation Error', 'Course level contains invalid characters.');
         }
 
-        const subjectList = Array.isArray(subjects) ? subjects.map(String).filter(s => s.trim()) : [];
+        const numericTuition = Number(tuitionAmount ?? 0);
+        if (!Number.isFinite(numericTuition) || numericTuition < 0) {
+            return problem(context, req, 400, 'Validation Error', 'Total course fee cannot be negative.');
+        }
+
+        const parsed = parseAndValidateSubjects(subjects, numericTuition, isActive !== false);
+        if ('error' in parsed) {
+            return problem(context, req, 400, 'Validation Error', parsed.error);
+        }
+        const subjectList = parsed.subjects.map(s => s.name);
         if (subjectList.length === 0) {
             return problem(context, req, 400, 'Validation Error', 'Add at least one subject to the course.');
         }
         const result = await callFn<{ courseId: string }>('academics.fn_course_create',
             context.tenantId, title.trim(), cleanCode, category.trim(), cleanLevel, durationMonths ? Number(durationMonths) : null,
-            Number(tuitionAmount ?? 0), billingPeriod || 'monthly', description || null, subjectList, context.actorId);
+            numericTuition, billingPeriod || 'monthly', description || null, subjectList, context.actorId);
 
         const safeBranchId = context.restrictedBranchId || (branchId && branchId !== 'all' ? String(branchId).trim() : null);
         const safeStartDate = startDate && String(startDate).trim() ? String(startDate).trim() : null;
@@ -78,6 +141,12 @@ export async function POST(req: NextRequest) {
                 'UPDATE academics.courses SET is_active = COALESCE($1, is_active), branch_id = $2, start_date = $3, completion_policy = CASE WHEN $4::boolean THEN $5::jsonb ELSE completion_policy END WHERE course_id = $6 AND tenant_id = $7',
                 [typeof isActive === 'boolean' ? isActive : null, safeBranchId, safeStartDate, completionPolicy !== undefined, JSON.stringify(completionPolicy || {}), result.courseId, context.tenantId]
             );
+            for (const sub of parsed.subjects) {
+                await query(
+                    `UPDATE academics.course_subjects SET fee_amount = $1 WHERE course_id = $2 AND tenant_id = $3 AND lower(name) = lower($4)`,
+                    [sub.feeAmount, result.courseId, context.tenantId, sub.name]
+                );
+            }
         }
 
         return ok(context, result, 201);
@@ -124,14 +193,74 @@ export async function PUT(req: NextRequest) {
             return problem(context, req, 400, 'Validation Error', 'Course level contains invalid characters.');
         }
 
-        const subjectList = Array.isArray(subjects) ? subjects.map(String).filter(s => s.trim()) : null;
+        const numericTuition = Number(tuitionAmount ?? 0);
+        if (!Number.isFinite(numericTuition) || numericTuition < 0) {
+            return problem(context, req, 400, 'Validation Error', 'Total course fee cannot be negative.');
+        }
+
+        let subjectList: string[] | null = null;
+        let parsedSubjects: ParsedSubjectInput[] = [];
+        if (Array.isArray(subjects)) {
+            const parsed = parseAndValidateSubjects(subjects, numericTuition, isActive !== false);
+            if ('error' in parsed) {
+                return problem(context, req, 400, 'Validation Error', parsed.error);
+            }
+            parsedSubjects = parsed.subjects;
+            subjectList = parsedSubjects.map(s => s.name);
+
+            // Prevent removing a subject that already has student enrollments
+            const lockedRows = await query<{ name: string }>(
+                `SELECT DISTINCT cs.name
+                 FROM academics.course_subjects cs
+                 JOIN academics.enrollment_subjects es ON es.subject_id = cs.subject_id
+                 WHERE cs.course_id = $1 AND cs.tenant_id = $2
+                   AND lower(cs.name) <> ALL($3::text[])`,
+                [courseId, context.tenantId, subjectList.map(s => s.toLowerCase())]
+            );
+            if (lockedRows.length > 0) {
+                return problem(context, req, 400, 'Validation Error', `Cannot remove subject '${lockedRows[0].name}' because students have already enrolled in it.`);
+            }
+        }
+
+        const previousSubjects = await query<{ subject_id: string; name: string; fee_amount: string }>(
+            `SELECT subject_id, name, fee_amount::text FROM academics.course_subjects WHERE course_id = $1 AND tenant_id = $2`,
+            [courseId, context.tenantId]
+        );
 
         const result = await callFn('academics.fn_course_update',
             context.tenantId, courseId, title.trim(), cleanCode, category.trim(), cleanLevel,
             durationMonths ? Number(durationMonths) : null,
-            Number(tuitionAmount ?? 0), billingPeriod || 'monthly', description || null,
+            numericTuition, billingPeriod || 'monthly', description || null,
             typeof isActive === 'boolean' ? isActive : true, subjectList, context.actorId
         );
+
+        if (parsedSubjects.length > 0) {
+            for (let idx = 0; idx < parsedSubjects.length; idx++) {
+                const sub = parsedSubjects[idx];
+                await query(
+                    `UPDATE academics.course_subjects SET fee_amount = $1, sort_order = $2 WHERE course_id = $3 AND tenant_id = $4 AND lower(name) = lower($5)`,
+                    [sub.feeAmount, idx + 1, courseId, context.tenantId, sub.name]
+                );
+            }
+            const prevMap = new Map(previousSubjects.map(p => [p.name.toLowerCase(), Number(p.fee_amount)]));
+            const feeChanged = parsedSubjects.some(s => prevMap.get(s.name.toLowerCase()) !== s.feeAmount);
+            if (feeChanged) {
+                await query(
+                    `INSERT INTO audit.compliance_logs (tenant_id, actor_id, action, entity_type, entity_id, correlation_id, details)
+                     VALUES ($1, $2, 'course.subject_fees_updated', 'course', $3, $4, $5::jsonb)`,
+                    [
+                        context.tenantId,
+                        context.actorId,
+                        courseId,
+                        context.correlationId,
+                        JSON.stringify({
+                            previous: previousSubjects.map(p => ({ name: p.name, feeAmount: Number(p.fee_amount) })),
+                            updated: parsedSubjects.map(s => ({ name: s.name, feeAmount: s.feeAmount })),
+                        }),
+                    ]
+                );
+            }
+        }
 
         if (branchId !== undefined || startDate !== undefined || completionPolicy !== undefined) {
             if (context.restrictedBranchId && branchId && branchId !== 'all' && branchId !== context.restrictedBranchId) {

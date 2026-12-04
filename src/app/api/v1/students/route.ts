@@ -9,11 +9,18 @@ import { billingError, getCreditBalance, getEnrollment, getEnrollmentFinancials,
 import { carryForwardShortfall } from '@/lib/billing/installment-carry';
 import { academyToday, assertInstallmentsWithinCourse, getBatchPeriod, getCoursePeriod } from '@/lib/billing/course-period';
 import { assessConsumption, transferDay } from '@/lib/billing/fee-consumption';
-import { parseDate } from '@/lib/billing/fee-plans';
+import { parseDate, resolveFeePlanForCourse } from '@/lib/billing/fee-plans';
 import { parseFeePlanInput } from '@/lib/billing/fee-plans';
 import { executeCourseTransfer, listTransfers, type TransferResult, type TransferSummary } from '@/lib/billing/course-transfer';
 import { generateReceiptNumber } from '@/lib/billing/fee-installments';
 import { calculateStudentCourseProgress } from '@/lib/academics/course-completion';
+import {
+    getEnrollmentSubjectsMap,
+    recordSubjectInvoiceItems,
+    resolveCourseSubjects,
+    snapshotEnrollmentSubjects,
+    type ResolvedEnrollmentSubjects,
+} from '@/lib/billing/subject-fees';
 
 /**
  * Students Directory & Enrollment API — branch-scoped
@@ -198,14 +205,15 @@ export async function GET(req: NextRequest) {
             }
 
             const student = studentRows[0];
-            const [financialsList, academicProgressList] = await Promise.all([
+            const [financialsList, academicProgressList, enrollmentSubjectsMap] = await Promise.all([
                 Promise.all(enrollments.map(async e => {
                     const info = await getEnrollment({ query }, context.tenantId, e.enrollment_id);
                     return [e.enrollment_id, await getEnrollmentFinancials({ query }, context.tenantId, info)] as const;
                 })),
                 Promise.all(enrollments.map(async e => {
                     return [e.enrollment_id, await calculateStudentCourseProgress(context.tenantId, e.enrollment_id)] as const;
-                }))
+                })),
+                getEnrollmentSubjectsMap({ query }, context.tenantId, enrollments.map(e => e.enrollment_id)),
             ]);
             const financials = new Map(financialsList);
             const academicProgressMap = new Map(academicProgressList);
@@ -373,6 +381,7 @@ export async function GET(req: NextRequest) {
                         branchId: e.branch_id,
                         branchName: e.branch_name,
                         status: e.status,
+                        subjects: enrollmentSubjectsMap.get(e.enrollment_id) ?? [],
                         enrolledAt: e.enrolled_at,
                         transferReason: e.transfer_reason,
                         remarks: e.remarks,
@@ -601,101 +610,145 @@ export async function POST(req: NextRequest) {
                 return problem(context, req, 409, 'Conflict', `Student is already actively enrolled in this course ("${batch.course_title}") in batch "${dupCheck[0].batch_name}". Duplicate active enrollments in the same course are not allowed.`);
             }
 
-            // 6. Create or update enrollment record for this student and batch
-            const enrollmentRes = await query<{ enrollment_id: string }>(
-                `INSERT INTO academics.enrollments (tenant_id, student_id, batch_id, status, enrolled_at)
-                 VALUES ($1, $2, $3, 'enrolled', $4)
-                 ON CONFLICT (student_id, batch_id)
-                 DO UPDATE SET status = 'enrolled', enrolled_at = EXCLUDED.enrolled_at
-                 RETURNING enrollment_id`,
-                [context.tenantId, studentId, batchId, enrollmentDate.toISOString()]
-            );
-            const enrollmentId = enrollmentRes[0]?.enrollment_id;
+            // 6-7. Transactional enrollment, subject snapshot, fee plan, invoice, and payment
+            const requestedSubjectIds: string[] | undefined = Array.isArray(body.subjectIds)
+                ? body.subjectIds.map(String).filter(Boolean)
+                : undefined;
 
-            // 7. Process Fee Plan & Invoices if feeStatus is pending or paid
-            let invoiceId: string | null = null;
-            if (feeStatus === 'pending' || feeStatus === 'paid') {
-                let amount = rawFeeAmount !== null && !isNaN(rawFeeAmount) && rawFeeAmount > 0 ? rawFeeAmount : 0;
-                if (amount === 0 && Number(batch.tuition_amount) > 0) {
-                    amount = Number(batch.tuition_amount);
-                }
+            const enrollOutcome = await withTransaction(async (tx) => {
+                const resolved = await resolveCourseSubjects(tx, context.tenantId, courseId, requestedSubjectIds);
 
-                // If fee plan specified, apply discount if applicable
-                if (feePlanId) {
-                    const planRows = await query<{ discount_percent: string }>(
-                        `SELECT discount_percent FROM billing.fee_plans WHERE plan_id = $1 AND tenant_id = $2`,
-                        [feePlanId, context.tenantId]
-                    );
-                    if (planRows.length > 0) {
-                        const discount = Number(planRows[0].discount_percent) || 0;
-                        if (discount > 0 && amount > 0) {
-                            amount = Math.round(amount * (1 - discount / 100));
+                const enrollmentRes = await tx.query<{ enrollment_id: string }>(
+                    `INSERT INTO academics.enrollments (tenant_id, student_id, batch_id, status, enrolled_at)
+                     VALUES ($1, $2, $3, 'enrolled', $4)
+                     ON CONFLICT (student_id, batch_id)
+                     DO UPDATE SET status = 'enrolled', enrolled_at = EXCLUDED.enrolled_at
+                     RETURNING enrollment_id`,
+                    [context.tenantId, studentId, batchId, enrollmentDate.toISOString()]
+                );
+                const enrollmentId = enrollmentRes[0]?.enrollment_id;
+
+                const snapshotted = await snapshotEnrollmentSubjects(
+                    tx, context.tenantId, enrollmentId, resolved.selectedSubjects, context.actorId
+                );
+
+                let invoiceId: string | null = null;
+                if (feeStatus === 'pending' || feeStatus === 'paid') {
+                    const baseTuition = resolved.courseHasSubjectFees
+                        ? resolved.authoritativeCourseFee
+                        : (rawFeeAmount !== null && !isNaN(rawFeeAmount) && rawFeeAmount > 0 ? rawFeeAmount : Number(batch.tuition_amount) || 0);
+
+                    const resolvedPlan = await resolveFeePlanForCourse(tx, context.tenantId, {
+                        courseId,
+                        batchId,
+                        branchId: batch.branch_id ?? context.branchId ?? null,
+                        tuitionAmount: baseTuition,
+                        templatePlanId: feePlanId || null,
+                    });
+
+                    const baseCourseFee = resolvedPlan.grossTotal;
+                    const discountAmount = resolvedPlan.discount;
+                    const amount = resolvedPlan.netFee;
+
+                    if (amount > 0) {
+                        const [planRow] = await tx.query<{ enrollment_plan_id: string }>(
+                            `INSERT INTO billing.enrollment_fee_plans (
+                                tenant_id, student_id, enrollment_id, template_plan_id, payment_mode, frequency,
+                                installment_count, credit_allocation, course_fee, discount_amount, net_fee, credit_applied, payable_amount,
+                                additional_heads_amount, fee_head_snapshot, created_by_actor_id
+                            ) VALUES ($1, $2, $3, $4, 'one_time', NULL, 1, 'spread', $5, $6, $7, 0, $7, $8, $9::jsonb, $10)
+                            RETURNING enrollment_plan_id`,
+                            [
+                                context.tenantId, studentId, enrollmentId, resolvedPlan.planId,
+                                baseCourseFee, discountAmount, amount,
+                                resolvedPlan.additionalHeadsTotal,
+                                JSON.stringify({
+                                    planId: resolvedPlan.planId,
+                                    planName: resolvedPlan.planName,
+                                    tuitionAmount: resolvedPlan.tuitionAmount,
+                                    tuitionFeeHeadId: resolvedPlan.tuitionFeeHeadId,
+                                    additionalHeads: resolvedPlan.additionalHeads,
+                                    discountPercent: resolvedPlan.discountPercent,
+                                }),
+                                context.actorId,
+                            ]
+                        );
+
+                        const now = new Date();
+                        const yyyymm = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+                        const period = now.toLocaleString('en-US', { month: 'short', year: 'numeric' });
+                        const invCountRows = await tx.query<{ count: string }>(
+                            `SELECT COUNT(*) as count FROM billing.invoices WHERE tenant_id = $1 AND invoice_number LIKE $2`,
+                            [context.tenantId, `INV-${yyyymm}-%`]
+                        );
+                        const seq = parseInt(invCountRows[0]?.count || '0', 10) + 1;
+                        const invNo = `INV-${yyyymm}-${String(seq).padStart(4, '0')}`;
+                        const designation = `${batch.course_title ? batch.course_title.trim() + ' ' : ''}Tuition (${batch.name}) — ${period}`;
+                        const isPaid = feeStatus === 'paid';
+                        const dueDate = isPaid ? now : new Date(Date.now() + 15 * 86400000);
+
+                        const invRows = await tx.query<{ invoice_id: string }>(
+                            `INSERT INTO billing.invoices (
+                                tenant_id, invoice_number, student_id, billing_period,
+                                subtotal_amount, discount_amount, total_amount, paid_amount, balance_amount,
+                                due_date, status, designation, idempotency_key, enrollment_id, enrollment_plan_id, installment_number
+                            ) VALUES (
+                                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1
+                            ) RETURNING invoice_id`,
+                            [
+                                context.tenantId,
+                                invNo,
+                                studentId,
+                                period,
+                                baseCourseFee,
+                                discountAmount,
+                                amount,
+                                isPaid ? amount : 0,
+                                isPaid ? 0 : amount,
+                                dueDate,
+                                isPaid ? 'paid' : 'pending',
+                                designation,
+                                `ac-${studentId.slice(0, 12)}-${batchId.slice(0, 12)}-${Date.now()}`,
+                                enrollmentId,
+                                planRow.enrollment_plan_id,
+                            ]
+                        );
+
+                        invoiceId = invRows[0]?.invoice_id;
+                        if (invoiceId) {
+                            await recordSubjectInvoiceItems(tx, context.tenantId, invoiceId, snapshotted, amount, amount, {
+                                tuitionFeeHeadId: resolvedPlan.tuitionFeeHeadId,
+                                additionalHeads: resolvedPlan.additionalHeads,
+                            });
+                        }
+
+                        if (isPaid && invoiceId) {
+                            const rcpNo = generateReceiptNumber();
+                            await tx.query(
+                                `INSERT INTO billing.payments (
+                                    tenant_id, invoice_id, student_id, payment_reference, amount,
+                                    payment_method, status, receipt_number, recorded_by_actor_id
+                                ) VALUES (
+                                    $1, $2, $3, $4, $5, 'Cash', 'posted', $6, $7
+                                )`,
+                                [
+                                    context.tenantId,
+                                    invoiceId,
+                                    studentId,
+                                    `ENR-${student.enrollment_number || studentId.slice(0, 8)}`,
+                                    amount,
+                                    rcpNo,
+                                    context.actorId
+                                ]
+                            );
                         }
                     }
                 }
 
-                if (amount > 0) {
-                    const now = new Date();
-                    const yyyymm = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-                    const period = now.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-                    const invCountRows = await query<{ count: string }>(
-                        `SELECT COUNT(*) as count FROM billing.invoices WHERE tenant_id = $1 AND invoice_number LIKE $2`,
-                        [context.tenantId, `INV-${yyyymm}-%`]
-                    );
-                    const seq = parseInt(invCountRows[0]?.count || '0', 10) + 1;
-                    const invNo = `INV-${yyyymm}-${String(seq).padStart(4, '0')}`;
-                    const designation = `${batch.course_title ? batch.course_title.trim() + ' ' : ''}Tuition (${batch.name}) — ${period}`;
-                    const isPaid = feeStatus === 'paid';
-                    const dueDate = isPaid ? now : new Date(Date.now() + 15 * 86400000);
-
-                    const invRows = await query<{ invoice_id: string }>(
-                        `INSERT INTO billing.invoices (
-                            tenant_id, invoice_number, student_id, billing_period,
-                            subtotal_amount, total_amount, paid_amount, balance_amount,
-                            due_date, status, designation, idempotency_key, enrollment_id
-                        ) VALUES (
-                            $1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12
-                        ) RETURNING invoice_id`,
-                        [
-                            context.tenantId,
-                            invNo,
-                            studentId,
-                            period,
-                            amount,
-                            isPaid ? amount : 0,
-                            isPaid ? 0 : amount,
-                            dueDate,
-                            isPaid ? 'paid' : 'pending',
-                            designation,
-                            `ac-${studentId.slice(0, 12)}-${batchId.slice(0, 12)}-${Date.now()}`,
-                            enrollmentId
-                        ]
-                    );
-
-                    invoiceId = invRows[0]?.invoice_id;
-
-                    if (isPaid && invoiceId) {
-                        const rcpNo = generateReceiptNumber();
-                        await query(
-                            `INSERT INTO billing.payments (
-                                tenant_id, invoice_id, student_id, payment_reference, amount,
-                                payment_method, status, receipt_number, recorded_by_actor_id
-                            ) VALUES (
-                                $1, $2, $3, $4, $5, 'Cash', 'posted', $6, $7
-                            )`,
-                            [
-                                context.tenantId,
-                                invoiceId,
-                                studentId,
-                                `ENR-${student.enrollment_number || studentId.slice(0, 8)}`,
-                                amount,
-                                rcpNo,
-                                context.actorId
-                            ]
-                        );
-                    }
-                }
-            }
+                return { enrollmentId, invoiceId, selectedSubjects: snapshotted };
+            });
+            const enrollmentId = enrollOutcome.enrollmentId;
+            const invoiceId = enrollOutcome.invoiceId;
 
             // 8. Audit log
             await query(
@@ -1179,6 +1232,23 @@ export async function POST(req: NextRequest) {
             if (period) assertInstallmentsWithinCourse(period, dates);
         }
 
+        // Validate selected subjects (if enrolling in a course/batch) before creating student
+        const initialRequestedSubjectIds: string[] | undefined = Array.isArray(body.subjectIds)
+            ? body.subjectIds.map(String).filter(Boolean)
+            : undefined;
+        let resolvedCourseId: string | null = body.courseId || body.feeStructure?.courseId || null;
+        if (!resolvedCourseId && batchId) {
+            const [bCourse] = await query<{ course_id: string }>(
+                `SELECT course_id FROM academics.batches WHERE batch_id = $1 AND tenant_id = $2`,
+                [batchId, context.tenantId]
+            );
+            resolvedCourseId = bCourse?.course_id ?? null;
+        }
+        let resolvedSubjects: ResolvedEnrollmentSubjects | null = null;
+        if (resolvedCourseId) {
+            resolvedSubjects = await resolveCourseSubjects({ query }, context.tenantId, resolvedCourseId, initialRequestedSubjectIds);
+        }
+
         // Branch-scoped users always enroll into their own branch
         const result = await callFn<{ studentId: string; enrollmentNumber: string }>('academics.fn_student_create',
             context.tenantId, firstName, lastName, email, formattedPhone, dateOfBirth || null, studentCode,
@@ -1192,10 +1262,44 @@ export async function POST(req: NextRequest) {
             );
         }
 
+        let createdEnrollmentId: string | null = null;
+        let snapshottedSubjects: Array<{ subjectId: string; name: string; feeAmount: number; enrollmentSubjectId: string }> = [];
+        if (result?.studentId && batchId) {
+            const [enrRow] = await query<{ enrollment_id: string }>(
+                `SELECT enrollment_id FROM academics.enrollments WHERE tenant_id = $1 AND student_id = $2 AND batch_id = $3 ORDER BY enrolled_at DESC LIMIT 1`,
+                [context.tenantId, result.studentId, batchId]
+            );
+            createdEnrollmentId = enrRow?.enrollment_id ?? null;
+            if (createdEnrollmentId && resolvedSubjects && resolvedSubjects.selectedSubjects.length > 0) {
+                snapshottedSubjects = await snapshotEnrollmentSubjects(
+                    { query }, context.tenantId, createdEnrollmentId, resolvedSubjects.selectedSubjects, context.actorId
+                );
+            }
+        }
+
         // Process fee structure (One-time or Installments) or legacy fee status
         const feeStructure = body.feeStructure;
-        if (result?.studentId && feeStructure && (Number(feeStructure.finalFee) > 0 || (Array.isArray(feeStructure.installments) && feeStructure.installments.length > 0))) {
-            let courseTitle = feeStructure.courseTitle || '';
+        const baseTuitionAmount = resolvedSubjects?.courseHasSubjectFees
+            ? resolvedSubjects.authoritativeCourseFee
+            : Number(feeStructure?.courseFee || resolvedSubjects?.courseTuitionAmount || 0);
+        const resolvedPlan = resolvedCourseId && feeStructure
+            ? await resolveFeePlanForCourse({ query }, context.tenantId, {
+                courseId: resolvedCourseId,
+                batchId: batchId || null,
+                branchId: context.branchId ?? branchId ?? null,
+                tuitionAmount: baseTuitionAmount,
+                templatePlanId: feeStructure?.feePlanId || body.feePlanId || null,
+            })
+            : null;
+        const authoritativeCourseFee = resolvedPlan ? resolvedPlan.grossTotal : baseTuitionAmount;
+        const manualDiscount = Math.max(0, Number(feeStructure?.discountAmount || 0));
+        const authoritativeDiscount = manualDiscount > 0 ? manualDiscount : (resolvedPlan?.discount ?? 0);
+        const authoritativeFinalFee = (resolvedSubjects?.courseHasSubjectFees || (resolvedPlan && resolvedPlan.additionalHeadsTotal > 0))
+            ? Math.max(0, Math.round((authoritativeCourseFee - authoritativeDiscount) * 100) / 100)
+            : Number(feeStructure?.finalFee || 0);
+
+        if (result?.studentId && feeStructure && (authoritativeFinalFee > 0 || (Array.isArray(feeStructure.installments) && feeStructure.installments.length > 0 && Number(feeStructure.finalFee) > 0))) {
+            let courseTitle = feeStructure.courseTitle || resolvedSubjects?.courseTitle || '';
             if (!courseTitle && (body.courseId || batchId)) {
                 if (batchId) {
                     const bRows = await query<{ course_title: string }>(
@@ -1237,15 +1341,67 @@ export async function POST(req: NextRequest) {
             const payMethod = initialPayment?.paymentMethod || 'Cash';
             const payRef = initialPayment?.paymentReference || `ADM-${result.enrollmentNumber || result.studentId.slice(0, 8)}`;
 
-            const installments: Array<{ installmentNumber: number; dueDate: string; amount: number; designation?: string }> =
+            const rawInstallments: Array<{ installmentNumber: number; dueDate: string; amount: number; designation?: string }> =
                 Array.isArray(feeStructure.installments) && feeStructure.installments.length > 0
                     ? feeStructure.installments
                     : [{
                         installmentNumber: 1,
                         dueDate: new Date().toISOString().split('T')[0],
-                        amount: Number(feeStructure.finalFee || feeStructure.courseFee || 0),
+                        amount: authoritativeFinalFee,
                         designation: `${courseTitle ? courseTitle.trim() + ' ' : ''}Tuition — ${period}`
                     }];
+
+            // Ensure installment amounts match authoritative backend payable fee
+            const rawInstSum = Math.round(rawInstallments.reduce((s, i) => s + (Number(i.amount) || 0), 0) * 100) / 100;
+            const installments = (authoritativeFinalFee > 0 && Math.abs(rawInstSum - authoritativeFinalFee) > 0.01)
+                ? rawInstallments.map((inst, idx) => {
+                    const cents = Math.round(authoritativeFinalFee * 100);
+                    const base = Math.floor(cents / rawInstallments.length);
+                    const extra = idx === rawInstallments.length - 1 ? cents - base * rawInstallments.length : 0;
+                    return { ...inst, amount: (base + extra) / 100 };
+                })
+                : rawInstallments;
+
+            let enrollmentPlanId: string | null = null;
+            if (createdEnrollmentId && authoritativeFinalFee > 0) {
+                const paymentMode = feeStructure.paymentType === 'installment' && installments.length > 1 ? 'installment' : 'one_time';
+                const [planRow] = await query<{ enrollment_plan_id: string }>(
+                    `INSERT INTO billing.enrollment_fee_plans (
+                        tenant_id, student_id, enrollment_id, template_plan_id, payment_mode, frequency,
+                        installment_count, credit_allocation, course_fee, discount_amount, net_fee, credit_applied, payable_amount,
+                        additional_heads_amount, fee_head_snapshot, created_by_actor_id
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'spread', $8, $9, $10, 0, $10, $11, $12::jsonb, $13)
+                    ON CONFLICT (enrollment_id) WHERE status = 'active' DO UPDATE SET
+                        course_fee = EXCLUDED.course_fee, discount_amount = EXCLUDED.discount_amount,
+                        net_fee = EXCLUDED.net_fee, payable_amount = EXCLUDED.payable_amount,
+                        additional_heads_amount = EXCLUDED.additional_heads_amount,
+                        fee_head_snapshot = EXCLUDED.fee_head_snapshot
+                    RETURNING enrollment_plan_id`,
+                    [
+                        context.tenantId,
+                        result.studentId,
+                        createdEnrollmentId,
+                        resolvedPlan?.planId ?? null,
+                        paymentMode,
+                        paymentMode === 'installment' ? 'custom' : null,
+                        installments.length,
+                        authoritativeCourseFee,
+                        authoritativeDiscount,
+                        authoritativeFinalFee,
+                        resolvedPlan?.additionalHeadsTotal ?? 0,
+                        resolvedPlan ? JSON.stringify({
+                            planId: resolvedPlan.planId,
+                            planName: resolvedPlan.planName,
+                            tuitionAmount: resolvedPlan.tuitionAmount,
+                            tuitionFeeHeadId: resolvedPlan.tuitionFeeHeadId,
+                            additionalHeads: resolvedPlan.additionalHeads,
+                            discountPercent: resolvedPlan.discountPercent,
+                        }) : null,
+                        context.actorId,
+                    ]
+                );
+                enrollmentPlanId = planRow?.enrollment_plan_id ?? null;
+            }
 
             let underpaidInvoiceId: string | null = null;
             for (let idx = 0; idx < installments.length; idx++) {
@@ -1282,9 +1438,9 @@ export async function POST(req: NextRequest) {
                     `INSERT INTO billing.invoices (
                         tenant_id, invoice_number, student_id, billing_period,
                         subtotal_amount, total_amount, paid_amount, balance_amount,
-                        due_date, status, designation, idempotency_key
+                        due_date, status, designation, idempotency_key, enrollment_id, enrollment_plan_id, installment_number
                     ) VALUES (
-                        $1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11
+                        $1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
                     ) RETURNING invoice_id`,
                     [
                         context.tenantId,
@@ -1297,9 +1453,19 @@ export async function POST(req: NextRequest) {
                         dueDate,
                         invStatus,
                         designation,
-                        `student-create-inst-${result.studentId}-${idx}-${Date.now()}`
+                        `student-create-inst-${result.studentId}-${idx}-${Date.now()}`,
+                        createdEnrollmentId,
+                        enrollmentPlanId,
+                        inst.installmentNumber || (idx + 1),
                     ]
                 );
+
+                if (invRows[0]?.invoice_id && (snapshottedSubjects.length > 0 || (resolvedPlan?.additionalHeads.length ?? 0) > 0)) {
+                    await recordSubjectInvoiceItems(
+                        { query }, context.tenantId, invRows[0].invoice_id, snapshottedSubjects, instAmount, authoritativeFinalFee,
+                        resolvedPlan ? { tuitionFeeHeadId: resolvedPlan.tuitionFeeHeadId, additionalHeads: resolvedPlan.additionalHeads } : undefined
+                    );
+                }
 
                 // Less than the first installment was collected: the rest joins the remaining installments
                 if (idx === 0 && paidAmount > 0 && balanceAmount > 0) underpaidInvoiceId = invRows[0]?.invoice_id ?? null;

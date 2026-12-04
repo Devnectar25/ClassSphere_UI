@@ -157,6 +157,11 @@ BEGIN
                (SELECT string_agg(DISTINCT b.name, ', ' ORDER BY b.name)
                 FROM academics.enrollments e JOIN academics.batches b ON b.batch_id = e.batch_id
                 WHERE e.student_id = s.student_id AND e.status IN ('enrolled', 'confirmed', 'active', 'approved')) AS batches,
+               (SELECT string_agg(DISTINCT c.title, ', ' ORDER BY c.title)
+                FROM academics.enrollments e
+                JOIN academics.batches b ON b.batch_id = e.batch_id
+                JOIN academics.courses c ON c.course_id = b.course_id
+                WHERE e.student_id = s.student_id AND e.status IN ('enrolled', 'confirmed', 'active', 'approved')) AS courses,
                (SELECT g.first_name || ' ' || g.last_name
                 FROM academics.student_guardian_links l JOIN academics.guardians g ON g.guardian_id = l.guardian_id
                 WHERE l.student_id = s.student_id
@@ -254,7 +259,7 @@ AS $$
         SELECT c.course_id, c.title, c.code, c.description, c.category, c.level, c.duration_months,
                c.tuition_amount, c.billing_period, c.is_active, c.branch_id, c.start_date, c.completion_policy,
                COALESCE(br.name, 'All Branches') AS branch_name,
-               COALESCE((SELECT jsonb_agg(jsonb_build_object('subject_id', cs.subject_id, 'name', cs.name) ORDER BY cs.sort_order, cs.name)
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('subject_id', cs.subject_id, 'name', cs.name, 'fee_amount', cs.fee_amount) ORDER BY cs.sort_order, cs.name)
                          FROM academics.course_subjects cs WHERE cs.course_id = c.course_id), '[]'::jsonb) AS subjects,
                (SELECT COUNT(*) FROM academics.batches b WHERE b.course_id = c.course_id) AS batch_count,
                (SELECT COUNT(DISTINCT e.student_id)

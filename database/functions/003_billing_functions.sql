@@ -342,31 +342,65 @@ CREATE OR REPLACE FUNCTION billing.fn_fee_structure_list(
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = billing, academics, public
+SET search_path = billing, academics, tenant, public
 AS $$
     SELECT jsonb_build_object(
         'fee_heads', COALESCE((
             SELECT jsonb_agg(to_jsonb(h) ORDER BY h.code)
-            FROM (SELECT fee_head_id, code, name, frequency, is_active FROM billing.fee_heads WHERE tenant_id = p_tenant_id) h
+            FROM (
+                SELECT fh.fee_head_id, fh.code, fh.name, fh.description, fh.fee_type, fh.frequency,
+                       fh.is_active, fh.branch_ids,
+                       (EXISTS (SELECT 1 FROM billing.fee_plan_items fpi WHERE fpi.fee_head_id = fh.fee_head_id)
+                        OR EXISTS (SELECT 1 FROM billing.invoice_items ii WHERE ii.fee_head_id = fh.fee_head_id)) AS in_use
+                FROM billing.fee_heads fh
+                WHERE fh.tenant_id = p_tenant_id
+            ) h
         ), '[]'::jsonb),
         'fee_plans', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
                 'plan_id', fp.plan_id,
                 'name', fp.name,
                 'course_id', fp.course_id,
+                'course_name', c.title,
+                'branch_id', fp.branch_id,
+                'branch_name', COALESCE(br.name, 'All Branches'),
+                'batch_id', fp.batch_id,
+                'batch_name', bt.name,
+                'subject_applicability', fp.subject_applicability,
+                'payment_mode', fp.payment_mode,
+                'installment_frequency', fp.installment_frequency,
+                'installment_count', fp.installment_count,
+                'due_day_of_month', fp.due_day_of_month,
+                'effective_start_date', fp.effective_start_date,
+                'effective_end_date', fp.effective_end_date,
+                'discount_type', COALESCE(fp.discount_type, 'percent'),
+                'discount_amount', COALESCE(fp.discount_amount, 0.00),
                 'discount_percent', fp.discount_percent,
                 'tax_percent', fp.tax_percent,
                 'is_active', fp.is_active,
                 'applied_to', COALESCE(
-                    (SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM academics.batches b WHERE b.course_id = fp.course_id),
-                    'Selected students'),
+                    bt.name,
+                    (SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM academics.batches b WHERE b.course_id = fp.course_id AND (fp.branch_id IS NULL OR b.branch_id = fp.branch_id)),
+                    c.title,
+                    'All Courses'),
                 'items', COALESCE((
-                    SELECT jsonb_agg(jsonb_build_object('fee_head_id', h.fee_head_id, 'name', h.name, 'amount', it.amount) ORDER BY h.code)
+                    SELECT jsonb_agg(jsonb_build_object(
+                        'fee_head_id', h.fee_head_id,
+                        'code', h.code,
+                        'name', h.name,
+                        'fee_type', h.fee_type,
+                        'frequency', h.frequency,
+                        'amount', it.amount
+                    ) ORDER BY h.code)
                     FROM billing.fee_plan_items it JOIN billing.fee_heads h ON h.fee_head_id = it.fee_head_id
                     WHERE it.plan_id = fp.plan_id
                 ), '[]'::jsonb)
-            ) ORDER BY fp.name)
-            FROM billing.fee_plans fp WHERE fp.tenant_id = p_tenant_id
+            ) ORDER BY fp.is_active DESC, fp.name)
+            FROM billing.fee_plans fp
+            LEFT JOIN academics.courses c ON c.course_id = fp.course_id
+            LEFT JOIN tenant.branches br ON br.branch_id = fp.branch_id
+            LEFT JOIN academics.batches bt ON bt.batch_id = fp.batch_id
+            WHERE fp.tenant_id = p_tenant_id
         ), '[]'::jsonb)
     );
 $$;

@@ -150,10 +150,11 @@ BEGIN
     WHERE course_id = p_course_id AND tenant_id = p_tenant_id;
 
     IF p_subjects IS NOT NULL THEN
-        DELETE FROM academics.course_subjects
-        WHERE course_id = p_course_id
-          AND tenant_id = p_tenant_id
-          AND name NOT IN (SELECT unnest(p_subjects));
+        DELETE FROM academics.course_subjects cs
+        WHERE cs.course_id = p_course_id
+          AND cs.tenant_id = p_tenant_id
+          AND cs.name NOT IN (SELECT trim(n) FROM unnest(p_subjects) AS n)
+          AND NOT EXISTS (SELECT 1 FROM academics.enrollment_subjects es WHERE es.subject_id = cs.subject_id);
 
         INSERT INTO academics.course_subjects (tenant_id, course_id, name, sort_order)
         SELECT p_tenant_id, p_course_id, trim(name), ord
@@ -241,7 +242,7 @@ AS $$
         WHERE x.test_id = p_test_id
     ), pupils AS (
         SELECT st.student_id, st.first_name || ' ' || st.last_name AS name, st.enrollment_number
-        FROM t JOIN academics.enrollments e ON e.batch_id = t.b_id AND e.status = 'enrolled'
+        FROM t JOIN academics.enrollments e ON e.batch_id = t.b_id AND e.status IN ('enrolled', 'confirmed', 'active', 'approved')
         JOIN academics.students st ON st.student_id = e.student_id
     ), scores AS (
         SELECT p.student_id,
@@ -256,6 +257,7 @@ AS $$
     )
     SELECT jsonb_build_object(
         'test', (SELECT jsonb_build_object('test_id', test_id, 'title', title, 'test_type', test_type, 'test_date', test_date,
+                                            'start_time', to_char(start_time, 'HH24:MI'), 'end_time', to_char(end_time, 'HH24:MI'),
                                             'status', status, 'published_at', published_at, 'batch_id', b_id,
                                             'batch_name', batch_name, 'course_title', course_title) FROM t),
         'subjects', COALESCE((SELECT jsonb_agg(jsonb_build_object('subject_id', subject_id, 'name', name, 'max_marks', max_marks)
@@ -299,6 +301,7 @@ SET search_path = academics, public
 AS $$
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'test_id', t.test_id, 'title', t.title, 'test_type', t.test_type, 'test_date', t.test_date, 'status', t.status,
+        'start_time', to_char(t.start_time, 'HH24:MI'), 'end_time', to_char(t.end_time, 'HH24:MI'),
         'batch_id', b.batch_id, 'batch_name', b.name, 'course_title', c.title,
         'subjects', (SELECT jsonb_agg(jsonb_build_object('name', s.name, 'max_marks', x.max_marks) ORDER BY s.sort_order, s.name)
                      FROM academics.test_subjects x JOIN academics.course_subjects s ON s.subject_id = x.subject_id
@@ -334,6 +337,13 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Test not found' USING ERRCODE = 'P0002';
     END IF;
+    -- Marks are entered only once the test has been conducted (completed) and until its results are published.
+    IF v_test.status = 'scheduled' THEN
+        RAISE EXCEPTION 'Mark the test as completed before entering marks' USING ERRCODE = '22023';
+    END IF;
+    IF v_test.status = 'published' THEN
+        RAISE EXCEPTION 'Results are already published; marks can no longer be changed' USING ERRCODE = '22023';
+    END IF;
 
     FOR v_item IN SELECT * FROM jsonb_array_elements(p_results) LOOP
         SELECT max_marks INTO v_max FROM academics.test_subjects
@@ -360,13 +370,75 @@ BEGIN
         v_count := v_count + 1;
     END LOOP;
 
-    UPDATE academics.tests SET status = 'completed' WHERE test_id = p_test_id AND status = 'scheduled';
-
     INSERT INTO audit.compliance_logs (tenant_id, actor_id, action, entity_type, entity_id, correlation_id, details)
     VALUES (p_tenant_id, p_actor_id, 'test.marks_recorded', 'test', p_test_id::text, gen_random_uuid()::text,
             jsonb_build_object('entries', v_count));
 
     RETURN jsonb_build_object('success', true, 'saved', v_count);
+END;
+$$;
+
+-- Scheduled tests whose end time has passed (in the academy's time zone) become 'completed' automatically.
+-- Tests without an end time complete at the end of their test day. Returns how many tests were updated.
+CREATE OR REPLACE FUNCTION academics.fn_tests_auto_complete(
+    p_tenant_id UUID
+) RETURNS INT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = academics, tenant, public
+AS $$
+DECLARE
+    v_tz TEXT;
+    v_count INT;
+BEGIN
+    SELECT o.timezone INTO v_tz FROM tenant.organizations o WHERE o.tenant_id = p_tenant_id;
+    IF v_tz IS NULL OR NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = v_tz) THEN
+        v_tz := 'Asia/Kolkata';
+    END IF;
+
+    UPDATE academics.tests
+    SET status = 'completed'
+    WHERE tenant_id = p_tenant_id
+      AND status = 'scheduled'
+      AND ((test_date + COALESCE(end_time, TIME '23:59:59')) AT TIME ZONE v_tz) <= now();
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END;
+$$;
+
+-- Marks a scheduled test as conducted, which opens marks entry. Not allowed before the test date.
+CREATE OR REPLACE FUNCTION academics.fn_test_complete(
+    p_tenant_id UUID,
+    p_test_id UUID,
+    p_today DATE,
+    p_actor_id UUID
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = academics, audit, public
+AS $$
+DECLARE
+    v_test RECORD;
+BEGIN
+    SELECT * INTO v_test FROM academics.tests WHERE test_id = p_test_id AND tenant_id = p_tenant_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Test not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_test.status <> 'scheduled' THEN
+        RAISE EXCEPTION 'Only a scheduled test can be marked as completed' USING ERRCODE = '22023';
+    END IF;
+    IF v_test.test_date > p_today THEN
+        RAISE EXCEPTION 'This test is scheduled for %; it can be marked as completed on or after that date', to_char(v_test.test_date, 'DD Mon YYYY')
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE academics.tests SET status = 'completed' WHERE test_id = p_test_id;
+
+    INSERT INTO audit.compliance_logs (tenant_id, actor_id, action, entity_type, entity_id, correlation_id, details)
+    VALUES (p_tenant_id, p_actor_id, 'test.completed', 'test', p_test_id::text, gen_random_uuid()::text,
+            jsonb_build_object('title', v_test.title));
+
+    RETURN jsonb_build_object('success', true, 'status', 'completed');
 END;
 $$;
 
