@@ -95,7 +95,7 @@ export async function getCreditHistory(db: Queryable, tenantId: string, studentI
 }
 
 export async function postCreditEntry(tx: Queryable, entry: {
-    tenantId: string; studentId: string; entryType: 'transfer_credit' | 'advance_payment' | 'credit_applied'; amount: number;
+    tenantId: string; studentId: string; entryType: 'transfer_credit' | 'advance_payment' | 'credit_applied' | 'subject_withdrawal_credit'; amount: number;
     sourceEnrollmentId?: string | null; targetEnrollmentId?: string | null; transferId?: string | null;
     invoiceId?: string | null; paymentId?: string | null; reason: string; actorId: string; idempotencyKey: string;
 }): Promise<{ entryId: string; balanceAfter: number }> {

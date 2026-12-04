@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { callFn } from '@/lib/db/db';
+import { callFn, query } from '@/lib/db/db';
 import { authorize } from '@/lib/api/context';
 import { ok, fail, problem } from '@/lib/api/respond';
 import { invoiceIdsInScope } from '@/lib/api/scope';
@@ -21,10 +21,37 @@ export async function GET(req: NextRequest) {
             callFn('reporting.fn_fee_aging', context.tenantId, context.branchId),
         ]);
         const allowed = await invoiceIdsInScope(context);
-        if (!allowed) return ok(context, { ...ledger, aging });
+        const allInvoices = (ledger.invoices as StaffInvoice[]) || [];
+        const visibleInvoices = allowed ? allInvoices.filter(i => allowed.has(i.invoiceId)) : allInvoices;
+
+        const invoiceIds = visibleInvoices.map(i => i.invoiceId);
+        const itemsByInvoice = new Map<string, Array<{ itemId: string; itemType: string; description: string; amount: number; subjectId: string | null }>>();
+        if (invoiceIds.length > 0) {
+            const itemRows = await query<{ item_id: string; invoice_id: string; item_type: string; description: string; amount: string; subject_id: string | null }>(
+                `SELECT item_id, invoice_id, item_type, description, amount::text, subject_id
+                 FROM billing.invoice_items
+                 WHERE tenant_id = $1 AND invoice_id = ANY($2::uuid[])
+                 ORDER BY created_at ASC`,
+                [context.tenantId, invoiceIds]
+            );
+            for (const row of itemRows) {
+                const list = itemsByInvoice.get(row.invoice_id) ?? [];
+                list.push({
+                    itemId: row.item_id,
+                    itemType: row.item_type,
+                    description: row.description,
+                    amount: Number(row.amount),
+                    subjectId: row.subject_id,
+                });
+                itemsByInvoice.set(row.invoice_id, list);
+            }
+        }
+        const enrichedInvoices = visibleInvoices.map(i => ({ ...i, items: itemsByInvoice.get(i.invoiceId) ?? [] }));
+
+        if (!allowed) return ok(context, { ...ledger, invoices: enrichedInvoices, aging });
 
         // Staff: the same figures over the invoices of their own batches
-        const invoices = (ledger.invoices as StaffInvoice[]).filter(i => allowed.has(i.invoiceId));
+        const invoices = enrichedInvoices;
         const open = invoices.filter(i => i.status !== 'void');
         const total = (list: StaffInvoice[], key: 'totalAmount' | 'paidAmount' | 'balanceAmount' | 'lateFeeAmount') =>
             Math.round(list.reduce((sum, i) => sum + Math.round(Number(i[key] ?? 0) * 100), 0)) / 100;

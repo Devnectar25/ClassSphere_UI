@@ -13,6 +13,7 @@ export async function GET(req: NextRequest) {
     const context = await authorize(req, 'academics.read');
     if (context instanceof Response) return context;
     try {
+        await callFn('academics.fn_tests_auto_complete', context.tenantId);
         const report = await callFn<Report>('academics.fn_test_report', context.tenantId, req.nextUrl.searchParams.get('testId'));
         if (!report || !(await batchInScope(context, report.test.batchId))) {
             return problem(context, req, 404, 'Not Found', 'Test not found.');
@@ -32,6 +33,7 @@ export async function PUT(req: NextRequest) {
         if (!testId || !Array.isArray(results)) {
             return problem(context, req, 400, 'Validation Error', 'testId and results are required.');
         }
+        await callFn('academics.fn_tests_auto_complete', context.tenantId);
         const report = await callFn<Report>('academics.fn_test_report', context.tenantId, testId);
         if (!report || !(await batchInScope(context, report.test.batchId))) {
             return problem(context, req, 404, 'Not Found', 'Test not found.');

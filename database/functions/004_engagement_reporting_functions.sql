@@ -67,14 +67,19 @@ CREATE OR REPLACE FUNCTION engagement.fn_notice_list(
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = engagement, tenant, identity_app, public
+SET search_path = engagement, tenant, identity_app, academics, public
 AS $$
     SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.is_pinned DESC, r.published_at DESC), '[]'::jsonb)
     FROM (
         SELECT n.notice_id, n.title, n.content, n.notice_type, n.status, n.priority, n.target_audience,
                n.channels, n.is_pinned, n.published_at, n.expires_at,
+               n.event_start_at, n.event_end_at, n.venue, n.meeting_link,
                COALESCE(b.name, 'All Branches') AS branch_name,
-               u.full_name AS author_name
+               u.full_name AS author_name,
+               (SELECT jsonb_agg(jsonb_build_object('student_id', s.student_id, 'name', s.first_name || ' ' || s.last_name,
+                                                    'enrollment_number', s.enrollment_number) ORDER BY s.first_name, s.last_name)
+                FROM academics.students s WHERE s.student_id = ANY(n.target_student_ids)) AS target_students,
+               (SELECT bt.name FROM academics.batches bt WHERE bt.batch_id = n.target_batch_id) AS target_batch_name
         FROM engagement.notices n
         LEFT JOIN tenant.branches b ON b.branch_id = n.branch_id
         LEFT JOIN identity_app.users u ON u.user_id = n.author_actor_id
@@ -665,13 +670,26 @@ BEGIN
             SELECT jsonb_agg(jsonb_build_object(
                 'notice_id', n.notice_id, 'title', n.title, 'content', n.content, 'notice_type', n.notice_type,
                 'priority', n.priority, 'published_at', n.published_at, 'is_pinned', n.is_pinned,
+                'event_start_at', n.event_start_at, 'event_end_at', n.event_end_at,
+                'venue', n.venue, 'meeting_link', n.meeting_link,
                 'branch_name', COALESCE(br.name, 'All Branches')
             ) ORDER BY n.is_pinned DESC, n.published_at DESC)
             FROM engagement.notices n
             LEFT JOIN tenant.branches br ON br.branch_id = n.branch_id
             WHERE n.tenant_id = p_tenant_id AND n.status = 'published' AND n.published_at <= now()
               AND (n.expires_at IS NULL OR n.expires_at > now())
-              AND n.target_audience IN ('all', 'guardians', 'students')
+              AND (
+                  n.target_audience IN ('all', 'guardians')
+                  -- Student notices: every student's family, or only families with a ward in the target batch
+                  OR (n.target_audience = 'students' AND (n.target_batch_id IS NULL OR EXISTS (
+                      SELECT 1 FROM academics.enrollments e
+                      JOIN academics.student_guardian_links gl ON gl.student_id = e.student_id
+                      WHERE gl.guardian_id = v_guardian.guardian_id AND e.batch_id = n.target_batch_id
+                        AND e.status IN ('enrolled', 'confirmed', 'active', 'approved'))))
+                  -- Individual notices: only the families of the chosen students
+                  OR (n.target_audience = 'individual' AND n.target_student_ids && ARRAY(
+                      SELECT gl.student_id FROM academics.student_guardian_links gl WHERE gl.guardian_id = v_guardian.guardian_id))
+              )
               AND (n.branch_id IS NULL OR n.branch_id IN (
                   SELECT st.branch_id FROM academics.students st
                   JOIN academics.student_guardian_links gl ON gl.student_id = st.student_id
@@ -681,10 +699,23 @@ BEGIN
             SELECT jsonb_agg(to_jsonb(ab) ORDER BY ab.award_date DESC)
             FROM (
                 SELECT a.achievement_id, st.first_name || ' ' || st.last_name AS student_name, a.title,
-                       a.category, a.level, a.award_date, a.issuer
+                       a.category, a.level, a.award_date, a.issuer, a.visibility
                 FROM engagement.achievements a
                 JOIN academics.students st ON st.student_id = a.student_id
-                WHERE a.tenant_id = p_tenant_id AND a.visibility = 'public'
+                WHERE a.tenant_id = p_tenant_id
+                  AND (
+                      a.visibility = 'public'
+                      OR (a.visibility = 'batch' AND EXISTS (
+                          SELECT 1
+                          FROM academics.enrollments e_ach
+                          JOIN academics.enrollments e_ward ON e_ward.batch_id = e_ach.batch_id
+                          JOIN academics.student_guardian_links gl ON gl.student_id = e_ward.student_id
+                          WHERE e_ach.student_id = a.student_id
+                            AND gl.guardian_id = v_guardian.guardian_id
+                            AND e_ach.status IN ('enrolled', 'confirmed', 'active', 'approved')
+                            AND e_ward.status IN ('enrolled', 'confirmed', 'active', 'approved')
+                      ))
+                  )
                 ORDER BY a.award_date DESC LIMIT 12
             ) ab
         ), '[]'::jsonb),

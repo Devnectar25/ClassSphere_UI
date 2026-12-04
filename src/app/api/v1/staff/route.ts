@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { callFn, query, withTransaction } from '@/lib/db/db';
-import { hashPassword } from '@/lib/auth';
+import { generateRolePassword, hashPassword } from '@/lib/auth';
 import { authorize } from '@/lib/api/context';
 import { ok, fail, problem } from '@/lib/api/respond';
 import { readAssignments, type StaffAssignments } from '@/lib/api/scope';
@@ -133,7 +133,8 @@ export async function POST(req: NextRequest) {
         if (!fullName || !email || !role) {
             return problem(context, req, 400, 'Validation Error', 'fullName, email and role are required.');
         }
-        if (!password || String(password).length < 8) {
+        const effectivePassword = password && String(password).trim() ? String(password).trim() : generateRolePassword(role);
+        if (effectivePassword.length < 8) {
             return problem(context, req, 400, 'Validation Error', 'A temporary password of at least 8 characters is required.');
         }
         const assignments = (role === 'Staff' || role === 'Instructor') ? readAssignments(body.assignments) : null;
@@ -141,7 +142,7 @@ export async function POST(req: NextRequest) {
             await checkAssignments(context.tenantId, branchId || null, assignments);
         }
         const result = await callFn<{ membershipId: string }>('tenant.fn_staff_create',
-            context.tenantId, fullName, email, phone || null, hashPassword(password), role, branchId || null, title || null, context.actorId);
+            context.tenantId, fullName, email, phone || null, hashPassword(effectivePassword), role, branchId || null, title || null, context.actorId);
         if (assignments && (assignments.courseIds.length > 0 || assignments.batchIds.length > 0)) {
             await saveAssignments(context.tenantId, context.actorId, result.membershipId, branchId || null, assignments);
         }
@@ -152,7 +153,7 @@ export async function POST(req: NextRequest) {
                 [u?.user_id || null, fullName.trim(), branchId, context.tenantId]);
         }
 
-        return ok(context, result, 201);
+        return ok(context, { ...result, temporaryPassword: effectivePassword, email, role, fullName }, 201);
     } catch (err) {
         return fail(err, context, req);
     }
@@ -165,6 +166,20 @@ export async function PUT(req: NextRequest) {
     try {
         const body = await req.json();
         const { membershipId, isActive } = body;
+        if (body.action === 'reset_password') {
+            if (!membershipId) return problem(context, req, 400, 'Validation Error', 'membershipId is required.');
+            const [member] = await query<{ user_id: string; role: string; email: string; full_name: string }>(
+                `SELECT m.user_id, m.role, u.email, u.full_name
+                 FROM tenant.memberships m
+                 JOIN identity_app.users u ON u.user_id = m.user_id
+                 WHERE m.membership_id = $1 AND m.tenant_id = $2`,
+                [membershipId, context.tenantId]
+            );
+            if (!member?.user_id) return problem(context, req, 404, 'Not Found', 'Staff member not found.');
+            const temporaryPassword = generateRolePassword(member.role);
+            await query(`UPDATE identity_app.users SET password_hash = $1 WHERE user_id = $2`, [hashPassword(temporaryPassword), member.user_id]);
+            return ok(context, { temporaryPassword, email: member.email, role: member.role, fullName: member.full_name });
+        }
         if (body.action === 'assign') {
             if (!membershipId) return problem(context, req, 400, 'Validation Error', 'membershipId is required.');
             const assignments = readAssignments(body.assignments);

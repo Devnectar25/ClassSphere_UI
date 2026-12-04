@@ -10,6 +10,7 @@ import {
     toMinor, writeAudit, type EnrollmentInfo, type Queryable,
 } from '@/lib/billing/credit-ledger';
 import { addMonths, assertInstallmentsWithinCourse, assertWithinPeriod, FREQUENCY_MONTHS, getEnrollmentPeriod, MAX_INSTALLMENTS, type DurationOverride, type Frequency } from '@/lib/billing/course-period';
+import { type PlanAdditionalFeeHead, recordSubjectInvoiceItems } from '@/lib/billing/subject-fees';
 
 export type PaymentMode = 'one_time' | 'installment';
 export type CreditAllocation = 'spread' | 'sequential';
@@ -135,6 +136,162 @@ export function buildSchedule(netFee: number, credit: number, input: FeePlanInpu
     });
 }
 
+export interface ResolvedFeePlanBreakdown {
+    planId: string | null;
+    planName: string | null;
+    tuitionFeeHeadId: string | null;
+    tuitionAmount: number;
+    additionalHeads: PlanAdditionalFeeHead[];
+    additionalHeadsTotal: number;
+    grossTotal: number;
+    discountPercent: number;
+    discount: number;
+    netFee: number;
+    paymentMode: PaymentMode | null;
+    installmentFrequency: string | null;
+    installmentCount: number;
+}
+
+/**
+ * Resolves the active Fee Plan (explicit or most specific matching branch/course/batch)
+ * and combines subject/course tuition with non-tuition Fee Heads, avoiding double-counting
+ * any TUITION fee head.
+ */
+export async function resolveFeePlanForCourse(
+    db: Queryable,
+    tenantId: string,
+    opts: {
+        courseId: string;
+        batchId?: string | null;
+        branchId?: string | null;
+        tuitionAmount: number;
+        templatePlanId?: string | null;
+    }
+): Promise<ResolvedFeePlanBreakdown> {
+    let plan: {
+        plan_id: string;
+        name: string;
+        course_id: string | null;
+        branch_id: string | null;
+        batch_id: string | null;
+        discount_type: string | null;
+        discount_amount: string | null;
+        discount_percent: string;
+        is_active: boolean;
+        payment_mode: string | null;
+        installment_frequency: string | null;
+        installment_count: number | null;
+    } | undefined;
+
+    if (opts.templatePlanId) {
+        [plan] = await db.query(
+            `SELECT plan_id, name, course_id, branch_id, batch_id, COALESCE(discount_type, 'percent') AS discount_type,
+                    COALESCE(discount_amount, 0)::text AS discount_amount, discount_percent::text, is_active,
+                    payment_mode, installment_frequency, installment_count
+             FROM billing.fee_plans WHERE plan_id = $1 AND tenant_id = $2`,
+            [opts.templatePlanId, tenantId]
+        );
+        if (!plan) throw billingError('not_found', 'Fee plan not found.');
+        if (!plan.is_active) throw billingError('invalid', 'This fee plan is not active.');
+        if (plan.course_id && plan.course_id !== opts.courseId) throw billingError('invalid', 'This fee plan belongs to a different course.');
+        if (plan.branch_id && opts.branchId && plan.branch_id !== opts.branchId) throw billingError('invalid', 'This fee plan belongs to a different branch.');
+        if (plan.batch_id && opts.batchId && plan.batch_id !== opts.batchId) throw billingError('invalid', 'This fee plan belongs to a different batch.');
+    } else {
+        [plan] = await db.query(
+            `SELECT plan_id, name, course_id, branch_id, batch_id, COALESCE(discount_type, 'percent') AS discount_type,
+                    COALESCE(discount_amount, 0)::text AS discount_amount, discount_percent::text, is_active,
+                    payment_mode, installment_frequency, installment_count
+             FROM billing.fee_plans
+             WHERE tenant_id = $1
+               AND is_active = true
+               AND (course_id IS NULL OR course_id = $2)
+               AND (branch_id IS NULL OR $3::uuid IS NULL OR branch_id = $3::uuid)
+               AND (batch_id IS NULL OR $4::uuid IS NULL OR batch_id = $4::uuid)
+               AND (effective_start_date IS NULL OR effective_start_date <= CURRENT_DATE)
+               AND (effective_end_date IS NULL OR effective_end_date >= CURRENT_DATE)
+             ORDER BY
+               (batch_id IS NOT NULL)::int DESC,
+               (course_id IS NOT NULL)::int DESC,
+               (branch_id IS NOT NULL)::int DESC,
+               created_at DESC
+             LIMIT 1`,
+            [tenantId, opts.courseId, opts.branchId || null, opts.batchId || null]
+        );
+    }
+
+    let tuitionFeeHeadId: string | null = null;
+    const additionalHeads: PlanAdditionalFeeHead[] = [];
+
+    if (plan) {
+        const items = await db.query<{
+            fee_head_id: string;
+            code: string;
+            name: string;
+            fee_type: string;
+            frequency: string;
+            amount: string;
+        }>(
+            `SELECT h.fee_head_id, h.code, h.name, COALESCE(h.fee_type, 'fixed') AS fee_type, h.frequency, it.amount::text
+             FROM billing.fee_plan_items it
+             JOIN billing.fee_heads h ON h.fee_head_id = it.fee_head_id
+             WHERE it.plan_id = $1 AND h.tenant_id = $2 AND h.is_active = true
+               AND (h.branch_ids IS NULL OR $3::uuid IS NULL OR $3::uuid = ANY(h.branch_ids))
+             ORDER BY h.code`,
+            [plan.plan_id, tenantId, opts.branchId || null]
+        );
+        for (const it of items) {
+            const isTuition = it.code.toUpperCase() === 'TUITION' || /\btuition\b/i.test(it.name);
+            if (isTuition) {
+                tuitionFeeHeadId = it.fee_head_id;
+            } else if (Number(it.amount) > 0) {
+                additionalHeads.push({
+                    feeHeadId: it.fee_head_id,
+                    code: it.code,
+                    name: it.name,
+                    feeType: it.fee_type,
+                    frequency: it.frequency,
+                    amount: Number(it.amount),
+                });
+            }
+        }
+    }
+
+    if (!tuitionFeeHeadId) {
+        const [tuitionHead] = await db.query<{ fee_head_id: string }>(
+            `SELECT fee_head_id FROM billing.fee_heads WHERE tenant_id = $1 AND upper(code) = 'TUITION' LIMIT 1`,
+            [tenantId]
+        );
+        tuitionFeeHeadId = tuitionHead?.fee_head_id ?? null;
+    }
+
+    const additionalHeadsTotal = fromMinor(additionalHeads.reduce((sum, h) => sum + toMinor(h.amount), 0));
+    const grossTotal = fromMinor(toMinor(opts.tuitionAmount) + toMinor(additionalHeadsTotal));
+    const discountPercent = Number(plan?.discount_percent || 0);
+    const flatDiscount = Number(plan?.discount_amount || 0);
+    const discount = plan?.discount_type === 'flat' && flatDiscount > 0
+        ? fromMinor(Math.min(toMinor(grossTotal), toMinor(flatDiscount)))
+        : discountPercent > 0
+            ? fromMinor(toMinor(grossTotal) - Math.round(grossTotal * (1 - discountPercent / 100)) * 100)
+            : 0;
+    const netFee = fromMinor(Math.max(0, toMinor(grossTotal) - toMinor(discount)));
+
+    return {
+        planId: plan?.plan_id ?? null,
+        planName: plan?.name ?? null,
+        tuitionFeeHeadId,
+        tuitionAmount: opts.tuitionAmount,
+        additionalHeads,
+        additionalHeadsTotal,
+        grossTotal,
+        discountPercent,
+        discount,
+        netFee,
+        paymentMode: (plan?.payment_mode as PaymentMode) ?? null,
+        installmentFrequency: plan?.installment_frequency ?? null,
+        installmentCount: plan?.installment_count ?? 1,
+    };
+}
+
 /** Course fee from the catalogue, less the discount of the chosen fee plan template. */
 export async function getCourseFee(db: Queryable, tenantId: string, course: { courseId: string; tuitionAmount: number }, templatePlanId: string | null) {
     let discount = 0;
@@ -194,7 +351,17 @@ export async function createEnrollmentFeePlan(tx: Queryable, params: {
     // Without a first due date the schedule starts with the course
     const period = await getEnrollmentPeriod(tx, tenantId, enrollment.enrollmentId);
     const input: FeePlanInput = { ...params.input, firstDueDate: params.input.firstDueDate ?? period.firstDueDate };
-    const { courseFee, discount, netFee } = await getCourseFee(tx, tenantId, enrollment, input.templatePlanId);
+    const resolvedPlan = input.templatePlanId || !transfer
+        ? await resolveFeePlanForCourse(tx, tenantId, {
+            courseId: enrollment.courseId,
+            batchId: enrollment.batchId,
+            tuitionAmount: enrollment.tuitionAmount,
+            templatePlanId: input.templatePlanId,
+        })
+        : null;
+    const { courseFee, discount, netFee } = resolvedPlan
+        ? { courseFee: resolvedPlan.grossTotal, discount: resolvedPlan.discount, netFee: resolvedPlan.netFee }
+        : await getCourseFee(tx, tenantId, enrollment, input.templatePlanId);
     if (netFee <= 0) throw billingError('invalid', `${enrollment.courseTitle} has no fee set in the course catalogue.`);
     const balance = await getCreditBalance(tx, tenantId, enrollment.studentId);
     if (toMinor(input.applyCredit) > toMinor(balance)) {
@@ -211,10 +378,20 @@ export async function createEnrollmentFeePlan(tx: Queryable, params: {
 
     const [plan] = await tx.query<{ enrollment_plan_id: string }>(
         `INSERT INTO billing.enrollment_fee_plans (tenant_id, student_id, enrollment_id, template_plan_id, transfer_id, payment_mode, frequency,
-             installment_count, credit_allocation, course_fee, discount_amount, net_fee, credit_applied, payable_amount, created_by_actor_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING enrollment_plan_id`,
-        [tenantId, enrollment.studentId, enrollment.enrollmentId, input.templatePlanId, transfer?.transferId ?? null, input.paymentMode, input.frequency,
-            schedule.length, input.creditAllocation, courseFee, discount, netFee, input.applyCredit, payableAmount, actorId]);
+             installment_count, credit_allocation, course_fee, discount_amount, net_fee, credit_applied, payable_amount, additional_heads_amount, fee_head_snapshot, created_by_actor_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17) RETURNING enrollment_plan_id`,
+        [tenantId, enrollment.studentId, enrollment.enrollmentId, resolvedPlan?.planId ?? input.templatePlanId, transfer?.transferId ?? null, input.paymentMode, input.frequency,
+            schedule.length, input.creditAllocation, courseFee, discount, netFee, input.applyCredit, payableAmount,
+            resolvedPlan?.additionalHeadsTotal ?? 0,
+            resolvedPlan ? JSON.stringify({
+                planId: resolvedPlan.planId,
+                planName: resolvedPlan.planName,
+                tuitionAmount: resolvedPlan.tuitionAmount,
+                tuitionFeeHeadId: resolvedPlan.tuitionFeeHeadId,
+                additionalHeads: resolvedPlan.additionalHeads,
+                discountPercent: resolvedPlan.discountPercent,
+            }) : null,
+            actorId]);
     const planId = plan.enrollment_plan_id;
 
     const numbers = await nextInvoiceNumbers(tx, tenantId, schedule.length);
@@ -233,9 +410,16 @@ export async function createEnrollmentFeePlan(tx: Queryable, params: {
             [tenantId, numbers[i], enrollment.studentId, enrollment.enrollmentId, planId, inst.installmentNumber, periodLabel(inst.dueDate),
                 inst.gross, inst.credit, inst.payable, inst.dueDate, settled ? 'paid' : 'pending', settled ? 'paid' : 'upcoming',
                 designation, `efp-${planId}-${inst.installmentNumber}`]);
-        await tx.query(
-            `INSERT INTO billing.invoice_items (tenant_id, invoice_id, item_type, description, amount) VALUES ($1, $2, 'tuition', $3, $4)`,
-            [tenantId, invoice.invoice_id, `${enrollment.courseTitle} (${enrollment.batchName}) Tuition`, inst.gross]);
+        if (resolvedPlan && resolvedPlan.additionalHeads.length > 0 && inst.gross > 0) {
+            await recordSubjectInvoiceItems(tx, tenantId, invoice.invoice_id, [], inst.gross, netFee, {
+                tuitionFeeHeadId: resolvedPlan.tuitionFeeHeadId,
+                additionalHeads: resolvedPlan.additionalHeads,
+            });
+        } else {
+            await tx.query(
+                `INSERT INTO billing.invoice_items (tenant_id, invoice_id, item_type, description, amount, fee_head_id) VALUES ($1, $2, 'tuition', $3, $4, $5)`,
+                [tenantId, invoice.invoice_id, `${enrollment.courseTitle} (${enrollment.batchName}) Tuition`, inst.gross, resolvedPlan?.tuitionFeeHeadId ?? null]);
+        }
         if (inst.credit > 0) {
             await tx.query(
                 `INSERT INTO billing.invoice_items (tenant_id, invoice_id, item_type, description, amount) VALUES ($1, $2, 'credit_adjustment', $3, $4)`,

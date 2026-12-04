@@ -57,6 +57,20 @@ export function generatePassword(prefix: string = 'Parent'): string {
     return `${prefix}@${digits}`;
 }
 
+const ROLE_PASSWORD_PREFIX: Record<string, string> = {
+    TenantAdmin: 'Admin',
+    BranchManager: 'Manager',
+    Finance: 'Finance',
+    Instructor: 'Instructor',
+    Staff: 'Staff',
+    Guardian: 'Parent',
+};
+
+/** Generates a readable temporary sign-in password tailored to the assigned role (e.g. `Instructor@4829`). */
+export function generateRolePassword(role: string): string {
+    return generatePassword(ROLE_PASSWORD_PREFIX[role] ?? 'User');
+}
+
 export function verifyPassword(password: string, stored: string) {
     const [algorithm, salt, hash] = stored.split('$');
     if (algorithm !== 'scrypt' || !salt || !hash) return false;

@@ -2,7 +2,9 @@ import { NextRequest } from 'next/server';
 import { callFn, query } from '@/lib/db/db';
 import { authorize } from '@/lib/api/context';
 import { ok, fail, problem } from '@/lib/api/respond';
-import { requireAssignedBatch } from '@/lib/api/scope';
+import { requireAssignedBatch, requireStudentInScope } from '@/lib/api/scope';
+
+const NOTICE_TYPES = ['announcement', 'notice', 'alert', 'event', 'meeting'];
 
 /**
  * Notices & Circular Broadcasts API
@@ -23,15 +25,63 @@ export async function POST(req: NextRequest) {
     if (context instanceof Response) return context;
 
     try {
-        const { title, content, noticeType, status, priority, targetAudience, targetBatchId, branchId, channels, scheduledAt, expiresAt, isPinned } = await req.json();
+        const { title, content, noticeType, status, priority, targetAudience, targetBatchId, branchId, channels, scheduledAt, expiresAt, isPinned,
+            eventStartAt, eventEndAt, venue, meetingLink, targetStudentIds } = await req.json();
         if (targetBatchId) await requireAssignedBatch(context, targetBatchId);
 
-        if (!title || !content) {
+        // Individual notices go to particular students (and their guardians) only
+        const isIndividual = targetAudience === 'individual';
+        const studentIds: string[] = isIndividual && Array.isArray(targetStudentIds)
+            ? [...new Set(targetStudentIds.map((id: unknown) => String(id)).filter(Boolean))]
+            : [];
+        if (isIndividual) {
+            if (studentIds.length === 0) {
+                return problem(context, req, 400, 'Validation Error', 'Choose at least one student to send this notice to.');
+            }
+            if (studentIds.length > 200) {
+                return problem(context, req, 400, 'Validation Error', 'A notice can be sent to at most 200 individual students.');
+            }
+            const found = await query<{ student_id: string }>(
+                'SELECT student_id FROM academics.students WHERE tenant_id = $1 AND student_id::text = ANY($2::text[])',
+                [context.tenantId, studentIds]);
+            if (found.length !== studentIds.length) {
+                return problem(context, req, 400, 'Validation Error', 'One or more selected students were not found.');
+            }
+            for (const id of studentIds) await requireStudentInScope(context, id);
+        }
+
+        if (!String(title ?? '').trim() || !String(content ?? '').trim()) {
             return problem(context, req, 400, 'Validation Error', 'Title and content are required fields.');
+        }
+        if (noticeType && !NOTICE_TYPES.includes(noticeType)) {
+            return problem(context, req, 400, 'Validation Error', `Type must be one of: ${NOTICE_TYPES.join(', ')}.`);
+        }
+
+        const isEvent = noticeType === 'event';
+        const isMeeting = noticeType === 'meeting';
+        const startAt = isEvent || isMeeting ? eventStartAt || null : null;
+        const endAt = isEvent || isMeeting ? eventEndAt || null : null;
+        const venueValue = isEvent ? String(venue ?? '').trim() || null : null;
+        const linkValue = isMeeting ? String(meetingLink ?? '').trim() || null : null;
+
+        if (isEvent && (!startAt || !endAt || !venueValue)) {
+            return problem(context, req, 400, 'Validation Error', 'Events need a start time, end time and venue.');
+        }
+        if (isMeeting && (!startAt || !linkValue)) {
+            return problem(context, req, 400, 'Validation Error', 'Meetings need a start time and a meeting link.');
+        }
+        if (startAt && Number.isNaN(Date.parse(startAt))) {
+            return problem(context, req, 400, 'Validation Error', 'Start time is not a valid date.');
+        }
+        if (endAt && (Number.isNaN(Date.parse(endAt)) || Date.parse(endAt) <= Date.parse(startAt))) {
+            return problem(context, req, 400, 'Validation Error', 'End time must be after the start time.');
+        }
+        if (linkValue && !/^https?:\/\/\S+$/i.test(linkValue)) {
+            return problem(context, req, 400, 'Validation Error', 'Meeting link must be a valid http(s) URL.');
         }
 
         const result = await callFn<{ success: boolean; noticeId?: string; status?: string }>('engagement.fn_notice_publish',
-            context.tenantId, title, content, noticeType, status, priority, targetAudience, targetBatchId || null,
+            context.tenantId, title, content, noticeType, status, priority, targetAudience, isIndividual ? null : targetBatchId || null,
             context.branchId ?? branchId ?? null, Array.isArray(channels) ? channels : null, expiresAt || null, context.actorId, isPinned);
 
         if (status === 'scheduled' && scheduledAt && result?.noticeId) {
@@ -41,6 +91,20 @@ export async function POST(req: NextRequest) {
                     [scheduledAt, result.noticeId, context.tenantId]
                 );
             } catch {}
+        }
+
+        if (isIndividual && result?.noticeId) {
+            await query('UPDATE engagement.notices SET target_student_ids = $1::uuid[] WHERE notice_id = $2 AND tenant_id = $3',
+                [studentIds, result.noticeId, context.tenantId]);
+        }
+
+        if ((isEvent || isMeeting) && result?.noticeId) {
+            await query(
+                `UPDATE engagement.notices
+                 SET event_start_at = $1, event_end_at = $2, venue = $3, meeting_link = $4
+                 WHERE notice_id = $5 AND tenant_id = $6`,
+                [startAt, endAt, venueValue, linkValue, result.noticeId, context.tenantId]
+            );
         }
 
         return ok(context, result, 201);

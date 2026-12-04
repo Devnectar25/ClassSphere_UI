@@ -126,6 +126,7 @@ async function loadHousehold(context: RequestContext, guardianId: string | null)
                             noticeId: 'demo-n1',
                             title: `Welcome to ${orgName} Parent Portal`,
                             content: 'This is a live preview of how notices, circulars, and announcements appear to parents and guardians.',
+                            noticeType: 'announcement',
                             priority: 'normal',
                             publishedAt: new Date().toISOString(),
                             isPinned: true,
@@ -427,6 +428,7 @@ export async function POST(req: NextRequest) {
                     amount: Number(body.amount),
                     currency: household.currency || 'INR',
                     actorId: context.actorId,
+                    autopay: body.autopay !== false,
                 }));
             }
 
@@ -452,12 +454,18 @@ export async function POST(req: NextRequest) {
             case 'pay_installment':
             case 'pay_invoice':
             case 'clear_course_balance': {
-                if (body.razorpayOrderId && body.razorpayPaymentId) {
+                const orderOrSubId = body.razorpayOrderId || body.razorpaySubscriptionId;
+                if (orderOrSubId && body.razorpayPaymentId) {
                     const result = await captureFeePaymentOrder({
-                        orderId: String(body.razorpayOrderId),
+                        orderId: String(orderOrSubId),
                         paymentId: String(body.razorpayPaymentId),
-                        paymentMethod: 'Razorpay',
-                        portal: { tenantId: context.tenantId, studentId: ward.id, signature: String(body.razorpaySignature || '') },
+                        paymentMethod: body.razorpaySubscriptionId ? 'Razorpay AutoPay' : 'Razorpay',
+                        portal: {
+                            tenantId: context.tenantId,
+                            studentId: ward.id,
+                            signature: String(body.razorpaySignature || ''),
+                            subscriptionId: body.razorpaySubscriptionId ? String(body.razorpaySubscriptionId) : undefined,
+                        },
                     });
                     if (!result) return problem(context, req, 404, 'Not Found', 'Payment order not found.');
                     return ok(context, result);

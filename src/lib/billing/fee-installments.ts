@@ -5,6 +5,7 @@ import {
 } from '@/lib/billing/credit-ledger';
 import { academyToday } from '@/lib/billing/course-period';
 import { carryForwardShortfall, getRestorableAmount, restoreCarriedBalance } from '@/lib/billing/installment-carry';
+import { getEnrollmentSubjectsMap, type EnrollmentSubjectSnapshot } from '@/lib/billing/subject-fees';
 
 export interface CourseInstallment {
     invoiceId: string;
@@ -77,6 +78,7 @@ export interface StudentCourseBreakdown {
     isFullyPaid: boolean;
     finalInvoiceNumber?: string;
     finalInvoiceDate?: string;
+    subjects?: EnrollmentSubjectSnapshot[];
     installments: CourseInstallment[];
     payments: Array<{
         paymentId: string;
@@ -380,29 +382,36 @@ export async function getStudentCourseFeeBreakdown(
         };
     };
 
+    const subjectsByEnrollment = await getEnrollmentSubjectsMap(
+        { query }, tenantId, enrollments.map(e => e.enrollment_id)
+    );
+
     const courses: StudentCourseBreakdown[] = enrollments.map(enr => {
         const isActive = ACTIVE_ENROLLMENT.includes(enr.status);
-        return buildCourse(
-            invoiceRows.filter(inv => inv.enrollment_id === enr.enrollment_id),
-            {
-                enrollmentId: enr.enrollment_id,
-                enrollmentStatus: enr.status,
-                courseId: enr.course_id,
-                courseTitle: enr.course_title,
-                courseCode: enr.course_code,
-                batchId: enr.batch_id,
-                batchName: enr.batch_name,
-                branchId: enr.branch_id || undefined,
-                branchName: enr.branch_name || undefined,
-                advanceCredit: Number(enr.advance_credit),
-                feePlan: enr.plan_mode ? {
-                    paymentMode: enr.plan_mode, frequency: enr.plan_frequency, installmentCount: Number(enr.plan_count),
-                    creditAllocation: enr.plan_allocation!, payableAmount: Number(enr.plan_payable)
-                } : null,
-                feePlanPending: isActive && enr.plan_pending
-            },
-            enr.plan_net_fee !== null ? Number(enr.plan_net_fee) : Number(enr.tuition_amount) || 0
-        );
+        return {
+            ...buildCourse(
+                invoiceRows.filter(inv => inv.enrollment_id === enr.enrollment_id),
+                {
+                    enrollmentId: enr.enrollment_id,
+                    enrollmentStatus: enr.status,
+                    courseId: enr.course_id,
+                    courseTitle: enr.course_title,
+                    courseCode: enr.course_code,
+                    batchId: enr.batch_id,
+                    batchName: enr.batch_name,
+                    branchId: enr.branch_id || undefined,
+                    branchName: enr.branch_name || undefined,
+                    advanceCredit: Number(enr.advance_credit),
+                    feePlan: enr.plan_mode ? {
+                        paymentMode: enr.plan_mode, frequency: enr.plan_frequency, installmentCount: Number(enr.plan_count),
+                        creditAllocation: enr.plan_allocation!, payableAmount: Number(enr.plan_payable)
+                    } : null,
+                    feePlanPending: isActive && enr.plan_pending
+                },
+                enr.plan_net_fee !== null ? Number(enr.plan_net_fee) : Number(enr.tuition_amount) || 0
+            ),
+            subjects: subjectsByEnrollment.get(enr.enrollment_id) ?? [],
+        };
     });
 
     // Invoices that could not be matched to one course are shown on their own, never mixed into a course
@@ -925,8 +934,11 @@ export async function createFeePaymentOrder(params: {
     amount: number;
     currency?: string;
     actorId: string;
+    autopay?: boolean;
 }): Promise<{
     orderId: string;
+    subscriptionId?: string;
+    isAutopay?: boolean;
     amount: number;
     currency: string;
     keyId: string;
@@ -950,26 +962,86 @@ export async function createFeePaymentOrder(params: {
     const currency = params.currency || 'INR';
     const amountInPaise = toMinor(amount);
     const configured = Boolean(keyId && keySecret && !keyId.startsWith('rzp_mock'));
-    let orderId: string;
+    let orderId: string = '';
+    let subscriptionId: string | undefined;
 
     if (configured) {
         const auth = 'Basic ' + Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-        const res = await fetch('https://api.razorpay.com/v1/orders', {
-            method: 'POST',
-            headers: { 'Authorization': auth, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                amount: amountInPaise,
-                currency,
-                receipt: `FEE-${Date.now()}`,
-                payment_capture: 1, // a successful QR, UPI or card payment is captured by itself
-                notes: { purpose: 'course_fee', studentId, enrollmentId: scope.enrollmentId ?? '', invoiceId: params.invoiceId ?? '' },
-            }),
-        }).catch(() => null);
-        if (!res?.ok) {
-            console.error('[Razorpay order failed]', res ? `${res.status} ${await res.text()}` : 'no response');
-            throw billingError('invalid', 'The payment gateway could not start this payment. Please try again.');
+
+        // When autopay is requested for an installment/course fee, try creating a Razorpay Subscription (UPI Autopay / e-Mandate)
+        if (params.autopay) {
+            try {
+                const remainingRows = scope.enrollmentId
+                    ? await query<{ cnt: string }>(
+                        `SELECT COUNT(*)::text AS cnt FROM billing.invoices WHERE tenant_id = $1 AND enrollment_id = $2 AND balance_amount > 0 AND status <> 'void'`,
+                        [tenantId, scope.enrollmentId]
+                    )
+                    : [];
+                const totalCount = Math.max(1, Math.min(60, Number(remainingRows[0]?.cnt || 12)));
+
+                const planRes = await fetch('https://api.razorpay.com/v1/plans', {
+                    method: 'POST',
+                    headers: { 'Authorization': auth, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        period: 'monthly',
+                        interval: 1,
+                        item: {
+                            name: `${scope.courseTitle} Installment`.slice(0, 100),
+                            amount: amountInPaise,
+                            currency,
+                            description: `AutoPay installment for ${scope.courseTitle}`.slice(0, 200),
+                        },
+                    }),
+                });
+                if (planRes.ok) {
+                    const planData = (await planRes.json()) as { id?: string };
+                    if (planData.id) {
+                        const subRes = await fetch('https://api.razorpay.com/v1/subscriptions', {
+                            method: 'POST',
+                            headers: { 'Authorization': auth, 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                plan_id: planData.id,
+                                total_count: totalCount,
+                                customer_notify: 1,
+                                notes: { purpose: 'course_fee_autopay', studentId, enrollmentId: scope.enrollmentId ?? '', invoiceId: params.invoiceId ?? '' },
+                            }),
+                        });
+                        if (subRes.ok) {
+                            const subData = (await subRes.json()) as { id?: string };
+                            if (subData.id) {
+                                subscriptionId = subData.id;
+                                orderId = subData.id;
+                            }
+                        } else {
+                            console.warn('[Razorpay subscription fallback]', `${subRes.status} ${await subRes.text()}`);
+                        }
+                    }
+                } else {
+                    console.warn('[Razorpay plan fallback]', `${planRes.status} ${await planRes.text()}`);
+                }
+            } catch (subErr) {
+                console.warn('[Razorpay autopay warning]', subErr);
+            }
         }
-        orderId = ((await res.json()) as { id: string }).id;
+
+        if (!orderId) {
+            const res = await fetch('https://api.razorpay.com/v1/orders', {
+                method: 'POST',
+                headers: { 'Authorization': auth, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    amount: amountInPaise,
+                    currency,
+                    receipt: `FEE-${Date.now()}`,
+                    payment_capture: 1, // a successful QR, UPI or card payment is captured by itself
+                    notes: { purpose: 'course_fee', studentId, enrollmentId: scope.enrollmentId ?? '', invoiceId: params.invoiceId ?? '' },
+                }),
+            }).catch(() => null);
+            if (!res?.ok) {
+                console.error('[Razorpay order failed]', res ? `${res.status} ${await res.text()}` : 'no response');
+                throw billingError('invalid', 'The payment gateway could not start this payment. Please try again.');
+            }
+            orderId = ((await res.json()) as { id: string }).id;
+        }
     } else {
         // Local development without gateway keys; never available in production
         if (process.env.NODE_ENV === 'production') throw billingError('invalid', 'Online payments are not configured for this academy.');
@@ -980,16 +1052,28 @@ export async function createFeePaymentOrder(params: {
         `INSERT INTO billing.payment_orders (order_id, tenant_id, student_id, enrollment_id, invoice_id, amount, currency, gateway, created_by_actor_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [orderId, tenantId, studentId, scope.enrollmentId, params.invoiceId ?? null, amount, currency, configured ? 'razorpay' : 'simulation', params.actorId]);
-    return { orderId, amount: amountInPaise, currency, keyId: keyId || 'rzp_test_sim', ...(configured ? {} : { isSimulation: true }) };
+    return {
+        orderId,
+        ...(subscriptionId ? { subscriptionId, isAutopay: true } : {}),
+        amount: amountInPaise,
+        currency,
+        keyId: keyId || 'rzp_test_sim',
+        ...(configured ? {} : { isSimulation: true }),
+    };
 }
 
-/** Verifies the Razorpay checkout signature. */
-export function verifyFeePaymentSignature(params: { orderId: string; paymentId: string; signature: string }): boolean {
+/** Verifies the Razorpay checkout signature (supports both standard orders and Autopay subscriptions). */
+export function verifyFeePaymentSignature(params: { orderId: string; paymentId: string; signature: string; subscriptionId?: string }): boolean {
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
     if (!keySecret) return false;
-    const expected = Buffer.from(crypto.createHmac('sha256', keySecret).update(`${params.orderId}|${params.paymentId}`).digest('hex'));
     const actual = Buffer.from(params.signature);
-    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    const check = (payload: string) => {
+        const expected = Buffer.from(crypto.createHmac('sha256', keySecret).update(payload).digest('hex'));
+        return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    };
+    if (params.subscriptionId && check(`${params.paymentId}|${params.subscriptionId}`)) return true;
+    if (params.orderId.startsWith('sub_') && check(`${params.paymentId}|${params.orderId}`)) return true;
+    return check(`${params.orderId}|${params.paymentId}`);
 }
 
 /**
@@ -999,7 +1083,7 @@ export function verifyFeePaymentSignature(params: { orderId: string; paymentId: 
 export async function captureFeePaymentOrder(params: {
     orderId: string; paymentId: string; paymentMethod: string;
     /** Set by the portal: the order must belong to this student, and the signature must be valid. */
-    portal?: { tenantId: string; studentId: string; signature: string };
+    portal?: { tenantId: string; studentId: string; signature: string; subscriptionId?: string };
     /** Set by the webhook: amount captured by the gateway, in paise. */
     capturedPaise?: number;
 }): Promise<ProcessPaymentResult | null> {
@@ -1016,7 +1100,12 @@ export async function captureFeePaymentOrder(params: {
                 throw billingError('forbidden', 'This payment order belongs to a different student.');
             }
             if (order.gateway === 'razorpay'
-                && !verifyFeePaymentSignature({ orderId: params.orderId, paymentId: params.paymentId, signature: params.portal.signature })) {
+                && !verifyFeePaymentSignature({
+                    orderId: params.orderId,
+                    paymentId: params.paymentId,
+                    signature: params.portal.signature,
+                    subscriptionId: params.portal.subscriptionId,
+                })) {
                 throw billingError('invalid', 'Razorpay signature could not be verified.');
             }
             if (order.gateway === 'simulation' && process.env.NODE_ENV === 'production') throw billingError('forbidden', 'Simulated payments are disabled.');
