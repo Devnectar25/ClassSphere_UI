@@ -9,6 +9,7 @@ import {
     Megaphone, Info, AlertTriangle, Video, MapPin, Link2, Pin
 } from 'lucide-react';
 import { api, formatDate, formatMoney } from '@/lib/api';
+import StudentIdCard, { type StudentIdCardData } from '@/components/StudentIdCard';
 import SignOutButton from '@/components/SignOutButton';
 import { useSession } from '@/lib/session';
 import { gradeClass } from '@/lib/academy';
@@ -122,6 +123,7 @@ interface Ward {
     creditBalance?: number;
     attendanceHistory: Array<{ date: string; batch: string; status: string; remarks: string | null }>;
     testResults: TestResult[];
+    idCard?: StudentIdCardData | null;
 }
 interface Household {
     guardianId: string; householdId: string; academicSession: string; guardianName: string; guardianEmail: string;
@@ -147,11 +149,12 @@ const NOTICE_TYPES: Record<string, { label: string; icon: React.ElementType; acc
 const noticeStyle = (type?: string) => NOTICE_TYPES[type ?? 'notice'] ?? NOTICE_TYPES.notice;
 const formatDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
-type Page = 'overview' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements';
+type Page = 'overview' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements';
 type ModalKind = 'practice' | 'absence' | 'advisory' | 'pay' | null;
 
 const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'id-card', label: 'ID Card', icon: CreditCard },
     { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
     { id: 'fees', label: 'Fees & Payments', icon: Wallet },
     { id: 'results', label: 'Test Results', icon: GraduationCap },
@@ -1011,30 +1014,47 @@ export default function ParentPortalPage() {
                                                 return <p className="m-auto py-6 text-center text-slate-500 text-xs">No achievements yet.</p>;
                                             }
                                             return (
-                                                <>
+                                                <div className="flex flex-col gap-2.5">
                                                     {ward.distinctions.slice(0, 3).map(d => (
-                                                        <div key={d.id} className="flex items-center gap-3 p-3 rounded-lg bg-amber-50/60 border border-amber-100">
-                                                            <div className="h-9 w-9 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0"><Award size={17} /></div>
-                                                            <div className="min-w-0 flex-1">
-                                                                <div className="font-semibold text-[13px] text-slate-900 truncate">{d.title}</div>
-                                                                <div className="text-[11px] text-slate-500 truncate">{d.issuer}{d.grade ? ` • ${d.grade}` : ''}</div>
+                                                        <div key={d.id} className="group flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-amber-50/85 via-white to-white border border-amber-200/80 border-l-4 border-l-amber-400 shadow-xs hover:shadow-sm transition">
+                                                            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                                                                <Award size={19} />
                                                             </div>
-                                                            <span className="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wide bg-amber-50 text-amber-700 border-amber-200 shrink-0">{ward.preferredName}</span>
+                                                            <div className="min-w-0 flex-1">
+                                                                <div className="font-bold text-[13.5px] text-slate-900 truncate">{d.title}</div>
+                                                                <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                                                    {d.issuer && <span className="font-medium text-slate-600">{d.issuer}</span>}
+                                                                    {d.grade && (
+                                                                        <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">
+                                                                            {d.grade}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                            <span className="px-2.5 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider bg-white text-amber-700 border-amber-200 shadow-2xs shrink-0">
+                                                                {ward.preferredName}
+                                                            </span>
                                                         </div>
                                                     ))}
                                                     {boardOthers
                                                         .slice(0, Math.max(0, 4 - Math.min(3, ward.distinctions.length)))
                                                         .map(a => (
-                                                            <div key={a.achievementId} className="flex items-center gap-3 p-3 rounded-lg border border-slate-200">
-                                                                <div className="h-9 w-9 rounded-lg bg-[#1e3a8a]/10 text-[#1e3a8a] flex items-center justify-center shrink-0"><Award size={17} /></div>
-                                                                <div className="min-w-0 flex-1">
-                                                                    <div className="font-semibold text-[13px] text-slate-900 truncate">{a.title}</div>
-                                                                    <div className="text-[11px] text-slate-500 truncate">{a.studentName} • {a.level} level</div>
+                                                            <div key={a.achievementId} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-slate-50/90 via-white to-white border border-slate-200/90 border-l-4 border-l-[#1e3a8a] shadow-xs hover:shadow-sm transition">
+                                                                <div className="h-10 w-10 rounded-xl bg-[#1e3a8a]/10 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                                                                    <Award size={19} />
                                                                 </div>
-                                                                <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">{formatDate(a.awardDate)}</span>
+                                                                <div className="min-w-0 flex-1">
+                                                                    <div className="font-bold text-[13.5px] text-slate-900 truncate">{a.title}</div>
+                                                                    <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                                                        <span className="font-medium text-slate-700">{a.studentName}</span>
+                                                                        <span>•</span>
+                                                                        <span className="px-2 py-0.5 rounded-full bg-blue-50 text-[#1e3a8a] font-semibold text-[10px]">{a.level} level</span>
+                                                                    </div>
+                                                                </div>
+                                                                <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">{formatDate(a.awardDate)}</span>
                                                             </div>
                                                         ))}
-                                                </>
+                                                </div>
                                             );
                                         })()}
                                     </div>
@@ -1521,15 +1541,61 @@ export default function ParentPortalPage() {
                         <div className="grid grid-cols-1 gap-4">
                             <section className={card}>
                                 <div className={eyebrow}>{ward.preferredName}&apos;s achievements</div>
-                                <div className="mt-2 flex flex-col gap-2">
-                                    {ward.distinctions.length === 0 && <p className="py-4 text-center text-slate-500 text-xs">No achievements yet.</p>}
+                                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    {ward.distinctions.length === 0 && <p className="col-span-full py-4 text-center text-slate-500 text-xs">No achievements yet.</p>}
                                     {ward.distinctions.map(d => (
-                                        <div key={d.id} className="flex items-center gap-2.5 p-2.5 rounded-lg bg-amber-50/60 border border-amber-100">
-                                            <Award size={16} className="text-amber-600 shrink-0" />
-                                            <div className="min-w-0"><div className="font-medium text-[13px]">{d.title}</div><div className="text-[11px] text-slate-500">{d.issuer} • {d.grade}</div></div>
+                                        <div key={d.id} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-amber-50/85 via-white to-white border border-amber-200/80 border-l-4 border-l-amber-400 shadow-xs">
+                                            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                                                <Award size={19} />
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="font-bold text-[13.5px] text-slate-900 truncate">{d.title}</div>
+                                                <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                                    {d.issuer && <span className="font-medium text-slate-600">{d.issuer}</span>}
+                                                    {d.grade && (
+                                                        <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">
+                                                            {d.grade}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
                                         </div>
                                     ))}
                                 </div>
+                            </section>
+                        </div>
+                    )}
+
+                    {page === 'id-card' && (
+                        <div className="space-y-4">
+                            <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                                    <div>
+                                        <div className={eyebrow}>Digital Identity Card</div>
+                                        <h2 className="text-lg font-bold text-slate-900 mt-0.5">
+                                            {ward.name} — Student ID Card
+                                        </h2>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            Official academy identity card with front &amp; back QR verification, CR80 PDF, PNG, and print support.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {ward.idCard ? (
+                                    <div className="flex justify-center py-2">
+                                        <StudentIdCard card={ward.idCard} />
+                                    </div>
+                                ) : (
+                                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center">
+                                        <CreditCard className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                                        <div className="text-sm font-semibold text-slate-700">
+                                            Digital ID Card Not Generated Yet
+                                        </div>
+                                        <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                                            Once your enrollment is approved and student photograph is on file, your Digital Student ID Card will appear here automatically.
+                                        </p>
+                                    </div>
+                                )}
                             </section>
                         </div>
                     )}

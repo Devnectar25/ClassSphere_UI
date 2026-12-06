@@ -67,6 +67,10 @@ function GuardiansContent() {
 
     // Modals & local state
     const [adding, setAdding] = useState(false);
+    const [importing, setImporting] = useState(false);
+    const [importCsv, setImportCsv] = useState('');
+    const [importBusy, setImportBusy] = useState(false);
+    const [importError, setImportError] = useState<string | null>(null);
     const [editingGuardian, setEditingGuardian] = useState<RawGuardian | null>(null);
     const [resettingGuardian, setResettingGuardian] = useState<UIGuardian | null>(null);
     const [credentials, setCredentials] = useState<GuardianCredentials | null>(null);
@@ -108,9 +112,8 @@ function GuardiansContent() {
             const fullName = `${g.firstName} ${g.lastName}`.trim();
             const portalStatus: PortalStatus = g.hasPortalAccess ? 'active' : 'none';
 
-            const isOverdue = g.payerStatus?.toLowerCase() === 'overdue';
-            const dueAmount = isOverdue ? 4500 : 0;
-            const overdueDays = isOverdue ? 12 : 0;
+            const dueAmount = Number(g.dueAmount ?? 0);
+            const overdueDays = Number(g.overdueDays ?? 0);
 
             return {
                 ...g,
@@ -456,7 +459,7 @@ function GuardiansContent() {
                             <button
                                 type="button"
                                 className="btn-secondary"
-                                onClick={() => alert('Import parents feature')}
+                                onClick={() => { setImportCsv(''); setImportError(null); setImporting(true); }}
                                 style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
@@ -602,6 +605,75 @@ function GuardiansContent() {
                     credentials={credentials}
                     onClose={() => setCredentials(null)}
                 />
+            )}
+
+            {/* Import Parents CSV Modal */}
+            {importing && (
+                <Modal title="Import Parents (CSV)" onClose={() => setImporting(false)} maxWidth="560px">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
+                            Upload a CSV file or paste rows with columns: <code>firstName, lastName, relationship, phone, email, studentCode</code>
+                        </div>
+                        <input
+                            type="file"
+                            accept=".csv,text/csv"
+                            onChange={async e => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                setImportCsv(await file.text());
+                            }}
+                        />
+                        <textarea
+                            className="cs-input"
+                            rows={6}
+                            placeholder={'firstName,lastName,relationship,phone,email,studentCode\nRohan,Desai,Father,+91 9820001122,rohan@example.com,STUD-50'}
+                            value={importCsv}
+                            onChange={e => setImportCsv(e.target.value)}
+                            style={{ fontFamily: 'monospace', fontSize: '12px' }}
+                        />
+                        {importError && <div style={{ fontSize: '12.5px', color: 'var(--cs-danger)' }}>{importError}</div>}
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                            <button type="button" className="btn-secondary" onClick={() => setImporting(false)} disabled={importBusy}>Cancel</button>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={importBusy || !importCsv.trim()}
+                                onClick={async () => {
+                                    setImportBusy(true);
+                                    setImportError(null);
+                                    try {
+                                        const lines = importCsv.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                                        const startIdx = lines[0]?.toLowerCase().includes('firstname') ? 1 : 0;
+                                        const studentRes = await api<{ students: Array<{ studentId: string; enrollmentNumber: string }> }>('/students?limit=200');
+                                        const byCode = new Map(studentRes.students.map(s => [String(s.enrollmentNumber || '').toUpperCase(), s.studentId]));
+                                        let createdCount = 0;
+                                        for (let i = startIdx; i < lines.length; i++) {
+                                            const [firstName, lastName, relationship, phone, email, studentCode] = lines[i].split(',').map(c => c.trim());
+                                            const sid = byCode.get(String(studentCode || '').toUpperCase());
+                                            if (!firstName || !lastName || !phone || !email || !sid) {
+                                                throw new Error(`Row ${i + 1}: missing required field or unknown student code "${studentCode || ''}".`);
+                                            }
+                                            await api('/guardians', {
+                                                method: 'POST',
+                                                body: JSON.stringify({ firstName, lastName, relationship: relationship || 'Parent', phone, email, studentIds: [sid], createLogin: false }),
+                                            });
+                                            createdCount++;
+                                        }
+                                        setImporting(false);
+                                        reload();
+                                        setActionBanner({ type: 'success', text: `Imported ${createdCount} parent${createdCount === 1 ? '' : 's'} successfully.` });
+                                    } catch (err) {
+                                        setImportError((err as Error).message);
+                                    } finally {
+                                        setImportBusy(false);
+                                    }
+                                }}
+                            >
+                                {importBusy ? 'Importing…' : 'Import Parents'}
+                            </button>
+                        </div>
+                    </div>
+                </Modal>
             )}
         </>
     );

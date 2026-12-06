@@ -198,11 +198,30 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
     const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     const [branding, setBranding] = useState({
-        primaryColor: org.branding.primaryColor ?? '',
+        primaryColor: org.branding.primaryColor ?? '#1E3A8A',
+        secondaryColor: org.branding.secondaryColor ?? '#0F172A',
         tagline: org.branding.tagline ?? '',
         logoUrl: org.branding.logoUrl ?? '',
+        academyAddress: org.branding.academyAddress ?? org.settings.address ?? org.settings.city ?? '',
+        academyPhone: org.branding.academyPhone ?? org.settings.phone ?? '',
+        signatoryName: org.branding.signatoryName ?? '',
+        signatoryDesignation: org.branding.signatoryDesignation ?? '',
+        signatorySignatureUrl: org.branding.signatorySignatureUrl ?? '',
     });
     const [triggers, setTriggers] = useState(org.settings.notificationTriggers ?? []);
+    const sAny = org.settings as Record<string, any>;
+    const [gateway, setGateway] = useState({
+        razorpayEnabled: Boolean(sAny?.paymentGateway?.razorpayEnabled ?? true),
+        razorpayKeyId: String(sAny?.paymentGateway?.razorpayKeyId ?? ''),
+        upiId: String(sAny?.paymentGateway?.upiId ?? ''),
+        autopayEnabled: Boolean(sAny?.paymentGateway?.autopayEnabled ?? true),
+    });
+    const [security, setSecurity] = useState({
+        sessionTimeoutHours: Number(sAny?.security?.sessionTimeoutHours ?? 12),
+        requireMfa: Boolean(sAny?.security?.requireMfa ?? false),
+        auditRetentionDays: Number(sAny?.security?.auditRetentionDays ?? 365),
+    });
+    const { data: auditData } = useApi<{ logs: Array<{ logId: string; action: string; actorName: string | null; entityType: string; createdAt: string }> }>('/reports?type=audit&limit=10');
     const [status, setStatus] = useState<string | null>(null);
 
     // Logo is stored with the academy branding as a data URL (max 512 KB)
@@ -703,16 +722,77 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                 </div>
                             </div>
                         </div>
-                        <div>
-                            <label className="cs-label">Primary Color</label>
-                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-                                <input className="cs-input" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                            <div>
+                                <label className="cs-label">Primary Color</label>
+                                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                    <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                    <input className="cs-input" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                </div>
+                            </div>
+                            <div>
+                                <label className="cs-label">Secondary Color</label>
+                                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                    <input type="color" value={branding.secondaryColor || '#0F172A'} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                    <input className="cs-input" value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                </div>
                             </div>
                         </div>
                         <div>
                             <label className="cs-label">Academy Tagline</label>
                             <input className="cs-input" value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
+                        </div>
+                        <div style={{ paddingTop: '10px', borderTop: '1px solid var(--cs-border)' }}>
+                            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)', marginBottom: '10px' }}>
+                                Student ID Card &amp; Signatory Details
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                                <div>
+                                    <label className="cs-label">Academy Address (ID Card Back)</label>
+                                    <input className="cs-input" placeholder="e.g. 2nd Floor, MG Road, Pune" value={branding.academyAddress} onChange={e => setBranding({ ...branding, academyAddress: e.target.value })} />
+                                </div>
+                                <div>
+                                    <label className="cs-label">Academy Contact Number</label>
+                                    <input className="cs-input" placeholder="e.g. +91 98765 43210" value={branding.academyPhone} onChange={e => setBranding({ ...branding, academyPhone: e.target.value })} />
+                                </div>
+                                <div>
+                                    <label className="cs-label">Authorized Signatory Name</label>
+                                    <input className="cs-input" placeholder="e.g. Dr. Ananya Kulkarni" value={branding.signatoryName} onChange={e => setBranding({ ...branding, signatoryName: e.target.value })} />
+                                </div>
+                                <div>
+                                    <label className="cs-label">Signatory Designation</label>
+                                    <input className="cs-input" placeholder="e.g. Principal / Director" value={branding.signatoryDesignation} onChange={e => setBranding({ ...branding, signatoryDesignation: e.target.value })} />
+                                </div>
+                            </div>
+                            <div style={{ marginTop: '14px' }}>
+                                <label className="cs-label">Authorized Signatory Signature (Optional)</label>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                    {branding.signatorySignatureUrl && (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={branding.signatorySignatureUrl} alt="Signatory signature" style={{ height: 40, maxWidth: 140, objectFit: 'contain', border: '1px solid var(--cs-border)', borderRadius: '6px', padding: '2px 6px', background: '#fff' }} />
+                                    )}
+                                    <label className="btn-secondary" style={{ fontSize: '12px', cursor: 'pointer' }}>
+                                        <Upload size={13} /> Upload signature
+                                        <input
+                                            type="file"
+                                            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                                            style={{ display: 'none' }}
+                                            onChange={e => {
+                                                const file = e.target.files?.[0];
+                                                if (!file) return;
+                                                const reader = new FileReader();
+                                                reader.onload = () => setBranding(b => ({ ...b, signatorySignatureUrl: String(reader.result) }));
+                                                reader.readAsDataURL(file);
+                                            }}
+                                        />
+                                    </label>
+                                    {branding.signatorySignatureUrl && (
+                                        <button type="button" className="btn-ghost" style={{ fontSize: '12px' }} onClick={() => setBranding({ ...branding, signatorySignatureUrl: '' })}>
+                                            Remove
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
                         </div>
                         <SaveButton status={status} label="Save Branding" onClick={() => save({ branding })} />
                     </div>
@@ -1014,27 +1094,116 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                         )}
                     </div>
 
-                    {/* Payment Gateway Placeholders */}
-                    <div className="cs-card" style={{ padding: '40px 24px', textAlign: 'center' }}>
-                        <div style={{ fontSize: '30px', marginBottom: '8px' }}>💳</div>
-                        <div className="section-title" style={{ marginBottom: '6px' }}>
+                    {/* Online Payment Gateway Settings */}
+                    <div className="cs-card" style={{ padding: '24px' }}>
+                        <div className="section-title" style={{ marginBottom: '4px' }}>
                             Online Payment Gateway Settings
                         </div>
-                        <div className="section-subtitle">
-                            Configure Razorpay and UPI merchant credentials for automatic invoice settlements.
+                        <div className="section-subtitle" style={{ marginBottom: '16px' }}>
+                            Configure Razorpay and UPI merchant credentials for automatic invoice settlements and AutoPay.
                         </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', maxWidth: '720px' }}>
+                            <div>
+                                <label className="cs-label">Razorpay Key ID</label>
+                                <input
+                                    className="cs-input"
+                                    placeholder="rzp_live_... or rzp_test_..."
+                                    value={gateway.razorpayKeyId}
+                                    onChange={e => setGateway(g => ({ ...g, razorpayKeyId: e.target.value }))}
+                                />
+                            </div>
+                            <div>
+                                <label className="cs-label">Academy UPI ID (VPA)</label>
+                                <input
+                                    className="cs-input"
+                                    placeholder="academy@upi"
+                                    value={gateway.upiId}
+                                    onChange={e => setGateway(g => ({ ...g, upiId: e.target.value }))}
+                                />
+                            </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', marginTop: '14px', marginBottom: '14px' }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
+                                <input type="checkbox" checked={gateway.razorpayEnabled} onChange={e => setGateway(g => ({ ...g, razorpayEnabled: e.target.checked }))} />
+                                <span>Enable Razorpay Online Checkout</span>
+                            </label>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
+                                <input type="checkbox" checked={gateway.autopayEnabled} onChange={e => setGateway(g => ({ ...g, autopayEnabled: e.target.checked }))} />
+                                <span>Enable Razorpay AutoPay for Installments</span>
+                            </label>
+                        </div>
+                        <SaveButton status={status} label="Save Gateway Settings" onClick={() => save({ settings: { ...org.settings, paymentGateway: gateway } })} />
                     </div>
                 </div>
             )}
 
             {activeTab === 'security' && (
-                <div className="cs-card" style={{ padding: '60px 28px', textAlign: 'center' }}>
-                    <div style={{ fontSize: '32px', marginBottom: '12px' }}>🔐</div>
-                    <div className="section-title" style={{ marginBottom: '8px' }}>
-                        Security Settings
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                    <div className="cs-card" style={{ padding: '24px' }}>
+                        <div className="section-title" style={{ marginBottom: '4px' }}>Security & Session Policy</div>
+                        <div className="section-subtitle" style={{ marginBottom: '16px' }}>
+                            Configure session timeout, multi-factor verification policy, and audit retention for your academy.
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', maxWidth: '640px' }}>
+                            <div>
+                                <label className="cs-label">Session Timeout (hours)</label>
+                                <input
+                                    className="cs-input"
+                                    type="number"
+                                    min="1"
+                                    max="168"
+                                    value={security.sessionTimeoutHours}
+                                    onChange={e => setSecurity(s => ({ ...s, sessionTimeoutHours: Number(e.target.value) || 12 }))}
+                                />
+                            </div>
+                            <div>
+                                <label className="cs-label">Audit Log Retention (days)</label>
+                                <input
+                                    className="cs-input"
+                                    type="number"
+                                    min="30"
+                                    max="3650"
+                                    value={security.auditRetentionDays}
+                                    onChange={e => setSecurity(s => ({ ...s, auditRetentionDays: Number(e.target.value) || 365 }))}
+                                />
+                            </div>
+                        </div>
+                        <div style={{ marginTop: '14px', marginBottom: '14px' }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
+                                <input type="checkbox" checked={security.requireMfa} onChange={e => setSecurity(s => ({ ...s, requireMfa: e.target.checked }))} />
+                                <span>Require MFA for Admin & Finance Accounts</span>
+                            </label>
+                        </div>
+                        <SaveButton status={status} label="Save Security Policy" onClick={() => save({ settings: { ...org.settings, security } })} />
                     </div>
-                    <div className="section-subtitle">
-                        Coming soon — configure MFA, session policy, login history, and audit retention
+
+                    <div className="cs-card" style={{ padding: '24px' }}>
+                        <div className="section-title" style={{ marginBottom: '4px' }}>Recent Security & Audit Activity</div>
+                        <div className="section-subtitle" style={{ marginBottom: '14px' }}>Latest sign-ins and sensitive actions recorded in your academy</div>
+                        <div style={{ overflowX: 'auto' }}>
+                            <table className="cs-table" style={{ width: '100%' }}>
+                                <thead>
+                                    <tr>
+                                        <th>Action</th>
+                                        <th>Actor</th>
+                                        <th>Module</th>
+                                        <th>Timestamp</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {!auditData?.logs?.length ? (
+                                        <tr><td colSpan={4} style={{ textAlign: 'center', padding: '20px', color: 'var(--cs-text-muted)' }}>No recent audit events.</td></tr>
+                                    ) : auditData.logs.map(log => (
+                                        <tr key={log.logId}>
+                                            <td><code>{log.action}</code></td>
+                                            <td>{log.actorName || 'System'}</td>
+                                            <td>{log.entityType}</td>
+                                            <td>{new Date(log.createdAt).toLocaleString()}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
             )}

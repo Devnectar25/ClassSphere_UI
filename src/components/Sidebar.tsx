@@ -6,7 +6,7 @@ import {
     LayoutDashboard, Users, GraduationCap, BookOpen, Calendar,
     CreditCard, Receipt, ClipboardList, Bell, Trophy, BarChart3,
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
-    Shield, ShieldCheck, UserCog, FileCheck, X,
+    Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';
@@ -22,6 +22,7 @@ const navGroups = [
             { href: '/dashboard/courses', icon: BookOpen, label: 'Courses', permission: 'academics.read' },
             { href: '/dashboard/batches', icon: Calendar, label: 'Batches & Schedule', permission: 'academics.read' },
             { href: '/dashboard/students', icon: GraduationCap, label: 'Students', permission: 'students.read' },
+            { href: '/dashboard/id-cards', icon: IdCardIcon, label: 'Student ID Cards', permission: 'students.read' },
             { href: '/dashboard/guardians', icon: Users, label: 'Guardians', permission: 'guardians.read' },
         ]
     },
