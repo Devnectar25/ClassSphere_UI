@@ -4,11 +4,13 @@ import PageState from '@/components/PageState';
 import AuthGuard from '@/components/AuthGuard';
 import { StaffAccessNotice } from '@/components/StaffAccess';
 import { WorkspaceProvider } from '@/lib/workspace';
+import { CategoryProvider } from '@/academy-categories/CategoryContext';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
     return (
         <AuthGuard area="academy">
         <WorkspaceProvider>
+            <CategoryProvider>
             {/* Viewport-high shell: only <main> scrolls, so the sidebar and each page's sticky Topbar stay put */}
             <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--cs-bg)' }}>
                 <Sidebar />
@@ -20,6 +22,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     </Suspense>
                 </main>
             </div>
+            </CategoryProvider>
         </WorkspaceProvider>
         </AuthGuard>
     );

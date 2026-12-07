@@ -1,1 +1,10 @@
-export { default } from './batches';
+'use client';
+import ExistingPage from './batches';
+import CategorySectionPage from '@/academy-categories/pages/CategorySectionPage';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+
+export default function Page() {
+    const { category } = useAcademyCategory();
+    if (category === 'academic') return <ExistingPage />;
+    return <CategorySectionPage section="sessions" />;
+}
