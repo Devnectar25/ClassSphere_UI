@@ -13,6 +13,7 @@ import { ROLE_LABELS, can, clearSession, useSession } from '@/lib/session';
 import Modal from '@/components/Modal';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import NotificationCenter from '@/components/NotificationCenter';
+import CategorySwitcherButton from '@/academy-categories/CategorySwitcherButton';
 
 interface TopbarProps {
     title: string;
@@ -194,6 +195,9 @@ export default function Topbar({ title, subtitle, action }: TopbarProps) {
                             style={{ background: 'none', border: 'none', outline: 'none', color: 'var(--cs-text-primary)', fontSize: '13px', width: '100%', fontFamily: 'inherit' }}
                         />
                     </div>
+
+                    {/* Academy Type Switcher */}
+                    <CategorySwitcherButton />
 
                     {/* Notifications */}
                     <NotificationCenter />
