@@ -192,6 +192,7 @@ export default function AttendancePage() {
     const session = useSession();
     const { workspace, currency } = useWorkspace();
     const canMark = can(session, 'attendance.write');
+    const isInstructor = session?.session?.role === 'Instructor';
     const today = getTodayIso();
     const branchScoped = !!session?.session.branchId;
 
@@ -487,7 +488,7 @@ export default function AttendancePage() {
     );
 
     // Staff Attendance query
-    const staffQueryUrl = viewMode === 'staff'
+    const staffQueryUrl = !isInstructor && viewMode === 'staff'
         ? `/attendance?type=staff&date=${staffDate}${selectedBranchId !== 'all' ? `&branchId=${selectedBranchId}` : ''}`
         : null;
     const { data: staffData, error: staffError, reload: reloadStaff, loading: staffLoading } = useApi<StaffAttendanceResponse>(staffQueryUrl);
@@ -1011,7 +1012,7 @@ export default function AttendancePage() {
 
             <Topbar
                 title="Attendance & Register"
-                subtitle="Daily roll call, student & staff attendance tracking, and batch schedules"
+                subtitle={isInstructor ? "Daily roll call, student attendance tracking, and batch schedules" : "Daily roll call, student & staff attendance tracking, and batch schedules"}
                 action={canMark ? {
                     label: viewMode === 'staff' ? 'Mark Staff Today' : 'Mark Today',
                     onClick: () => {
@@ -1077,6 +1078,7 @@ export default function AttendancePage() {
                             <Calendar size={15} />
                             Daily Attendance
                         </button>
+                        {!isInstructor && (
                         <button
                             onClick={() => setViewMode('staff')}
                             style={{
@@ -1092,6 +1094,7 @@ export default function AttendancePage() {
                             <Briefcase size={15} />
                             Staff Attendance
                         </button>
+                        )}
                         <button
                             onClick={() => setViewMode('student')}
                             style={{
@@ -1472,7 +1475,7 @@ export default function AttendancePage() {
                 {/* ═══════════════════════════════════════════════════════════════
                     VIEW 2: STAFF ATTENDANCE (ROLL CALL BY BRANCH)
                     ═══════════════════════════════════════════════════════════════ */}
-                {viewMode === 'staff' && (
+                {!isInstructor && viewMode === 'staff' && (
                     <div className="cs-card">
                         {/* Staff Toolbar: Date Picker & Actions */}
                         <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
