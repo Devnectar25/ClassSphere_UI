@@ -29,7 +29,17 @@ export interface Workspace {
         academyType: string;
         currency: string;
         timezone: string;
-        branding: { primaryColor?: string; logoUrl?: string | null; tagline?: string };
+        branding: {
+            primaryColor?: string;
+            secondaryColor?: string;
+            logoUrl?: string | null;
+            tagline?: string;
+            academyAddress?: string;
+            academyPhone?: string;
+            signatoryName?: string;
+            signatoryDesignation?: string;
+            signatorySignatureUrl?: string | null;
+        };
         settings: {
             category?: string;
             email?: string;

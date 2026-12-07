@@ -7,7 +7,6 @@ import {
     CreditCard, Receipt, ClipboardList, Bell, Trophy, BarChart3,
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
     Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
-    Award, Sparkles, Package, QrCode, MapPin, Star, Video, Clock, Image as ImageIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';

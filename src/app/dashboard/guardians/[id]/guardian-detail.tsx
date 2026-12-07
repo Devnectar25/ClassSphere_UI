@@ -4,7 +4,8 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
-import { useApi, initials, formatDate } from '@/lib/api';
+import { useApi, initials, formatDate, formatMoney } from '@/lib/api';
+import { useWorkspace } from '@/lib/workspace';
 import {
     ArrowLeft,
     Phone,
@@ -38,7 +39,30 @@ interface GuardianDetail {
     portalEmail: string | null;
     portalLastLogin: string | null;
     payerStatus: string;
+    dueAmount?: number;
+    overdueDays?: number;
     students: LinkedStudent[];
+    invoices?: Array<{
+        invoiceId: string;
+        invoiceNumber: string;
+        studentName: string;
+        designation: string;
+        totalAmount: number;
+        paidAmount: number;
+        balanceAmount: number;
+        dueDate: string;
+        status: string;
+        overdueStatus: string;
+    }>;
+    payments?: Array<{
+        paymentId: string;
+        receiptNumber: string;
+        studentName: string;
+        amount: number;
+        paymentMethod: string;
+        status: string;
+        paidAt: string;
+    }>;
 }
 
 const TABS = [
@@ -53,7 +77,9 @@ const TABS = [
 type TabId = typeof TABS[number]['id'];
 
 export default function GuardianDetailPage({ guardianId }: { guardianId: string }) {
+    const { currency } = useWorkspace();
     const { data: guardians, error, reload } = useApi<GuardianDetail[]>('/guardians');
+    const { data: ledger } = useApi<GuardianDetail>(`/guardians?guardianId=${encodeURIComponent(guardianId)}`);
     const [activeTab, setActiveTab] = useState<TabId>('overview');
     const [isEditing, setIsEditing] = useState(false);
     const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -405,10 +431,80 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                         View Family Invoices
                                     </Link>
                                 </div>
-                                <p style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', lineHeight: 1.5 }}>
-                                    {/* TODO: Backend integration - fetch itemized fee ledger and auto-debit subscriptions for this guardian. */}
-                                    Itemized fee ledger and subscription billing records will appear here once connected.
-                                </p>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                        <div className="section-title" style={{ margin: 0 }}>Invoices ({ledger?.invoices?.length ?? 0})</div>
+                                        <Link href="/dashboard/invoices" className="btn-secondary" style={{ fontSize: '12px' }}>
+                                            Open Invoices Page
+                                        </Link>
+                                    </div>
+                                    {!ledger?.invoices || ledger.invoices.length === 0 ? (
+                                        <p style={{ fontSize: '13px', color: 'var(--cs-text-muted)', margin: 0 }}>No invoices recorded for linked students yet.</p>
+                                    ) : (
+                                        <div style={{ overflowX: 'auto' }}>
+                                            <table className="cs-table" style={{ width: '100%' }}>
+                                                <thead>
+                                                    <tr>
+                                                        <th>Invoice #</th>
+                                                        <th>Student</th>
+                                                        <th>Description</th>
+                                                        <th>Due Date</th>
+                                                        <th style={{ textAlign: 'right' }}>Total</th>
+                                                        <th style={{ textAlign: 'right' }}>Paid</th>
+                                                        <th style={{ textAlign: 'right' }}>Balance</th>
+                                                        <th>Status</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {ledger.invoices.map(inv => (
+                                                        <tr key={inv.invoiceId}>
+                                                            <td><code>{inv.invoiceNumber}</code></td>
+                                                            <td>{inv.studentName}</td>
+                                                            <td>{inv.designation}</td>
+                                                            <td>{formatDate(inv.dueDate)}</td>
+                                                            <td style={{ textAlign: 'right' }}>{formatMoney(inv.totalAmount, currency)}</td>
+                                                            <td style={{ textAlign: 'right' }}>{formatMoney(inv.paidAmount, currency)}</td>
+                                                            <td style={{ textAlign: 'right', fontWeight: 700, color: inv.balanceAmount > 0 ? '#DC2626' : '#059669' }}>{formatMoney(inv.balanceAmount, currency)}</td>
+                                                            <td><span className={`badge ${inv.status === 'paid' ? 'badge-success' : inv.overdueStatus === 'overdue' ? 'badge-danger' : 'badge-warning'}`}>{inv.status}</span></td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+
+                                    <div className="section-title" style={{ margin: '8px 0 0' }}>Payment History ({ledger?.payments?.length ?? 0})</div>
+                                    {!ledger?.payments || ledger.payments.length === 0 ? (
+                                        <p style={{ fontSize: '13px', color: 'var(--cs-text-muted)', margin: 0 }}>No payments recorded yet.</p>
+                                    ) : (
+                                        <div style={{ overflowX: 'auto' }}>
+                                            <table className="cs-table" style={{ width: '100%' }}>
+                                                <thead>
+                                                    <tr>
+                                                        <th>Receipt #</th>
+                                                        <th>Student</th>
+                                                        <th>Method</th>
+                                                        <th>Date</th>
+                                                        <th style={{ textAlign: 'right' }}>Amount</th>
+                                                        <th>Status</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {ledger.payments.map(p => (
+                                                        <tr key={p.paymentId}>
+                                                            <td><code>{p.receiptNumber}</code></td>
+                                                            <td>{p.studentName}</td>
+                                                            <td>{p.paymentMethod}</td>
+                                                            <td>{formatDate(p.paidAt)}</td>
+                                                            <td style={{ textAlign: 'right', fontWeight: 700, color: '#059669' }}>{formatMoney(p.amount, currency)}</td>
+                                                            <td><span className="badge badge-success">{p.status}</span></td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         )}
 

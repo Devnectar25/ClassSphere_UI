@@ -21,6 +21,8 @@ export interface RawGuardian {
     portalEmail: string | null;
     portalLastLogin: string | null;
     payerStatus: string;
+    dueAmount?: number;
+    overdueDays?: number;
     students: LinkedStudent[];
 }
 
@@ -30,7 +32,6 @@ export interface RawGuardian {
 export interface UIGuardian extends RawGuardian {
     fullName: string;
     portalStatus: PortalStatus;
-    // TODO: Backend integration - fetch exact overdue amount and days from invoices/dues API
     dueAmount: number;
     overdueDays: number;
     formattedPhone: string;

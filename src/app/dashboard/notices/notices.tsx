@@ -4,7 +4,7 @@ import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check } from 'lucide-react';
+import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, Pencil, Trash2, Sparkles } from 'lucide-react';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 
@@ -253,12 +253,20 @@ export default function NoticesPage() {
     const { data: notices, error, reload } = useApi<Notice[]>('/notices');
     const { data: batches } = useApi<Array<{ batchId: string; name: string; courseTitle?: string; enrolledCount?: number }>>('/batches');
     const [activeTab, setActiveTab] = useState('all');
+    const [page, setPage] = useState(1);
+    const PAGE_SIZE = 7;
     const [composing, setComposing] = useState(false);
+    const [editingId, setEditingId] = useState<string | null>(null);
     const [form, setForm] = useState(emptyForm);
     const [formError, setFormError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
+    const [generatingMeet, setGeneratingMeet] = useState(false);
+    const { data: googleMeetStatus, reload: reloadGoogleMeet } = useApi<{ configured: boolean; connected: boolean; authUrl: string | null }>('/notices/google-meet');
 
     const filtered = notices?.filter(n => activeTab === 'all' || n.status === activeTab) ?? [];
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    const currentPage = Math.min(page, totalPages);
+    const paginated = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
     const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
     const stats = [
         { label: 'Published this month', value: notices?.filter(n => n.status === 'published' && new Date(n.publishedAt) >= monthStart).length ?? 0, icon: CheckCircle2, color: '#10B981' },
@@ -320,8 +328,13 @@ export default function NoticesPage() {
                 scheduledAt: form.status === 'scheduled' ? form.scheduledAt : null,
                 expiresAt: form.expiresAt || null,
             };
-            await api('/notices', { method: 'POST', body: JSON.stringify(payload) });
+            if (editingId) {
+                await api('/notices', { method: 'PUT', body: JSON.stringify({ ...payload, noticeId: editingId }) });
+            } else {
+                await api('/notices', { method: 'POST', body: JSON.stringify(payload) });
+            }
             setComposing(false);
+            setEditingId(null);
             setForm(emptyForm);
             reload();
         } catch (err) {
@@ -367,8 +380,8 @@ export default function NoticesPage() {
                         </div>
                     </div>
                     <div style={{ display: 'flex', gap: '10px' }}>
-                        <button className="btn-secondary" style={{ fontSize: '13px' }} onClick={() => { setForm({ ...emptyForm, status: 'scheduled' }); setComposing(true); }}><Calendar size={14} /> Schedule</button>
-                        <button className="btn-primary" onClick={() => { setForm(emptyForm); setComposing(true); }}><Send size={14} /> Compose & Send</button>
+                        <button className="btn-secondary" style={{ fontSize: '13px' }} onClick={() => { setEditingId(null); setForm({ ...emptyForm, status: 'scheduled' }); setComposing(true); }}><Calendar size={14} /> Schedule</button>
+                        <button className="btn-primary" onClick={() => { setEditingId(null); setForm(emptyForm); setComposing(true); }}><Send size={14} /> Compose & Send</button>
                     </div>
                 </div>}
 
@@ -377,7 +390,7 @@ export default function NoticesPage() {
                     <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div className="tab-list">
                             {['all', 'published', 'scheduled', 'draft'].map(t => (
-                                <button key={t} className={`tab-trigger${activeTab === t ? ' active' : ''}`} onClick={() => setActiveTab(t)}>
+                                <button key={t} className={`tab-trigger${activeTab === t ? ' active' : ''}`} onClick={() => { setActiveTab(t); setPage(1); }}>
                                     {t.charAt(0).toUpperCase() + t.slice(1)}
                                 </button>
                             ))}
@@ -385,16 +398,17 @@ export default function NoticesPage() {
                     </div>
 
                     {!notices ? <PageState error={error} /> : (
+                        <>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0' }}>
                             {filtered.length === 0 && <div style={{ padding: '24px', fontSize: '13px', color: 'var(--cs-text-muted)' }}>No notices.</div>}
-                            {filtered.map((n, i) => {
+                            {paginated.map((n, i) => {
                                 const tc = typeConfig[n.noticeType] ?? typeConfig.notice;
                                 const sc = statusConfig[n.status];
                                 const pc = priorityConfig[n.priority] ?? priorityConfig.normal;
                                 return (
                                     <div key={n.noticeId} style={{
                                         padding: '20px 24px',
-                                        borderBottom: i < filtered.length - 1 ? '1px solid var(--cs-border)' : 'none',
+                                        borderBottom: i < paginated.length - 1 ? '1px solid var(--cs-border)' : 'none',
                                     }}>
                                         <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px' }}>
                                             <div style={{
@@ -405,11 +419,78 @@ export default function NoticesPage() {
                                                 <tc.icon size={20} color={tc.color} />
                                             </div>
                                             <div style={{ flex: 1 }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-                                                    <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{n.title}</span>
-                                                    <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: `${tc.color}18`, color: tc.color, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{tc.label}</span>
-                                                    <span className={`badge ${sc.cls}`} style={{ fontSize: '10px' }}>{sc.label}</span>
-                                                    <span style={{ fontSize: '11px', color: pc.color, fontWeight: 600 }}>{pc.label}</span>
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                        <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{n.title}</span>
+                                                        <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: `${tc.color}18`, color: tc.color, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{tc.label}</span>
+                                                        <span className={`badge ${sc.cls}`} style={{ fontSize: '10px' }}>{sc.label}</span>
+                                                        <span style={{ fontSize: '11px', color: pc.color, fontWeight: 600 }}>{pc.label}</span>
+                                                    </div>
+                                                    {canPublish && (
+                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                            {(n.status === 'draft' || n.status === 'scheduled') && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-secondary"
+                                                                    style={{ padding: '4px 10px', fontSize: '11px', height: 'auto' }}
+                                                                    onClick={async () => {
+                                                                        await api('/notices', { method: 'PUT', body: JSON.stringify({ noticeId: n.noticeId, action: 'publish' }) });
+                                                                        reload();
+                                                                    }}
+                                                                >
+                                                                    <Send size={11} /> Publish Now
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                className="btn-ghost"
+                                                                title="Edit Notice"
+                                                                style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '6px' }}
+                                                                onClick={() => {
+                                                                    const toLocal = (iso: string | null) => {
+                                                                        if (!iso) return '';
+                                                                        const d = new Date(iso);
+                                                                        return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+                                                                    };
+                                                                    setEditingId(n.noticeId);
+                                                                    setForm({
+                                                                        title: n.title,
+                                                                        content: n.content,
+                                                                        noticeType: n.noticeType,
+                                                                        priority: n.priority,
+                                                                        targetAudience: n.targetAudience,
+                                                                        targetBatchId: '',
+                                                                        channels: n.channels?.length ? n.channels : ['in-app'],
+                                                                        status: n.status,
+                                                                        scheduledAt: n.status === 'scheduled' ? toLocal(n.publishedAt) : '',
+                                                                        expiresAt: n.expiresAt ? n.expiresAt.slice(0, 10) : '',
+                                                                        eventStartAt: toLocal(n.eventStartAt),
+                                                                        eventEndAt: toLocal(n.eventEndAt),
+                                                                        venue: n.venue || '',
+                                                                        meetingLink: n.meetingLink || '',
+                                                                        targetStudents: (n.targetStudents ?? []).map(s => ({ studentId: s.studentId, name: s.name, enrollmentNumber: s.enrollmentNumber })),
+                                                                    });
+                                                                    setFormError(null);
+                                                                    setComposing(true);
+                                                                }}
+                                                            >
+                                                                <Pencil size={11} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="btn-ghost"
+                                                                title="Delete Notice"
+                                                                style={{ padding: '4px 8px', fontSize: '11px', color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '6px' }}
+                                                                onClick={async () => {
+                                                                    if (!confirm(`Delete "${n.title}"?`)) return;
+                                                                    await api(`/notices?noticeId=${encodeURIComponent(n.noticeId)}`, { method: 'DELETE' });
+                                                                    reload();
+                                                                }}
+                                                            >
+                                                                <Trash2 size={11} />
+                                                            </button>
+                                                        </div>
+                                                    )}
                                                 </div>
                                                 <p style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', lineHeight: 1.5, marginBottom: '10px' }}>{n.content}</p>
                                                 {(n.noticeType === 'event' || n.noticeType === 'meeting') && n.eventStartAt && (
@@ -460,6 +541,57 @@ export default function NoticesPage() {
                                 );
                             })}
                         </div>
+                        {filtered.length > 0 && (
+                            <div style={{
+                                padding: '14px 24px',
+                                borderTop: '1px solid var(--cs-border)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                flexWrap: 'wrap',
+                                gap: '12px',
+                                fontSize: '12.5px',
+                                color: 'var(--cs-text-secondary)',
+                            }}>
+                                <div>
+                                    Showing <strong style={{ color: 'var(--cs-text-primary)' }}>{(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(currentPage * PAGE_SIZE, filtered.length)}</strong> of <strong style={{ color: 'var(--cs-text-primary)' }}>{filtered.length}</strong>
+                                </div>
+                                {totalPages > 1 && (
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <button
+                                            type="button"
+                                            className="btn-secondary"
+                                            disabled={currentPage <= 1}
+                                            onClick={() => setPage(p => Math.max(1, p - 1))}
+                                            style={{ padding: '5px 10px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                        >
+                                            <ChevronLeft size={14} /> Prev
+                                        </button>
+                                        {Array.from({ length: totalPages }, (_, idx) => idx + 1).map(pNum => (
+                                            <button
+                                                key={pNum}
+                                                type="button"
+                                                onClick={() => setPage(pNum)}
+                                                className={pNum === currentPage ? 'btn-primary' : 'btn-secondary'}
+                                                style={{ padding: '5px 10px', minWidth: '32px', fontSize: '12px' }}
+                                            >
+                                                {pNum}
+                                            </button>
+                                        ))}
+                                        <button
+                                            type="button"
+                                            className="btn-secondary"
+                                            disabled={currentPage >= totalPages}
+                                            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                                            style={{ padding: '5px 10px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                        >
+                                            Next <ChevronRight size={14} />
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                        </>
                     )}
                 </div>
             </div>
@@ -593,8 +725,62 @@ export default function NoticesPage() {
                                             <label className="cs-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                                 <Link2 size={13} /> Meeting link <span style={{ color: '#EF4444' }}>*</span>
                                             </label>
-                                            <input type="url" className="cs-input" required maxLength={500} placeholder="https://meet.google.com/… or https://zoom.us/j/…" value={form.meetingLink}
-                                                onChange={e => setForm({ ...form, meetingLink: e.target.value })} style={{ background: 'var(--cs-surface)' }} />
+                                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                                <input type="url" className="cs-input" required maxLength={500} placeholder="https://meet.google.com/… or https://meet.jit.si/..." value={form.meetingLink}
+                                                    onChange={e => setForm({ ...form, meetingLink: e.target.value })} style={{ background: 'var(--cs-surface)', flex: '1 1 220px' }} />
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary"
+                                                    disabled={generatingMeet}
+                                                    onClick={async () => {
+                                                        setFormError(null);
+                                                        if (!googleMeetStatus?.configured) {
+                                                            setFormError('Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to ClassSphere_api/.env to use Google Meet, or use Free Jitsi Link.');
+                                                            return;
+                                                        }
+                                                        if (!googleMeetStatus.connected) {
+                                                            if (googleMeetStatus.authUrl) {
+                                                                window.location.href = googleMeetStatus.authUrl;
+                                                            }
+                                                            return;
+                                                        }
+                                                        setGeneratingMeet(true);
+                                                        try {
+                                                            const res = await api<{ meetingLink: string }>('/notices/google-meet', {
+                                                                method: 'POST',
+                                                                body: JSON.stringify({
+                                                                    action: 'create_meeting',
+                                                                    title: form.title || 'ClassSphere Meeting',
+                                                                    startAt: toIso(form.eventStartAt),
+                                                                    endAt: toIso(form.eventEndAt),
+                                                                }),
+                                                            });
+                                                            setForm(f => ({ ...f, meetingLink: res.meetingLink }));
+                                                            reloadGoogleMeet();
+                                                        } catch (err) {
+                                                            setFormError((err as Error).message);
+                                                        } finally {
+                                                            setGeneratingMeet(false);
+                                                        }
+                                                    }}
+                                                    style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', padding: '0 12px', height: '40px' }}
+                                                >
+                                                    <Video size={13} />
+                                                    {generatingMeet ? 'Creating…' : googleMeetStatus?.connected ? 'Google Meet' : 'Connect Google Meet'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary"
+                                                    onClick={() => {
+                                                        const slug = (form.title || 'meeting').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'meeting';
+                                                        const code = Math.random().toString(36).slice(2, 8);
+                                                        setForm({ ...form, meetingLink: `https://meet.jit.si/ClassSphere-${slug}-${code}` });
+                                                    }}
+                                                    style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', padding: '0 12px', height: '40px' }}
+                                                >
+                                                    <Sparkles size={13} /> Free Jitsi Link
+                                                </button>
+                                            </div>
                                         </div>
                                     )}
                                 </div>
