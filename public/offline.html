@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Offline · ClassSphere</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: Inter, system-ui, sans-serif; background: #F8FAFC; color: #0F172A; }
+  .card { max-width: 360px; margin: 24px; padding: 32px 28px; background: #fff; border: 1px solid #E2E8F0; border-radius: 20px; text-align: center; box-shadow: 0 4px 24px rgba(15, 23, 42, .06); }
+  .icon { width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 16px; background: #EEF2FF; display: flex; align-items: center; justify-content: center; font-size: 26px; }
+  h1 { font-size: 19px; margin: 0 0 8px; }
+  p { font-size: 14px; line-height: 1.5; color: #64748B; margin: 0 0 20px; }
+  button { border: 0; border-radius: 12px; padding: 11px 22px; font-weight: 700; font-size: 14px; color: #fff; background: #4F46E5; cursor: pointer; }
+  a { display: block; margin-top: 14px; font-size: 13px; color: #4F46E5; font-weight: 600; text-decoration: none; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">📶</div>
+    <h1>You're offline</h1>
+    <p>This page hasn't been opened on this device yet, so it isn't saved for offline use. Pages you've already opened still work.</p>
+    <button onclick="location.reload()">Try again</button>
+    <a href="/dashboard">Go to dashboard</a>
+  </div>
+  <script>window.addEventListener('online', function () { location.reload(); });</script>
+</body>
+</html>

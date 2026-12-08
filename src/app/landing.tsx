@@ -19,7 +19,7 @@ const ownerPortalCard = {
   ],
   primaryLabel: 'Owner Sign In',
   primaryHref: '/login',
-  secondaryLabel: 'Start Free Trial',
+  secondaryLabel: 'Get Started',
   secondaryHref: '/register',
 };
 
@@ -46,7 +46,7 @@ const features = [
 ];
 
 const howItWorksSteps = [
-  { step: '01', title: 'Register Your Organisation', desc: 'Sign up your academy in 2 minutes with mobile OTP verification, name your institution, and activate your 14-day free trial.', color: '#4F46E5' },
+  { step: '01', title: 'Register Your Organisation', desc: 'Sign up your academy in 2 minutes with mobile OTP verification, name your institution and start using every feature right away.', color: '#4F46E5' },
   { step: '02', title: 'Configure Batches & Fees', desc: 'Set up your courses, weekly schedules, classroom allocations, instructor assignments, and installment fee plans.', color: '#10B981' },
   { step: '03', title: 'Enroll Students & Automate', desc: 'Add student profiles, mark digital attendance, generate compliant GST invoices, and track revenue on live dashboards.', color: '#F59E0B' },
 ];
@@ -62,7 +62,6 @@ export default function LandingPage() {
           { label: 'Modules', href: '#modules' },
           { label: 'Features', href: '#features' },
           { label: 'How It Works', href: '#how-it-works' },
-          { label: 'Pricing', href: '/pricing' },
         ]} />
 
       {/* ─── Hero ─── */}

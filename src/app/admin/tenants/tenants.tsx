@@ -360,7 +360,7 @@ export default function PlatformAdminTenantsPage() {
             const headers = [
                 'Academy ID', 'Name', 'Slug', 'Category', 'Owner Name', 'Email',
                 'Phone', 'Location', 'Registration Date', 'Verification Status',
-                'Commission Rate (%)', 'Subscription Plan', 'Active Students', 'Courses', 'Batches'
+                'Commission Rate (%)', 'Active Students', 'Courses', 'Batches'
             ];
 
             const csvRows = [
@@ -377,7 +377,6 @@ export default function PlatformAdminTenantsPage() {
                     csvCell(formatDate(r.registrationDate || r.createdAt)),
                     csvCell(r.verificationStatus),
                     csvCell(r.commissionRate),
-                    csvCell(r.planTier),
                     csvCell(r.activeStudents),
                     csvCell(r.courseCount),
                     csvCell(r.batchCount),

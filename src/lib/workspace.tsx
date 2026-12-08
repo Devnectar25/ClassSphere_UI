@@ -50,12 +50,10 @@ export interface Workspace {
             notificationTriggers?: Array<{ key: string; label: string; description: string; channels: string[]; enabled: boolean }>;
         };
     };
-    subscription: { planTier: string; status: string; maxSeats: number; maxBranches: number } | null;
     actor: { fullName: string; email: string; role: string | null; title: string | null } | null;
     branches: Branch[];
     /** Staff limited to assigned courses and batches; null for everyone else */
     staffAccess?: { courses: number; batches: number } | null;
-    entitlements: { seats: { current: number; maximum: number }; branches: { current: number; maximum: number } };
 }
 
 const WorkspaceContext = createContext<{ workspace: Workspace | null; reload: () => void }>({ workspace: null, reload: () => {} });

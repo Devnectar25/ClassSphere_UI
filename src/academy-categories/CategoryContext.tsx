@@ -16,7 +16,6 @@ const STORAGE_KEY = 'classsphere_academy_type_override';
 interface CategoryContextValue {
     category: CategoryKey;
     config: CategoryConfig;
-    setCategory: (key: CategoryKey | null) => void;
     t: (term: keyof CategoryConfig['terminology']) => string;
     toast: { id: number; text: string } | null;
     showToast: (text: string) => void;
@@ -29,15 +28,13 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
     const session = useSession();
     const pathname = usePathname();
     const router = useRouter();
-    const [overrideKey, setOverrideKey] = useState<CategoryKey | null>(null);
     const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 
+    // The view always follows the logged-in academy's registered type.
+    // Clear any manual override saved by the old academy-type switcher.
     useEffect(() => {
         try {
-            const saved = window.localStorage.getItem(STORAGE_KEY) as CategoryKey | null;
-            if (saved && saved in CATEGORIES) {
-                setOverrideKey(saved);
-            }
+            window.localStorage.removeItem(STORAGE_KEY);
         } catch {
             // ignore storage errors
         }
@@ -48,10 +45,10 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         ?? session?.memberships.find(m => m.tenantId === session.session.tenantId)?.academyType
         ?? null;
 
-    const category: CategoryKey = useMemo(() => {
-        if (overrideKey && overrideKey in CATEGORIES) return overrideKey;
-        return mapAcademyTypeToCategory(academyType);
-    }, [overrideKey, academyType]);
+    const category: CategoryKey = useMemo(
+        () => mapAcademyTypeToCategory(academyType),
+        [academyType]
+    );
 
     const config = CATEGORIES[category] ?? CATEGORIES.academic;
 
@@ -62,34 +59,6 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
             setToast(curr => (curr?.id === id ? null : curr));
         }, 3200);
     }, []);
-
-    const setCategory = useCallback((key: CategoryKey | null) => {
-        setOverrideKey(key);
-        try {
-            if (key) window.localStorage.setItem(STORAGE_KEY, key);
-            else window.localStorage.removeItem(STORAGE_KEY);
-        } catch {
-            // ignore storage errors
-        }
-        const resolved = key ?? mapAcademyTypeToCategory(academyType);
-        const nextCfg = CATEGORIES[resolved];
-        if (resolved !== 'academic' && pathname) {
-            const validRoutes = nextCfg.sidebar.flatMap(g => g.items.map(i => i.route));
-            if (!validRoutes.includes(pathname)) {
-                router.replace('/dashboard');
-            }
-        } else if (resolved === 'academic' && pathname) {
-            const academicRoutes = [
-                '/dashboard', '/dashboard/branches', '/dashboard/courses', '/dashboard/batches',
-                '/dashboard/students', '/dashboard/id-cards', '/dashboard/guardians', '/dashboard/fees', '/dashboard/invoices',
-                '/dashboard/payments', '/dashboard/attendance', '/dashboard/tests', '/dashboard/notices',
-                '/dashboard/achievements', '/dashboard/staff', '/dashboard/reports', '/dashboard/settings',
-            ];
-            if (!academicRoutes.includes(pathname) && !pathname.startsWith('/dashboard/guardians/')) {
-                router.replace('/dashboard');
-            }
-        }
-    }, [academyType, pathname, router]);
 
     // Route guard: redirect to /dashboard if current route does not belong to the active category
     useEffect(() => {
@@ -108,8 +77,8 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
     );
 
     const value = useMemo<CategoryContextValue>(
-        () => ({ category, config, setCategory, t, toast, showToast }),
-        [category, config, setCategory, t, toast, showToast]
+        () => ({ category, config, t, toast, showToast }),
+        [category, config, t, toast, showToast]
     );
 
     return (

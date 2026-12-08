@@ -5,6 +5,7 @@ import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import { api, useApi, formatMoney, formatDate } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import ActivityAnalytics from '@/academy-categories/modules/ActivityAnalytics';
 import {
     BarChart3, TrendingUp, Download, Filter,
     CreditCard, Users, BookOpen, ClipboardList, Bell, FileText, Search, Loader2
@@ -55,7 +56,7 @@ const REPORTS: ReportMeta[] = [
     { key: 'capacity', title: 'Batch Capacity', desc: 'Capacity, enrolled seats, vacancy and utilization percentage', icon: BookOpen, color: '#F59E0B' },
     { key: 'attendance', title: 'Attendance Summary', desc: 'Present, absent, late, leave and percentage per batch/student', icon: ClipboardList, color: '#06B6D4' },
     { key: 'notifications', title: 'Notification Delivery', desc: 'Sent, delivered, failed, read where available by channel', icon: Bell, color: '#8B5CF6' },
-    { key: 'usage', title: 'Subscription Usage', desc: 'Students, staff, branches, storage and message credits used', icon: BarChart3, color: '#EC4899' },
+    { key: 'usage', title: 'Workspace Usage', desc: 'Students, staff, branches and batches in your academy', icon: BarChart3, color: '#EC4899' },
     { key: 'audit', title: 'Audit Report', desc: 'Sensitive actions by date, user, module and target record', icon: FileText, color: '#64748B' },
 ];
 
@@ -511,6 +512,9 @@ export default function ReportsPage() {
                     </div>
                 </div>
                 )}
+
+                {/* Category modules: memberships, matches, events, facilities, assessments, inventory */}
+                <ActivityAnalytics variant="report" />
 
                 {/* Report cards */}
                 <div>

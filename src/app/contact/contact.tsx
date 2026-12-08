@@ -13,12 +13,12 @@ const INDIGO = '#4F46E5';
 const BUBBLE_LINES = [
   'Have a general question?',
   'Need a product demo?',
-  'Questions about pricing & plans?',
+  'Want help setting up your academy?',
   'Need technical support?',
   'Want to share feedback?',
 ];
 
-const TOPICS = ['General question', 'Product demo', 'Pricing & plans', 'Technical support', 'Feedback', 'Other'];
+const TOPICS = ['General question', 'Product demo', 'Account setup', 'Technical support', 'Feedback', 'Other'];
 
 const LIMITS = { topicOther: 60, name: 60, email: 254, phone: 10, academy: 100, messageMin: 20, messageMax: 1000 };
 
@@ -213,7 +213,6 @@ export default function ContactPage() {
       <PublicNav links={[
           { label: 'About', href: '/about' },
           { label: 'Features', href: '/#features' },
-          { label: 'Pricing', href: '/pricing' },
         ]} />
 
       <main style={{ flex: 1 }}>

@@ -8,7 +8,7 @@ import AdminMenuButton from '@/components/AdminMenuButton';
 
 export const metadata: Metadata = {
     title: 'Platform Operator Console — ClassSphere SaaS',
-    description: 'SaaS multi-tenant lifecycle management, subscription telemetry, and compliance audit trail.',
+    description: 'Academy lifecycle management, platform telemetry, and compliance audit trail.',
     robots: {
         index: false,
         follow: false,

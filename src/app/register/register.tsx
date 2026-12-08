@@ -1,18 +1,18 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-    CheckCircle, ArrowRight, ArrowLeft, Eye, EyeOff, BadgeCheck, Circle, Building2, Phone, Mail, X, AlertCircle, RefreshCw,
+    CheckCircle, ArrowRight, Eye, EyeOff, BadgeCheck, Circle, Building2, Phone, Mail, X, AlertCircle, RefreshCw,
     Globe, Map, Building, Compass, MapPin, User, Lock, Sparkles, Check, ShieldCheck
 } from 'lucide-react';
-import { api, useApi, formatMoney, type Plan } from '@/lib/api';
+import { api } from '@/lib/api';
 import { homePath, saveSession, type SessionState } from '@/lib/session';
 import AuthBrandPanel from '@/components/AuthBrandPanel';
 import CountrySelect from '@/components/CountrySelect';
 import { getRecommendedCategories } from '@/lib/academy';
 
-const steps = ['Account', 'Plan', 'Ready'];
+const steps = ['Account', 'Ready'];
 
 // Values are the backend's academy types matching the Academy Domains specification
 const CATEGORIES: [string, string][] = [
@@ -63,58 +63,6 @@ const EMAIL_TAKEN = 'An account already exists with this email address. Please s
 const generateOtp = () => String(Math.floor(100000 + Math.random() * 900000));
 const otpExpiry = () => Date.now() + OTP_TTL_MS;
 
-function loadRazorpayScript(): Promise<boolean> {
-    return new Promise((resolve) => {
-        if (typeof window === 'undefined') return resolve(false);
-        if ((window as any).Razorpay) return resolve(true);
-        const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
-        if (existing) {
-            existing.addEventListener('load', () => resolve(true));
-            existing.addEventListener('error', () => resolve(false));
-            return;
-        }
-        const script = document.createElement('script');
-        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        script.async = true;
-        script.onload = () => resolve(true);
-        script.onerror = () => resolve(false);
-        document.body.appendChild(script);
-    });
-}
-
-const DEFAULT_PLANS: Plan[] = [
-    {
-        planTier: 'Starter',
-        description: 'For growing independent academies and tutors',
-        priceMonthly: 999,
-        currency: 'INR',
-        maxSeats: 50,
-        maxBranches: 1,
-        features: ['Up to 50 active students', '1 branch included', 'Roll call & attendance tracking', 'Student & guardian profiles', 'Basic fee management'],
-        isPopular: false,
-    },
-    {
-        planTier: 'Professional',
-        description: 'For established multi-class academies',
-        priceMonthly: 2499,
-        currency: 'INR',
-        maxSeats: 250,
-        maxBranches: 3,
-        features: ['Up to 250 active students', '3 branches included', 'Automated fee invoices & receipts', 'Staff & instructor management', 'Batch matrix & scheduling', 'WhatsApp & email alerts'],
-        isPopular: true,
-    },
-    {
-        planTier: 'Enterprise',
-        description: 'For large multi-branch institutes',
-        priceMonthly: 4999,
-        currency: 'INR',
-        maxSeats: 1000,
-        maxBranches: 10,
-        features: ['Unlimited students', 'Up to 10 branches', 'Dedicated account manager', 'Custom reports & analytics', 'Priority 24/7 phone support', 'Full data export & API access'],
-        isPopular: false,
-    },
-];
-
 const INITIAL_FORM = {
     academyName: '',
     academyType: 'Tuition',
@@ -137,10 +85,6 @@ export default function RegisterPage() {
     const router = useRouter();
     const [step, setStep] = useState(0);
     const [showPassword, setShowPassword] = useState(false);
-    const { data: plans } = useApi<Plan[]>('/plans');
-    const displayPlans = plans && plans.length > 0 ? plans : DEFAULT_PLANS;
-    const [planTier, setPlanTier] = useState<string | null>(null);
-    const selectedPlan = planTier ?? displayPlans.find(p => p.isPopular)?.planTier ?? 'Professional';
     const [form, setForm] = useState(INITIAL_FORM);
     const [passwordFocused, setPasswordFocused] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
@@ -150,15 +94,11 @@ export default function RegisterPage() {
     const [termsTouched, setTermsTouched] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
-    const [busyState, setBusyState] = useState<'idle' | 'opening' | 'verifying'>('idle');
-    const [paymentStatus, setPaymentStatus] = useState<'idle' | 'cancelled' | 'failed' | 'success'>('idle');
     const [session, setSession] = useState<SessionState | null>(null);
 
     const resetRegistration = () => {
         setStep(0);
         setForm(INITIAL_FORM);
-        setPlanTier(null);
-        setPaymentStatus('idle');
         setSession(null);
         setError(null);
         setFieldErrors({});
@@ -169,18 +109,16 @@ export default function RegisterPage() {
         setTermsTouched(false);
         setAcceptTerms(false);
         setBusy(false);
-        setBusyState('idle');
     };
 
     // Guarantee that visiting /register always starts on Step 0 if completed earlier
     useEffect(() => {
-        if (step === 2) {
+        if (step === 1) {
             resetRegistration();
         }
         return () => {
             setStep(0);
             setSession(null);
-            setPaymentStatus('idle');
             setError(null);
         };
     }, []);
@@ -215,14 +153,11 @@ export default function RegisterPage() {
         }
     }, []);
 
-    // Pre-load Razorpay checkout script in background so payment modal opens immediately
-    useEffect(() => {
-        void loadRazorpayScript();
-    }, []);
-
     // Mobile numbers / emails the server reported as already registered (one account per mobile number)
     const [takenPhones, setTakenPhones] = useState<string[]>([]);
     const [takenEmails, setTakenEmails] = useState<string[]>([]);
+    // Emails the server confirmed are free — the mobile number unlocks only for one of these
+    const [freeEmails, setFreeEmails] = useState<string[]>([]);
     const [checkingPhone, setCheckingPhone] = useState(false);
 
     /** Asks the API whether the mobile number / email already has an account. Network errors count as "free" — create re-checks. */
@@ -232,14 +167,20 @@ export default function RegisterPage() {
                 method: 'POST', body: JSON.stringify(check),
             });
             if (res.phoneTaken && check.phone) setTakenPhones(list => [...list, check.phone!.replace(/\D/g, '')]);
-            if (res.emailTaken && check.email) setTakenEmails(list => [...list, check.email!.trim().toLowerCase()]);
+            if (check.email) {
+                const e = check.email.trim().toLowerCase();
+                if (res.emailTaken) setTakenEmails(list => [...list, e]);
+                else setFreeEmails(list => [...list, e]);
+            }
             return res;
         } catch {
+            if (check.email) setFreeEmails(list => [...list, check.email!.trim().toLowerCase()]);
             return { phoneTaken: false, emailTaken: false };
         }
     };
 
     const sendOtp = async () => {
+        if (phoneLocked) return;
         setTouched(t => ({ ...t, phone: true }));
         const pErr = validateField('phone', form.phone);
         setFieldErrors(errs => ({ ...errs, phone: pErr }));
@@ -294,31 +235,16 @@ export default function RegisterPage() {
                 if (val.length < 2) return 'City must be at least 2 characters.';
                 return '';
             case 'location': {
-                if (!val) return 'PIN code / Area is required.';
                 const isIndia = form.country !== 'Other Country';
+                if (!val) return isIndia ? 'PIN code is required.' : 'Postal code is required.';
                 if (isIndia) {
-                    const cleanDigits = val.replace(/\s/g, '');
-                    if (/^\d+$/.test(cleanDigits)) {
-                        if (cleanDigits.length < 6) return 'PIN code must be exactly 6 digits (e.g. 411038).';
-                        if (cleanDigits.length > 6) return 'PIN code cannot exceed 6 digits.';
-                        if (cleanDigits.startsWith('0')) return 'Indian PIN code cannot start with 0.';
-                        if (!/^[1-9][0-9]{5}$/.test(cleanDigits)) return 'Please enter a valid 6-digit PIN code.';
-                        return '';
-                    }
-                    const pinMatches = val.match(/\b\d+\b/g);
-                    if (!pinMatches) {
-                        return 'Please include a valid 6-digit PIN code (e.g. 411038).';
-                    }
-                    const hasValidPin = pinMatches.some(p => /^[1-9][0-9]{5}$/.test(p));
-                    if (!hasValidPin) {
-                        return 'Please enter a valid 6-digit PIN code (e.g. 411038).';
-                    }
-                    return '';
-                } else {
-                    if (val.length < 3) return 'Postal code must be at least 3 characters.';
-                    if (!/^[a-zA-Z0-9\s-]{3,10}$/.test(val)) return 'Please enter a valid postal code (3–10 characters).';
+                    if (!/^\d+$/.test(val)) return 'PIN code can only contain digits.';
+                    if (val.length !== 6) return 'PIN code must be exactly 6 digits (e.g. 411038).';
+                    if (val.startsWith('0')) return 'Indian PIN code cannot start with 0.';
                     return '';
                 }
+                if (!/^[a-zA-Z0-9\s-]{3,10}$/.test(val)) return 'Please enter a valid postal code (3–10 characters).';
+                return '';
             }
             case 'address':
                 if (!val) return 'Campus street address is required.';
@@ -393,15 +319,43 @@ export default function RegisterPage() {
         }
     };
 
+    // India: fill City (and State) from the PIN code using the India Post lookup
+    const [pinLookup, setPinLookup] = useState<'idle' | 'loading' | 'found' | 'notFound'>('idle');
+    const autoFilled = useRef<{ city: string; state: string }>({ city: '', state: '' });
+    useEffect(() => {
+        const pin = form.location;
+        if (form.country === 'Other Country' || !/^[1-9]\d{5}$/.test(pin)) {
+            setPinLookup('idle');
+            return;
+        }
+        const ctrl = new AbortController();
+        setPinLookup('loading');
+        fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: ctrl.signal })
+            .then(r => r.json())
+            .then((data: { Status: string; PostOffice: { District: string; State: string }[] | null }[]) => {
+                const office = data?.[0]?.Status === 'Success' ? data[0].PostOffice?.[0] : undefined;
+                if (!office) { setPinLookup('notFound'); return; }
+                setPinLookup('found');
+                setForm(f => {
+                    // Only replace values the user has not typed themselves
+                    const city = !f.city.trim() || f.city === autoFilled.current.city ? office.District : f.city;
+                    const state = !f.state.trim() || f.state === autoFilled.current.state ? office.State : f.state;
+                    autoFilled.current = { city: office.District, state: office.State };
+                    return { ...f, city, state };
+                });
+                setFieldErrors(errs => ({ ...errs, city: '', state: '' }));
+            })
+            .catch(err => { if ((err as Error).name !== 'AbortError') setPinLookup('idle'); });
+        return () => ctrl.abort();
+    }, [form.location, form.country]);
+
     const handleFieldChange = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
         let val = e.target.value;
         // Name fields never accept digits — typed or pasted numbers are dropped
         if (NO_DIGIT_FIELDS.includes(key)) val = val.replace(/[0-9]/g, '');
-        if (key === 'location') {
-            const cleanDigits = val.replace(/\s/g, '');
-            if (/^\d+$/.test(cleanDigits) && cleanDigits.length > 6) {
-                val = cleanDigits.slice(0, 6);
-            }
+        // India: PIN code is digits only, at most 6
+        if (key === 'location' && form.country !== 'Other Country') {
+            val = val.replace(/\D/g, '').slice(0, 6);
         }
         setForm(f => ({ ...f, [key]: val }));
         if (touched[key]) {
@@ -417,7 +371,7 @@ export default function RegisterPage() {
     };
 
     const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (phoneVerified) return;
+        if (phoneVerified || phoneLocked) return;
         // Allow digits only and never allow more than 10 digits
         const cleaned = e.target.value.replace(/\D/g, '').slice(0, MAX.phone);
         setForm(f => ({ ...f, phone: cleaned }));
@@ -427,8 +381,29 @@ export default function RegisterPage() {
         if (error) setError(null);
     };
 
+    // Mobile number stays locked until a valid email that has no account yet is entered
+    const emailNorm = form.email.trim().toLowerCase();
+    const emailFormatOk = !validateField('email', emailNorm);
+    const emailReady = emailFormatOk && freeEmails.includes(emailNorm);
+    const phoneLocked = !phoneVerified && !emailReady;
+
+    // Check the email against existing accounts shortly after the user stops typing
+    useEffect(() => {
+        if (!emailFormatOk || freeEmails.includes(emailNorm)) return;
+        const t = setTimeout(() => {
+            void checkAvailability({ email: emailNorm }).then(res => {
+                if (res.emailTaken) {
+                    setTouched(tch => ({ ...tch, email: true }));
+                    setFieldErrors(errs => ({ ...errs, email: EMAIL_TAKEN }));
+                }
+            });
+        }, 500);
+        return () => clearTimeout(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [emailNorm, emailFormatOk]);
+
     const handleBlur = (key: keyof typeof form) => () => {
-        if (key === 'phone' && phoneVerified) return;
+        if (key === 'phone' && (phoneVerified || phoneLocked)) return;
         let val = form[key];
         if (key === 'academyName' || key === 'firstName' || key === 'lastName') val = val.trim().replace(/\s+/g, ' ');
         else if (key === 'email') val = val.trim().toLowerCase();
@@ -447,7 +422,7 @@ export default function RegisterPage() {
         }
     };
 
-    const continueToPlan = async (e: React.FormEvent) => {
+    const submitAccount = async (e: React.FormEvent) => {
         e.preventDefault();
         const fields = [
             'firstName', 'lastName', 'email', 'phone',
@@ -490,7 +465,7 @@ export default function RegisterPage() {
         }
 
         setError(null);
-        setStep(1);
+        await createAcademy();
     };
 
     const handleRegisterError = (err: unknown) => {
@@ -508,21 +483,11 @@ export default function RegisterPage() {
         }
     };
 
+    /** Free sign-up: creates the academy and signs the owner straight in. */
     const createAcademy = async () => {
         setBusy(true);
-        setBusyState('opening');
         setError(null);
-        setPaymentStatus('idle');
-
         try {
-            const loaded = await loadRazorpayScript();
-            if (!loaded) {
-                setError('Failed to connect to Razorpay payment gateway. Please check your internet connection.');
-                setBusy(false);
-                setBusyState('idle');
-                return;
-            }
-
             const effectiveAcademyType = form.academyType === 'Other' && form.customCategory.trim()
                 ? form.customCategory.trim()
                 : form.academyType;
@@ -533,128 +498,20 @@ export default function RegisterPage() {
                 ...form,
                 academyType: effectiveAcademyType,
                 country: effectiveCountry,
+                acceptTerms,
             };
             delete payload.confirmPassword;
             delete payload.customCategory;
             delete payload.customCountry;
 
-            const orderRes = await api<{
-                orderId: string;
-                subscriptionId?: string | null;
-                amount: number;
-                currency: string;
-                keyId: string;
-                planTier: string;
-                planName: string;
-                priceMonthly: number;
-                academyName: string;
-                isAutopay?: boolean;
-            }>('/auth/register/order', {
-                method: 'POST',
-                body: JSON.stringify({
-                    ...payload,
-                    planTier: selectedPlan,
-                    acceptTerms,
-                }),
-            });
-
-            const options: Record<string, unknown> = {
-                key: orderRes.keyId || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
-                name: 'ClassSphere',
-                description: `${orderRes.planName || selectedPlan} — Autopay Monthly`,
-                prefill: {
-                    name: `${form.firstName} ${form.lastName}`.trim(),
-                    email: form.email.trim(),
-                    contact: form.phone.trim(),
-                },
-                notes: {
-                    academyName: form.academyName,
-                    planTier: selectedPlan,
-                },
-                theme: {
-                    color: '#4F46E5',
-                },
-                modal: {
-                    ondismiss: () => {
-                        api('/auth/register/cancel', {
-                            method: 'POST',
-                            body: JSON.stringify({
-                                orderId: orderRes.orderId || orderRes.subscriptionId,
-                                reason: 'Modal closed by user'
-                            }),
-                        }).catch(() => {});
-                        setPaymentStatus('cancelled');
-                        setBusyState('idle');
-                        setBusy(false);
-                    },
-                },
-                handler: async function (response: {
-                    razorpay_payment_id: string;
-                    razorpay_order_id?: string;
-                    razorpay_subscription_id?: string;
-                    razorpay_signature: string;
-                }) {
-                    try {
-                        setBusy(true);
-                        setBusyState('verifying');
-                        setError(null);
-
-                        const verifyRes = await api<{
-                            session: SessionState;
-                            tenantId: string;
-                            planTier: string;
-                            paymentStatus: string;
-                        }>('/auth/register/verify', {
-                            method: 'POST',
-                            body: JSON.stringify({
-                                orderId: response.razorpay_order_id || orderRes.orderId,
-                                subscriptionId: response.razorpay_subscription_id || orderRes.subscriptionId,
-                                paymentId: response.razorpay_payment_id,
-                                signature: response.razorpay_signature,
-                            }),
-                        });
-
-                        setPaymentStatus('success');
-                        saveSession({ ...verifyRes.session, selectedBranchId: null });
-                        setSession(verifyRes.session);
-                        setStep(2);
-                    } catch (verifyErr) {
-                        setPaymentStatus('failed');
-                        handleRegisterError(verifyErr);
-                    } finally {
-                        setBusy(false);
-                        setBusyState('idle');
-                    }
-                },
-            };
-
-            if (orderRes.subscriptionId) {
-                options.subscription_id = orderRes.subscriptionId;
-            } else {
-                options.order_id = orderRes.orderId;
-                options.amount = orderRes.amount;
-                options.currency = orderRes.currency || 'INR';
-            }
-
-            const rzp = new (window as any).Razorpay(options);
-            rzp.on('payment.failed', function (resp: any) {
-                api('/auth/register/cancel', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        orderId: orderRes.orderId || orderRes.subscriptionId,
-                        reason: resp.error?.description || 'Payment failed'
-                    }),
-                }).catch(() => {});
-                setPaymentStatus('failed');
-                setError(resp.error?.description || 'Payment was unsuccessful. Your account was not charged. Please retry.');
-                setBusyState('idle');
-                setBusy(false);
-            });
-            rzp.open();
+            const created = await api<SessionState>('/auth/register', { method: 'POST', body: JSON.stringify(payload) });
+            saveSession({ ...created, selectedBranchId: null });
+            setSession(created);
+            setStep(1);
         } catch (err) {
             handleRegisterError(err);
+        } finally {
             setBusy(false);
-            setBusyState('idle');
         }
     };
 
@@ -689,7 +546,7 @@ export default function RegisterPage() {
                         aria-label="Close and go to home page"
                         className="reg-close"
                         onClick={() => {
-                            if (step === 2) resetRegistration();
+                            if (step === 1) resetRegistration();
                         }}
                     >
                         <X size={18} />
@@ -741,7 +598,7 @@ export default function RegisterPage() {
                             })}
                         </div>
 
-                        {step < 2 && (
+                        {step === 0 && (
                             <div style={{ marginTop: '16px', textAlign: 'left' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
                                     <span style={{
@@ -750,14 +607,14 @@ export default function RegisterPage() {
                                         background: '#EEF2FF', color: '#4F46E5',
                                         fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase'
                                     }}>
-                                        Step {step + 1} of 3 • {step === 0 ? 'Academy Setup' : 'Choose Plan'}
+                                        Step 1 of 2 • Academy Setup
                                     </span>
                                 </div>
                                 <h1 className="reg-title" style={{ fontSize: '21px', fontWeight: 800, color: '#0F172A', letterSpacing: '-0.02em', margin: '4px 0 2px' }}>
-                                    {step === 0 ? 'Create your academy' : 'Choose your plan'}
+                                    Create your academy
                                 </h1>
                                 <p className="reg-subtitle" style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
-                                    {step === 0 ? 'Start your 14-day free trial — no credit card needed.' : 'All plans include full feature access during your 14-day free trial.'}
+                                    Set up your academy in a minute — it's free.
                                 </p>
                             </div>
                         )}
@@ -770,7 +627,7 @@ export default function RegisterPage() {
                             STEP 0: ACCOUNT INFORMATION (Sequence Unchanged)
                            ══════════════════════════════════════════════════ */}
                         {step === 0 && (
-                            <form onSubmit={continueToPlan} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+                            <form onSubmit={submitAccount} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
 
                                 {/* 1. First Name & Last Name */}
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -848,10 +705,12 @@ export default function RegisterPage() {
                                     {touched.email && fieldErrors.email ? (
                                         <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
                                             <AlertCircle size={12} style={{ flexShrink: 0 }} />
-                                            <span>{fieldErrors.email}</span>
-                                            {fieldErrors.email === EMAIL_TAKEN && (
-                                                <Link href="/login" style={{ color: '#4F46E5', fontWeight: 700, marginLeft: '4px', textDecoration: 'underline' }}>Sign in</Link>
-                                            )}
+                                            <span>
+                                                {fieldErrors.email}
+                                                {fieldErrors.email === EMAIL_TAKEN && (
+                                                    <Link href="/login" style={{ color: '#4F46E5', fontWeight: 700, marginLeft: '4px', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Sign in</Link>
+                                                )}
+                                            </span>
                                         </p>
                                     ) : (
                                         <p style={{ color: '#94A3B8', fontSize: '11px', marginTop: '3px', marginLeft: '2px' }}>
@@ -876,8 +735,9 @@ export default function RegisterPage() {
                                                 inputMode="numeric"
                                                 maxLength={MAX.phone}
                                                 value={form.phone}
-                                                disabled={phoneVerified}
-                                                readOnly={phoneVerified}
+                                                disabled={phoneVerified || phoneLocked}
+                                                readOnly={phoneVerified || phoneLocked}
+                                                title={phoneLocked ? 'Enter a new email address first' : undefined}
                                                 onChange={handlePhoneChange}
                                                 onBlur={handleBlur('phone')}
                                                 style={{
@@ -888,6 +748,9 @@ export default function RegisterPage() {
                                                         color: '#166534',
                                                         cursor: 'not-allowed',
                                                         fontWeight: 600,
+                                                    } : phoneLocked ? {
+                                                        cursor: 'not-allowed',
+                                                        opacity: 0.6,
                                                     } : {}),
                                                 }}
                                             />
@@ -906,7 +769,7 @@ export default function RegisterPage() {
                                                 type="button"
                                                 className="btn-secondary"
                                                 onClick={sendOtp}
-                                                disabled={resendIn > 0 || checkingPhone}
+                                                disabled={phoneLocked || resendIn > 0 || checkingPhone}
                                                 style={{
                                                     height: '44px', borderRadius: '10px', padding: '0 16px',
                                                     fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap',
@@ -918,13 +781,21 @@ export default function RegisterPage() {
                                             </button>
                                         )}
                                     </div>
-                                    {touched.phone && fieldErrors.phone ? (
+                                    {phoneLocked ? (
+                                        <p style={{ color: '#94A3B8', fontSize: '11px', marginTop: '3px', marginLeft: '2px' }}>
+                                            {takenEmails.includes(emailNorm)
+                                                ? 'Use an email address that is not already registered to add your mobile number.'
+                                                : 'Enter a valid email address first to add your mobile number.'}
+                                        </p>
+                                    ) : touched.phone && fieldErrors.phone ? (
                                         <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
                                             <AlertCircle size={12} style={{ flexShrink: 0 }} />
-                                            <span>{fieldErrors.phone}</span>
-                                            {fieldErrors.phone === PHONE_TAKEN && (
-                                                <Link href="/login" style={{ color: '#4F46E5', fontWeight: 700, marginLeft: '4px', textDecoration: 'underline' }}>Sign in</Link>
-                                            )}
+                                            <span>
+                                                {fieldErrors.phone}
+                                                {fieldErrors.phone === PHONE_TAKEN && (
+                                                    <Link href="/login" style={{ color: '#4F46E5', fontWeight: 700, marginLeft: '4px', textDecoration: 'underline', whiteSpace: 'nowrap' }}>Sign in</Link>
+                                                )}
+                                            </span>
                                         </p>
                                     ) : !phoneVerified && fieldErrors.phoneOtp ? (
                                         <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
@@ -938,7 +809,7 @@ export default function RegisterPage() {
                                     )}
 
                                     {/* OTP verification drawer */}
-                                    {otp && !phoneVerified && (
+                                    {otp && !phoneVerified && !phoneLocked && (
                                         <div style={{
                                             marginTop: '10px', padding: '12px 14px',
                                             border: '1.5px solid #C7D2FE', background: '#F5F7FF',
@@ -1160,8 +1031,39 @@ export default function RegisterPage() {
                                     </div>
                                 </div>
 
-                                {/* 7. City & Location / Area / Pin */}
+                                {/* 7. PIN Code & City (city is filled from the PIN) */}
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                    <div>
+                                        <label className="cs-label" style={{ fontWeight: 600, fontSize: '12.5px', color: '#334155', marginBottom: '4px' }}>
+                                            {form.country === 'Other Country' ? 'Postal Code' : 'PIN Code'} <span style={{ color: '#EF4444' }}>*</span>
+                                        </label>
+                                        <div style={{ position: 'relative' }}>
+                                            <Compass size={16} style={{ position: 'absolute', left: '13px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', pointerEvents: 'none' }} />
+                                            <input
+                                                className="cs-input reg-input"
+                                                placeholder={form.country === 'Other Country' ? 'e.g. 10001' : 'e.g. 411038'}
+                                                inputMode={form.country === 'Other Country' ? 'text' : 'numeric'}
+                                                maxLength={form.country === 'Other Country' ? 10 : 6}
+                                                value={form.location}
+                                                onChange={handleFieldChange('location')}
+                                                onBlur={handleBlur('location')}
+                                                style={getFieldInputStyle('location', true)}
+                                            />
+                                        </div>
+                                        {touched.location && fieldErrors.location ? (
+                                            <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
+                                                <AlertCircle size={12} style={{ flexShrink: 0 }} />
+                                                <span>{fieldErrors.location}</span>
+                                            </p>
+                                        ) : pinLookup !== 'idle' && (
+                                            <p style={{ color: pinLookup === 'notFound' ? '#B45309' : '#94A3B8', fontSize: '11px', marginTop: '3px', marginLeft: '2px' }}>
+                                                {pinLookup === 'loading' ? 'Finding city…'
+                                                    : pinLookup === 'found' ? 'City filled from PIN code — you can edit it.'
+                                                    : 'PIN code not found. Please check it or enter the city yourself.'}
+                                            </p>
+                                        )}
+                                    </div>
+
                                     <div>
                                         <label className="cs-label" style={{ fontWeight: 600, fontSize: '12.5px', color: '#334155', marginBottom: '4px' }}>
                                             City <span style={{ color: '#EF4444' }}>*</span>
@@ -1182,30 +1084,6 @@ export default function RegisterPage() {
                                             <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
                                                 <AlertCircle size={12} style={{ flexShrink: 0 }} />
                                                 <span>{fieldErrors.city}</span>
-                                            </p>
-                                        )}
-                                    </div>
-
-                                    <div>
-                                        <label className="cs-label" style={{ fontWeight: 600, fontSize: '12.5px', color: '#334155', marginBottom: '4px' }}>
-                                            Location / Area / Pin <span style={{ color: '#EF4444' }}>*</span>
-                                        </label>
-                                        <div style={{ position: 'relative' }}>
-                                            <Compass size={16} style={{ position: 'absolute', left: '13px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', pointerEvents: 'none' }} />
-                                            <input
-                                                className="cs-input reg-input"
-                                                placeholder="e.g. 411038 or Kothrud, 411038"
-                                                maxLength={80}
-                                                value={form.location}
-                                                onChange={handleFieldChange('location')}
-                                                onBlur={handleBlur('location')}
-                                                style={getFieldInputStyle('location', true)}
-                                            />
-                                        </div>
-                                        {touched.location && fieldErrors.location && (
-                                            <p style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#DC2626', fontSize: '11.5px', marginTop: '4px', fontWeight: 500 }}>
-                                                <AlertCircle size={12} style={{ flexShrink: 0 }} />
-                                                <span>{fieldErrors.location}</span>
                                             </p>
                                         )}
                                     </div>
@@ -1452,6 +1330,7 @@ export default function RegisterPage() {
                                 {/* 12. Submit CTA */}
                                 <button
                                     type="submit"
+                                    disabled={busy}
                                     className="btn-primary reg-cta"
                                     style={{
                                         width: '100%', height: '46px', borderRadius: '10px',
@@ -1462,168 +1341,15 @@ export default function RegisterPage() {
                                         cursor: 'pointer', transition: 'all 0.2s ease',
                                     }}
                                 >
-                                    Continue to Plans <ArrowRight size={17} />
+                                    {busy ? <>Creating your academy… <RefreshCw size={16} className="animate-spin" /></> : <>Create Academy <ArrowRight size={17} /></>}
                                 </button>
                             </form>
                         )}
 
                         {/* ══════════════════════════════════════════════════
-                            STEP 1: PLAN SELECTION (Sequence Unchanged)
+                            STEP 1: READY / WELCOME (Sequence Unchanged)
                            ══════════════════════════════════════════════════ */}
                         {step === 1 && (
-                            <div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px' }}>
-                                    {plans?.map(p => {
-                                        const selected = p.planTier === selectedPlan;
-                                        return (
-                                            <div
-                                                key={p.planTier}
-                                                onClick={() => setPlanTier(p.planTier)}
-                                                style={{
-                                                    position: 'relative',
-                                                    padding: '16px',
-                                                    background: selected ? '#F5F7FF' : '#FFFFFF',
-                                                    border: `2px solid ${selected ? '#4F46E5' : '#E2E8F0'}`,
-                                                    borderRadius: '12px',
-                                                    cursor: 'pointer',
-                                                    transition: 'all 0.2s ease',
-                                                    boxShadow: selected ? '0 4px 16px rgba(79, 70, 229, 0.12)' : 'none',
-                                                }}
-                                            >
-                                                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                                        <input
-                                                            type="radio"
-                                                            name="plan"
-                                                            checked={selected}
-                                                            onChange={() => setPlanTier(p.planTier)}
-                                                            style={{ accentColor: '#4F46E5', width: 18, height: 18, cursor: 'pointer' }}
-                                                        />
-                                                        <div>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                                <h3 style={{ fontSize: '15px', fontWeight: 700, color: selected ? '#3730A3' : '#0F172A', margin: 0 }}>
-                                                                    {p.planTier}
-                                                                </h3>
-                                                                {p.isPopular && (
-                                                                    <span style={{
-                                                                        fontSize: '10px', fontWeight: 700, letterSpacing: '0.04em',
-                                                                        padding: '2px 8px', borderRadius: '9999px',
-                                                                        background: '#EEF2FF', color: '#4F46E5', border: '1px solid #C7D2FE'
-                                                                    }}>
-                                                                        ⭐ POPULAR
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p style={{ fontSize: '12px', color: '#64748B', margin: '2px 0 0' }}>
-                                                                {p.description || `Up to ${p.maxSeats} active students • ${p.maxBranches} campus branch`}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                                                        <div style={{ fontSize: '17px', fontWeight: 800, color: selected ? '#4F46E5' : '#0F172A' }}>
-                                                            {formatMoney(p.priceMonthly, p.currency)}
-                                                            <span style={{ fontSize: '12px', fontWeight: 500, color: '#64748B' }}>/mo</span>
-                                                        </div>
-                                                        <span style={{ fontSize: '10.5px', color: '#10B981', fontWeight: 600 }}>14 days free trial</span>
-                                                    </div>
-                                                </div>
-
-                                                {/* Plan feature highlights */}
-                                                {p.features && p.features.length > 0 && (
-                                                    <div style={{
-                                                        marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #EEF2FF',
-                                                        display: 'flex', flexWrap: 'wrap', gap: '6px'
-                                                    }}>
-                                                        {p.features.slice(0, 3).map((f: string, fi: number) => (
-                                                            <span key={fi} style={{
-                                                                display: 'inline-flex', alignItems: 'center', gap: '4px',
-                                                                fontSize: '11px', color: '#475569', background: selected ? '#EEF2FF' : '#F8FAFC',
-                                                                padding: '2px 8px', borderRadius: '6px'
-                                                            }}>
-                                                                <Check size={11} color="#10B981" strokeWidth={2.5} /> {f}
-                                                            </span>
-                                                        ))}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-
-                                {paymentStatus === 'cancelled' && (
-                                    <div style={{
-                                        padding: '12px 14px', borderRadius: '10px', background: '#FFFBEB',
-                                        border: '1px solid #FDE68A', color: '#92400E', fontSize: '12.5px',
-                                        display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px',
-                                    }}>
-                                        <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                                        <span>Payment was cancelled. You can retry with the button below or choose a different plan.</span>
-                                    </div>
-                                )}
-
-                                {paymentStatus === 'failed' && (
-                                    <div style={{
-                                        padding: '12px 14px', borderRadius: '10px', background: '#FEF2F2',
-                                        border: '1px solid #FECACA', color: '#991B1B', fontSize: '12.5px',
-                                        display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px',
-                                    }}>
-                                        <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                                        <span>{error || 'Payment was unsuccessful. Your account was not charged. Please try again.'}</span>
-                                    </div>
-                                )}
-
-                                {error && paymentStatus !== 'failed' && (
-                                    <div role="alert" style={{
-                                        padding: '12px 14px', borderRadius: '10px', background: '#FEF2F2',
-                                        border: '1px solid #FCA5A5', color: '#B91C1C', fontSize: '12.5px',
-                                        display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px'
-                                    }}>
-                                        <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                                        <span>{error}</span>
-                                    </div>
-                                )}
-
-                                <div style={{ display: 'flex', gap: '10px' }}>
-                                    <button
-                                        type="button"
-                                        className="btn-secondary"
-                                        style={{ height: '46px', borderRadius: '10px', padding: '0 18px', fontSize: '14px', fontWeight: 600 }}
-                                        disabled={busy}
-                                        onClick={() => { setError(null); setPaymentStatus('idle'); setStep(0); }}
-                                    >
-                                        <ArrowLeft size={16} /> Back
-                                    </button>
-                                    <button
-                                        className="btn-primary reg-cta"
-                                        style={{
-                                            flex: 1, height: '46px', borderRadius: '10px',
-                                            fontSize: '14.5px', fontWeight: 700,
-                                            background: 'linear-gradient(135deg, #4F46E5 0%, #4338CA 100%)',
-                                            boxShadow: '0 4px 14px rgba(79, 70, 229, 0.35)',
-                                        }}
-                                        disabled={busy || !selectedPlan}
-                                        onClick={createAcademy}
-                                    >
-                                        {busy ? (
-                                            busyState === 'verifying' ? (
-                                                <>Verifying Payment… <RefreshCw size={16} className="animate-spin" /></>
-                                            ) : (
-                                                <>Opening Razorpay… <RefreshCw size={16} className="animate-spin" /></>
-                                            )
-                                        ) : paymentStatus === 'failed' || paymentStatus === 'cancelled' ? (
-                                            <>Retry Payment <ArrowRight size={16} /></>
-                                        ) : (
-                                            <>Create Academy <ArrowRight size={16} /></>
-                                        )}
-                                    </button>
-                                </div>
-                            </div>
-                        )}
-
-                        {/* ══════════════════════════════════════════════════
-                            STEP 2: READY / WELCOME (Sequence Unchanged)
-                           ══════════════════════════════════════════════════ */}
-                        {step === 2 && (
                             <div style={{ textAlign: 'center', padding: '16px 0 8px' }}>
                                 <div style={{
                                     width: 64, height: 64, borderRadius: '20px',
@@ -1668,8 +1394,8 @@ export default function RegisterPage() {
                                             <div style={{ fontWeight: 600, color: '#0F172A' }}>Main Campus</div>
                                         </div>
                                         <div>
-                                            <span style={{ color: '#64748B' }}>Plan Tier:</span>
-                                            <div style={{ fontWeight: 600, color: '#4F46E5' }}>{selectedPlan || 'Starter'} (14-Day Trial)</div>
+                                            <span style={{ color: '#64748B' }}>Category:</span>
+                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{form.academyType === 'Other' ? form.customCategory.trim() : form.academyType}</div>
                                         </div>
                                     </div>
                                 </div>
@@ -1697,7 +1423,7 @@ export default function RegisterPage() {
                     </div>
 
                     {/* ─── Static footer ─── */}
-                    {step < 2 && (
+                    {step === 0 && (
                         <p className="reg-foot" style={{ padding: '14px 44px', fontSize: '13px' }}>
                             Already have an account? <Link href="/login" style={{ color: '#4F46E5', fontWeight: 700, textDecoration: 'none', marginLeft: '4px' }}>Sign in</Link>
                         </p>

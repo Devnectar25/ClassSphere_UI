@@ -191,11 +191,6 @@ export default function DashboardPage() {
                             }} />
                             <div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                                    {workspace?.subscription && (
-                                        <div style={{ padding: '4px 10px', background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: '9999px', fontSize: '12px', color: 'rgba(255,255,255,0.9)', fontWeight: 600 }}>
-                                            Active Plan — {workspace.subscription.planTier}
-                                        </div>
-                                    )}
                                     <div className="badge badge-success">● Live</div>
                                 </div>
                                 <h2 style={{ fontFamily: "'Inter', sans-serif", fontSize: '24px', fontWeight: 700, color: 'white', marginBottom: '8px', letterSpacing: '-0.015em' }}>

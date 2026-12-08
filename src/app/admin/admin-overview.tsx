@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { api, formatMoney, useApi, type Plan } from '@/lib/api';
+import { api, formatMoney, useApi } from '@/lib/api';
 import {
     Building2, CreditCard, Users, ShieldCheck, Activity,
     Plus, RefreshCw, CheckCircle, Clock, BookOpen, ClipboardCheck,
@@ -61,7 +61,7 @@ interface DashboardTelemetry {
 }
 
 const ACADEMY_TYPES = ['Tuition', 'Music', 'Sports', 'Dance', 'Arts', 'Test Prep', 'Language', 'Other'];
-const emptyAcademy = { name: '', slug: '', academyType: 'Tuition', planTier: 'Professional', adminName: '', adminEmail: '', adminPassword: '' };
+const emptyAcademy = { name: '', slug: '', academyType: 'Tuition', adminName: '', adminEmail: '', adminPassword: '' };
 const inputClass = 'w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 text-xs focus:outline-none focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100 transition-all';
 
 export default function PlatformAdminOverview() {
@@ -75,12 +75,10 @@ export default function PlatformAdminOverview() {
     // Provisioning form
     const [academy, setAcademy] = useState(emptyAcademy);
     const [submitting, setSubmitting] = useState(false);
-    const { data: plans } = useApi<Plan[]>('/plans');
     const form = useFormValidation(academy, {
         name: [rules.required('Academy name'), rules.minLength('Academy name', 2), rules.maxLength('Academy name', 100)],
         slug: [rules.required('Domain slug'), rules.minLength('Domain slug', 3), rules.maxLength('Domain slug', 50), rules.slug()],
         academyType: [rules.required('Academy type')],
-        planTier: [rules.required('Subscription plan')],
         adminName: [rules.required('Admin full name'), rules.minLength('Admin full name', 2), rules.maxLength('Admin full name', 100)],
         adminEmail: [rules.required('Admin email'), rules.email(), rules.maxLength('Admin email', 254)],
         adminPassword: [rules.required('Initial password'), rules.minLength('Initial password', 8), rules.maxLength('Initial password', 64)],
@@ -522,25 +520,6 @@ export default function PlatformAdminOverview() {
                                     ))}
                                 </select>
                                 <FieldError message={form.error('academyType')} />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1">Subscription Plan <span className="text-rose-500">*</span></label>
-                                <select
-                                    value={academy.planTier}
-                                    onChange={(e) => setAcademy({ ...academy, planTier: e.target.value })}
-                                    onBlur={form.touch('planTier')}
-                                    aria-invalid={!!form.error('planTier')}
-                                    style={invalidStyle(form.error('planTier'))}
-                                    className={inputClass}
-                                >
-                                    {!plans?.some((p) => p.planTier === academy.planTier) && (
-                                        <option value="">Select a plan</option>
-                                    )}
-                                    {plans?.map((p) => (
-                                        <option key={p.planTier} value={p.planTier}>{p.planTier} ({formatMoney(p.priceMonthly)})</option>
-                                    ))}
-                                </select>
-                                <FieldError message={form.error('planTier')} />
                             </div>
                         </div>
 
