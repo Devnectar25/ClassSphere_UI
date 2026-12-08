@@ -96,16 +96,14 @@ export default function TermsAndConditionsPage() {
 
           <hr style={{ border: 'none', borderTop: '1px solid #F1F5F9', margin: '18px 0' }} />
 
-          {/* 3. Subscriptions & Billing */}
-          <section id="subscriptions" style={{ scrollMarginTop: '80px' }}>
+          {/* 3. Using ClassSphere */}
+          <section id="access" style={{ scrollMarginTop: '80px' }}>
             <h2 style={{ fontSize: '17px', fontWeight: 800, color: '#0F172A', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <CreditCard size={18} style={{ color: '#4F46E5' }} /> 3. 14-Day Trial & Simple Subscriptions
+              <CreditCard size={18} style={{ color: '#4F46E5' }} /> 3. Your Academy Account
             </h2>
             <ul style={{ paddingLeft: '20px', margin: 0, fontSize: '13.5px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-              <li><strong>14-Day Free Evaluation:</strong> Every new academy gets 14 days free. You do not need to enter a credit card or pay anything upfront.</li>
-              <li><strong>Monthly or Annual Plans:</strong> Choose what works best for your academy. Pricing is transparent with no hidden activation fees.</li>
-              <li><strong>GST Invoices:</strong> All fees are in Indian Rupees (INR) plus 18% GST. Enter your GST number to receive automated tax invoices for input tax credit.</li>
-              <li><strong>Cancel Anytime:</strong> You can cancel your subscription whenever you want directly from your organisation settings.</li>
+              <li><strong>Open Access:</strong> Register your academy and sign in to use every module. No card details are needed to create an account.</li>
+              <li><strong>Close Anytime:</strong> You can stop using ClassSphere whenever you want and ask us to close your academy account.</li>
             </ul>
           </section>
 
@@ -199,7 +197,7 @@ export default function TermsAndConditionsPage() {
             </p>
             <ul style={{ paddingLeft: '20px', margin: 0, fontSize: '13.5px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
               <li>We cannot be held responsible for unexpected Internet outages, telecom SMS delays, or third-party bank server downtimes.</li>
-              <li>Our maximum legal liability is limited to the subscription amount you paid us during the preceding 6 months.</li>
+              <li>Our maximum legal liability is limited to the extent permitted by applicable law.</li>
             </ul>
           </section>
 

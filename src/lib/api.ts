@@ -1,21 +1,11 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { clearSession, getSession, useSession } from '@/lib/session';
+import { saveOffline, readOffline, isNetworkFailure, notifyServedFromCache } from '@/lib/offline-cache';
+
+const OFFLINE_WRITE = "You're offline. Connect to the internet to save changes.";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:4000/api/v1';
-
-/** Subscription plan from the public catalogue (GET /plans). */
-export interface Plan {
-    planTier: string;
-    description: string;
-    priceMonthly: number;
-    currency: string;
-    maxSeats: number;
-    maxBranches: number;
-    features: string[];
-    isPopular: boolean;
-    razorpayPlanId?: string | null;
-}
 
 /**
  * Calls the ClassSphere backend with the signed-in session and selected branch view, and unwraps the
@@ -23,6 +13,12 @@ export interface Plan {
  */
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const session = getSession();
+    const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
+    // Saved reads belong to one user, academy and branch view
+    const offlineKey = isRead
+        ? `${session?.user.userId ?? 'guest'}|${session?.session.tenantId ?? ''}|${session?.selectedBranchId ?? ''}|${path}`
+        : null;
+    if (!isRead && typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error(OFFLINE_WRITE);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
@@ -46,9 +42,25 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
         if (!res.ok || !body?.success) {
             throw new Error(body?.detail || body?.title || `Request failed (${res.status})`);
         }
+        if (offlineKey) void saveOffline(offlineKey, body.data);
         return body.data as T;
     } catch (err) {
         clearTimeout(timeoutId);
+        if (isNetworkFailure(err)) {
+            // No connection: show the last copy this device saw, or say why nothing can load
+            if (offlineKey) {
+                const saved = await readOffline<T>(offlineKey);
+                if (saved) {
+                    notifyServedFromCache(saved.savedAt);
+                    return saved.data;
+                }
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    throw new Error("You're offline and this page hasn't been opened on this device yet.");
+                }
+            } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                throw new Error(OFFLINE_WRITE);
+            }
+        }
         if ((err as Error).name === 'AbortError') {
             throw new Error('Server took too long to respond. Please check your connection and try again.');
         }
@@ -72,6 +84,14 @@ export function useApi<T>(path: string | null) {
             .catch((err: Error) => { if (active) setError(err.message); });
         return () => { active = false; };
     }, [path, scope, version]);
+
+    // Back online: refresh what is on screen
+    useEffect(() => {
+        if (!path) return;
+        const refresh = () => setVersion(v => v + 1);
+        window.addEventListener('online', refresh);
+        return () => window.removeEventListener('online', refresh);
+    }, [path]);
 
     const reload = useCallback(() => setVersion(v => v + 1), []);
     return { data, error, loading: Boolean(path) && data === null && error === null, reload };

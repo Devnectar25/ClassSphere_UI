@@ -191,7 +191,7 @@ const PAGE_ACCESS_SECTIONS: PageSection[] = [
             {
                 page: 'Courses & Subjects',
                 path: '/dashboard/courses',
-                description: 'Course catalog, curriculum subjects, pricing and durations',
+                description: 'Course catalog, curriculum subjects, fees and durations',
                 permissions: {
                     TenantAdmin: 'full',
                     BranchManager: 'read',

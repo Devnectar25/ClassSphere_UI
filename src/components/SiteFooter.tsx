@@ -108,7 +108,6 @@ export default function SiteFooter() {
             {[
               { label: 'Privacy Policy', href: '/privacy' },
               { label: 'Terms & Conditions', href: '/terms' },
-              { label: 'Refund Policy', href: '/refund' },
               { label: 'Cookie Policy', href: '/cookies' },
             ].map(l => (
               <Link key={l.label} href={l.href} style={linkStyle}>{l.label}</Link>

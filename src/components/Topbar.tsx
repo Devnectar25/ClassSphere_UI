@@ -1,6 +1,6 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
     Bell, Search, Plus, ChevronDown, LogOut, User, ShieldCheck, Menu,
@@ -13,13 +13,19 @@ import { ROLE_LABELS, can, clearSession, useSession } from '@/lib/session';
 import Modal from '@/components/Modal';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import NotificationCenter from '@/components/NotificationCenter';
-import CategorySwitcherButton from '@/academy-categories/CategorySwitcherButton';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface TopbarProps {
     title: string;
     subtitle?: string;
     action?: { label: string; onClick: () => void; disabled?: boolean; hint?: string };
 }
+
+// Default titles of the shared real-data pages; other academy types show their own sidebar label instead
+const SHARED_PAGE_TITLES = new Set([
+    'Branches', 'Courses', 'Batches & Schedule', 'Students', 'Parents & Guardians', 'Users & Roles',
+    'Attendance & Register', 'Fee Management', 'Invoices & Dues', 'Reports & Analytics', 'Settings',
+]);
 
 const ALL_PAGES = [
     { name: 'Dashboard', path: '/dashboard', permission: 'reports.read', group: 'Core' },
@@ -41,8 +47,14 @@ const ALL_PAGES = [
     { name: 'Settings', path: '/dashboard/settings', permission: 'settings.write', group: 'Administration' },
 ];
 
-export default function Topbar({ title, subtitle, action }: TopbarProps) {
+export default function Topbar({ title: pageTitle, subtitle, action }: TopbarProps) {
     const router = useRouter();
+    const pathname = usePathname();
+    const { category, config } = useAcademyCategory();
+    const navLabel = category !== 'academic' && SHARED_PAGE_TITLES.has(pageTitle)
+        ? config.sidebar.flatMap(g => g.items).find(i => i.route === pathname)?.label
+        : undefined;
+    const title = navLabel ?? pageTitle;
     const { workspace } = useWorkspace();
     const session = useSession();
     const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -196,8 +208,6 @@ export default function Topbar({ title, subtitle, action }: TopbarProps) {
                         />
                     </div>
 
-                    {/* Academy Type Switcher */}
-                    <CategorySwitcherButton />
 
                     {/* Notifications */}
                     <NotificationCenter />

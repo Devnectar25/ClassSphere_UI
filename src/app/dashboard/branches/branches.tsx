@@ -53,7 +53,7 @@ export default function BranchesPage() {
     const { data: staffList } = useApi<StaffDropdownItem[]>('/staff?branchId=all');
     const { data: allBatches } = useApi<BatchItem[]>('/batches?branchId=all');
     const { data: allCourses } = useApi<CourseItem[]>('/courses?branchId=all');
-    const limits = workspace?.entitlements.branches;
+    const branchCount = workspace?.branches.length;
     const canManage = can(session, 'branches.write');
 
     // Add branch state
@@ -292,7 +292,7 @@ export default function BranchesPage() {
         <>
             <Topbar
                 title="Branches"
-                subtitle={limits ? `${limits.current} of ${limits.maximum} branches used on your plan` : 'Manage branch locations, contacts, and capacity'}
+                subtitle={branchCount ? `${branchCount} branch${branchCount === 1 ? '' : 'es'} · manage locations, contacts and capacity` : 'Manage branch locations, contacts, and capacity'}
                 action={canManage ? { label: 'Add Branch', onClick: () => { resetAddForm(); setAdding(true); } } : undefined}
             />
             <div className="page-body">

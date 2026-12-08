@@ -5,12 +5,14 @@ import AuthGuard from '@/components/AuthGuard';
 import { StaffAccessNotice } from '@/components/StaffAccess';
 import { WorkspaceProvider } from '@/lib/workspace';
 import { CategoryProvider } from '@/academy-categories/CategoryContext';
+import DashboardOfflineWarmup from '@/components/DashboardOfflineWarmup';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
     return (
         <AuthGuard area="academy">
         <WorkspaceProvider>
             <CategoryProvider>
+            <DashboardOfflineWarmup />
             {/* Viewport-high shell: only <main> scrolls, so the sidebar and each page's sticky Topbar stay put */}
             <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--cs-bg)' }}>
                 <Sidebar />

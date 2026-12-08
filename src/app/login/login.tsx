@@ -287,7 +287,7 @@ function LoginForm() {
                                     href="/register"
                                     style={{ display: 'inline-block', marginLeft: '4px', padding: '6px 12px', borderRadius: '8px', background: 'rgba(79, 70, 229, 0.08)', color: '#4F46E5', fontWeight: 700, textDecoration: 'none' }}
                                 >
-                                    Start a free trial
+                                    Register your academy
                                 </Link>
                             </p>
                         </form>

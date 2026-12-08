@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import OfflineSupport from "@/components/OfflineSupport";
 
 export const metadata: Metadata = {
   title: "ClassSphere — Smart Class Management Platform",
@@ -19,7 +20,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" data-scroll-behavior="smooth">
-      <body style={{ fontFamily: "'Inter', sans-serif" }}>{children}</body>
+      <body style={{ fontFamily: "'Inter', sans-serif" }}>
+        {children}
+        <OfflineSupport />
+      </body>
     </html>
   );
 }
