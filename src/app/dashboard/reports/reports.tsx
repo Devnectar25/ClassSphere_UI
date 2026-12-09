@@ -1,11 +1,13 @@
 'use client';
 import { useState } from 'react';
+import { jsPDF } from 'jspdf';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import { api, useApi, formatMoney, formatDate } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import ActivityAnalytics from '@/academy-categories/modules/ActivityAnalytics';
+import { useLabels } from '@/academy-categories/labels';
 import {
     BarChart3, TrendingUp, Download, Filter,
     CreditCard, Users, BookOpen, ClipboardList, Bell, FileText, Search, Loader2
@@ -43,22 +45,6 @@ interface ReportMeta {
     icon: React.ElementType;
     color: string;
 }
-
-const REPORTS: ReportMeta[] = [
-    { key: 'collection', title: 'Fee Collection Summary', desc: 'Opening due, billed, collected, refunds, adjustments and closing due', icon: CreditCard, color: '#6C63FF' },
-    { key: 'aging', title: 'Outstanding & Aging', desc: 'Current, overdue and configurable aging buckets per student', icon: TrendingUp, color: '#EF4444' },
-    { key: 'fee_heads', title: 'Fee Head Collection', desc: 'Billed, collected, and outstanding breakdown per Fee Head', icon: BarChart3, color: '#6366F1' },
-    { key: 'courses', title: 'Course-wise Collection', desc: 'Enrollments, billed tuition, collected, and dues per course', icon: BookOpen, color: '#0EA5E9' },
-    { key: 'subjects', title: 'Subject-wise Collection', desc: 'Subject enrollments, billed, collected, and outstanding fees', icon: BookOpen, color: '#14B8A6' },
-    { key: 'branches', title: 'Branch-wise Collection', desc: 'Students, billed, collected, and outstanding per branch', icon: Users, color: '#F97316' },
-    { key: 'installments', title: 'Installment Collection', desc: 'Installment schedules, due dates, paid amounts, and balances', icon: ClipboardList, color: '#8B5CF6' },
-    { key: 'enrollment', title: 'Student Enrollment', desc: 'Admissions, active, on hold, completed and withdrawn', icon: Users, color: '#10B981' },
-    { key: 'capacity', title: 'Batch Capacity', desc: 'Capacity, enrolled seats, vacancy and utilization percentage', icon: BookOpen, color: '#F59E0B' },
-    { key: 'attendance', title: 'Attendance Summary', desc: 'Present, absent, late, leave and percentage per batch/student', icon: ClipboardList, color: '#06B6D4' },
-    { key: 'notifications', title: 'Notification Delivery', desc: 'Sent, delivered, failed, read where available by channel', icon: Bell, color: '#8B5CF6' },
-    { key: 'usage', title: 'Workspace Usage', desc: 'Students, staff, branches and batches in your academy', icon: BarChart3, color: '#EC4899' },
-    { key: 'audit', title: 'Audit Report', desc: 'Sensitive actions by date, user, module and target record', icon: FileText, color: '#64748B' },
-];
 
 interface LoadedReportData {
     meta: ReportMeta;
@@ -115,7 +101,125 @@ function downloadCsv(filename: string, columns: string[], rows: Array<Array<stri
     URL.revokeObjectURL(url);
 }
 
+function downloadPdf(
+    filename: string,
+    title: string,
+    columns: string[],
+    rows: Array<Array<string | number>>,
+    summary?: Array<{ label: string; value: string }>,
+) {
+    const landscape = columns.length > 5;
+    const pdf = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    const margin = 12;
+    const usableW = pageW - margin * 2;
+    const colCount = Math.max(1, columns.length);
+    const colW = usableW / colCount;
+    const rowH = 7;
+
+    // Header
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(14);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(title, margin, 16);
+
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(`Generated on ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, margin, 21.5);
+
+    let y = 26;
+
+    // Optional summary strip
+    if (summary && summary.length > 0) {
+        const boxCount = Math.min(4, summary.length);
+        const boxW = (usableW - (boxCount - 1) * 3) / boxCount;
+        summary.slice(0, 4).forEach((s, idx) => {
+            const x = margin + idx * (boxW + 3);
+            pdf.setFillColor(248, 250, 252);
+            pdf.setDrawColor(226, 232, 240);
+            pdf.roundedRect(x, y, boxW, 13, 1.5, 1.5, 'FD');
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(7.5);
+            pdf.setTextColor(100, 116, 139);
+            pdf.text(String(s.label).slice(0, 26), x + 2.5, y + 4.5);
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(10);
+            pdf.setTextColor(15, 23, 42);
+            pdf.text(String(s.value).slice(0, 24), x + 2.5, y + 10.5);
+        });
+        y += 17;
+    }
+
+    const drawTableHeader = (startY: number) => {
+        pdf.setFillColor(30, 41, 59);
+        pdf.rect(margin, startY, usableW, rowH, 'F');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8);
+        pdf.setTextColor(255, 255, 255);
+        columns.forEach((col, i) => {
+            const cellX = margin + i * colW + 2;
+            const text = pdf.splitTextToSize(String(col ?? ''), colW - 4)[0] || '';
+            pdf.text(text, cellX, startY + 4.8);
+        });
+        return startY + rowH;
+    };
+
+    y = drawTableHeader(y);
+
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8);
+
+    if (rows.length === 0) {
+        pdf.setTextColor(100, 116, 139);
+        pdf.text('No records found.', margin + 2, y + 6);
+    } else {
+        rows.forEach((row, rIdx) => {
+            if (y + rowH > pageH - margin) {
+                pdf.addPage();
+                y = drawTableHeader(margin);
+                pdf.setFont('helvetica', 'normal');
+                pdf.setFontSize(8);
+            }
+            if (rIdx % 2 === 1) {
+                pdf.setFillColor(248, 250, 252);
+                pdf.rect(margin, y, usableW, rowH, 'F');
+            }
+            pdf.setDrawColor(226, 232, 240);
+            pdf.line(margin, y + rowH, margin + usableW, y + rowH);
+            pdf.setTextColor(30, 41, 59);
+            columns.forEach((_, cIdx) => {
+                const cellX = margin + cIdx * colW + 2;
+                const val = String(row[cIdx] ?? '');
+                const text = pdf.splitTextToSize(val, colW - 4)[0] || '';
+                pdf.text(text, cellX, y + 4.8);
+            });
+            y += rowH;
+        });
+    }
+
+    pdf.save(filename);
+}
+
 export default function ReportsPage() {
+    const L = useLabels();
+    const feeBaseLower = L.tuitionFee.toLowerCase().replace(/\s*fee$/, '');
+    const REPORTS: ReportMeta[] = [
+        { key: 'collection', title: 'Fee Collection Summary', desc: 'Opening due, billed, collected, refunds, adjustments and closing due', icon: CreditCard, color: '#6C63FF' },
+        { key: 'aging', title: 'Outstanding & Aging', desc: `Current, overdue and configurable aging buckets per ${L.studentLower}`, icon: TrendingUp, color: '#EF4444' },
+        { key: 'fee_heads', title: 'Fee Head Collection', desc: 'Billed, collected, and outstanding breakdown per Fee Head', icon: BarChart3, color: '#6366F1' },
+        { key: 'courses', title: `${L.course}-wise Collection`, desc: `Enrollments, billed ${feeBaseLower}, collected, and dues per ${L.courseLower}`, icon: BookOpen, color: '#0EA5E9' },
+        { key: 'subjects', title: `${L.subject}-wise Collection`, desc: `${L.subject} enrollments, billed, collected, and outstanding fees`, icon: BookOpen, color: '#14B8A6' },
+        { key: 'branches', title: 'Branch-wise Collection', desc: `${L.students}, billed, collected, and outstanding per branch`, icon: Users, color: '#F97316' },
+        { key: 'installments', title: 'Installment Collection', desc: 'Installment schedules, due dates, paid amounts, and balances', icon: ClipboardList, color: '#8B5CF6' },
+        { key: 'enrollment', title: `${L.student} Enrollment`, desc: 'Admissions, active, on hold, completed and withdrawn', icon: Users, color: '#10B981' },
+        { key: 'capacity', title: `${L.batch} Capacity`, desc: 'Capacity, enrolled seats, vacancy and utilization percentage', icon: BookOpen, color: '#F59E0B' },
+        { key: 'attendance', title: 'Attendance Summary', desc: `Present, absent, late, leave and percentage per ${L.batchLower}/${L.studentLower}`, icon: ClipboardList, color: '#06B6D4' },
+        { key: 'notifications', title: 'Notification Delivery', desc: 'Sent, delivered, failed, read where available by channel', icon: Bell, color: '#8B5CF6' },
+        { key: 'usage', title: 'Workspace Usage', desc: `${L.students}, staff, branches and ${L.batchesLower} in your academy`, icon: BarChart3, color: '#EC4899' },
+        { key: 'audit', title: 'Audit Report', desc: 'Sensitive actions by date, user, module and target record', icon: FileText, color: '#64748B' },
+    ];
     const { currency } = useWorkspace();
     const { data, error } = useApi<CollectionReport>('/reports?type=collection');
     const [trendRange, setTrendRange] = useState<'6m' | '3m'>('6m');
@@ -174,7 +278,7 @@ export default function ReportsPage() {
                         { label: '31–60 Days', value: money(res.days31To60) },
                         { label: '61+ Days', value: money(res.days61Plus) },
                     ],
-                    columns: ['Invoice #', 'Student', 'Due Date', 'Days Overdue', 'Balance Due'],
+                    columns: ['Invoice #', L.student, 'Due Date', 'Days Overdue', 'Balance Due'],
                     rows: (res.overdueInvoices ?? []).map(inv => [
                         inv.invoiceNumber,
                         inv.studentName,
@@ -208,12 +312,12 @@ export default function ReportsPage() {
                 return {
                     meta,
                     summary: [
-                        { label: 'Courses', value: String(rows.length) },
+                        { label: L.courses, value: String(rows.length) },
                         { label: 'Total Billed', value: money(billed) },
                         { label: 'Collected', value: money(collected) },
                         { label: 'Outstanding', value: money(Math.max(0, billed - collected)) },
                     ],
-                    columns: ['Course', 'Code', 'Enrollments', 'Billed', 'Collected', 'Outstanding'],
+                    columns: [L.course, 'Code', 'Enrollments', 'Billed', 'Collected', 'Outstanding'],
                     rows: rows.map(r => [r.title, r.code || '—', r.enrollments, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
                 };
             }
@@ -224,12 +328,12 @@ export default function ReportsPage() {
                 return {
                     meta,
                     summary: [
-                        { label: 'Subjects', value: String(rows.length) },
+                        { label: L.subjects, value: String(rows.length) },
                         { label: 'Total Billed', value: money(billed) },
                         { label: 'Collected', value: money(collected) },
                         { label: 'Outstanding', value: money(Math.max(0, billed - collected)) },
                     ],
-                    columns: ['Course', 'Subject', 'Subject Fee', 'Active', 'Billed', 'Collected', 'Outstanding'],
+                    columns: [L.course, L.subject, `${L.subject} Fee`, 'Active', 'Billed', 'Collected', 'Outstanding'],
                     rows: rows.map(r => [r.courseTitle, r.subjectName, money(r.subjectFee), r.activeEnrollments, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
                 };
             }
@@ -245,7 +349,7 @@ export default function ReportsPage() {
                         { label: 'Collected', value: money(collected) },
                         { label: 'Outstanding', value: money(Math.max(0, billed - collected)) },
                     ],
-                    columns: ['Branch', 'Students', 'Billed', 'Collected', 'Outstanding'],
+                    columns: ['Branch', L.students, 'Billed', 'Collected', 'Outstanding'],
                     rows: rows.map(r => [r.name, r.students, money(r.billedAmount), money(r.collectedAmount), money(r.outstandingAmount)]),
                 };
             }
@@ -261,7 +365,7 @@ export default function ReportsPage() {
                         { label: 'Collected', value: money(paid) },
                         { label: 'Balance', value: money(Math.max(0, total - paid)) },
                     ],
-                    columns: ['Invoice #', 'Student', 'Inst #', 'Due Date', 'Amount', 'Paid', 'Balance', 'Status'],
+                    columns: ['Invoice #', L.student, 'Inst #', 'Due Date', 'Amount', 'Paid', 'Balance', 'Status'],
                     rows: rows.map(r => [r.invoiceNumber, r.studentName, r.installmentNumber, formatDate(r.dueDate), money(r.totalAmount), money(r.paidAmount), money(r.balanceAmount), r.status]),
                 };
             }
@@ -275,12 +379,12 @@ export default function ReportsPage() {
                 return {
                     meta,
                     summary: [
-                        { label: 'Total Students', value: String(res.total ?? res.students.length) },
+                        { label: `Total ${L.students}`, value: String(res.total ?? res.students.length) },
                         { label: 'Active', value: String(counts.active ?? res.students.filter(s => s.status === 'active').length) },
                         { label: 'On Hold', value: String(counts.on_hold ?? res.students.filter(s => s.status === 'on_hold').length) },
                         { label: 'Withdrawn', value: String(counts.withdrawn ?? res.students.filter(s => s.status === 'withdrawn').length) },
                     ],
-                    columns: ['Student ID', 'Name', 'Status', 'Branch', 'Batches'],
+                    columns: [`${L.student} ID`, 'Name', 'Status', 'Branch', L.batches],
                     rows: res.students.map(s => [
                         s.enrollmentNumber || '—',
                         `${s.firstName} ${s.lastName}`.trim(),
@@ -298,12 +402,12 @@ export default function ReportsPage() {
                 return {
                     meta,
                     summary: [
-                        { label: 'Total Batches', value: String(batches.length) },
+                        { label: `Total ${L.batches}`, value: String(batches.length) },
                         { label: 'Total Capacity', value: String(totalCap) },
                         { label: 'Enrolled Seats', value: String(totalEnrolled) },
                         { label: 'Utilization', value: `${util}%` },
                     ],
-                    columns: ['Batch', 'Course', 'Branch', 'Enrolled / Capacity', 'Vacancy', 'Utilization'],
+                    columns: [L.batch, L.course, 'Branch', 'Enrolled / Capacity', 'Vacancy', 'Utilization'],
                     rows: batches.map(b => {
                         const cap = b.capacity || 0;
                         const enr = b.enrolledCount || 0;
@@ -325,7 +429,7 @@ export default function ReportsPage() {
                         { label: 'Absent', value: String(totals.absent) },
                         { label: 'Overall Rate', value: `${overallRate}%` },
                     ],
-                    columns: ['Batch', 'Course', 'Present', 'Late', 'Absent', 'Excused', 'Rate'],
+                    columns: [L.batch, L.course, 'Present', 'Late', 'Absent', 'Excused', 'Rate'],
                     rows: rows.map(r => [r.batchName, r.courseTitle, r.present, r.late, r.absent, r.excused, `${r.rate}%`]),
                 };
             }
@@ -360,17 +464,17 @@ export default function ReportsPage() {
                 return {
                     meta,
                     summary: [
-                        { label: 'Active Students', value: String(dash.stats.activeStudents) },
+                        { label: `Active ${L.students}`, value: String(dash.stats.activeStudents) },
                         { label: 'Staff Accounts', value: String(staff.length) },
                         { label: 'Branches', value: String(branches.length) },
-                        { label: 'Batches', value: String(batches.length) },
+                        { label: L.batches, value: String(batches.length) },
                     ],
                     columns: ['Resource', 'Current Usage', 'Details'],
                     rows: [
-                        ['Active Students', dash.stats.activeStudents, 'Enrolled learners'],
-                        ['Staff & Instructors', staff.length, `${staff.filter(s => s.isActive).length} active accounts`],
+                        [`Active ${L.students}`, dash.stats.activeStudents, L.student === 'Student' ? 'Enrolled learners' : `Enrolled ${L.studentsLower}`],
+                        [`Staff & ${L.teacher === 'Teacher' ? 'Instructors' : L.teachers}`, staff.length, `${staff.filter(s => s.isActive).length} active accounts`],
                         ['Branches', branches.length, 'Active academy locations'],
-                        ['Batches', batches.length, `${dash.stats.classesToday} classes scheduled today`],
+                        [L.batches, batches.length, `${dash.stats.classesToday} ${L.sessionsLower} scheduled today`],
                         ['Revenue This Month', money(dash.stats.revenueThisMonth), `Collection rate ${dash.stats.collectionRate}%`],
                     ],
                 };
@@ -426,9 +530,22 @@ export default function ReportsPage() {
         }
     };
 
+    const handleDownloadPdf = async (meta: ReportMeta) => {
+        setReportError(null);
+        setLoadingKey(meta.key);
+        try {
+            const loaded = await fetchReportData(meta);
+            downloadPdf(`${meta.key}-report.pdf`, meta.title, loaded.columns, loaded.rows, loaded.summary);
+        } catch (err) {
+            setReportError((err as Error).message || `Failed to export ${meta.title} PDF.`);
+        } finally {
+            setLoadingKey(null);
+        }
+    };
+
     return (
         <>
-            <Topbar title="Reports & Analytics" subtitle="Financial summaries, attendance, enrollment, and audit trails" />
+            <Topbar title={L.reportsPageTitle} subtitle={L.reportsPageSubtitle} />
             <div className="page-body">
                 {reportError && (
                     <div className="cs-card" style={{ padding: '12px 16px', fontSize: '13px', color: 'var(--cs-danger)', borderLeft: '4px solid var(--cs-danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -457,18 +574,33 @@ export default function ReportsPage() {
                                 <div className="section-title">Monthly Collection Breakdown</div>
                                 <div className="section-subtitle">Online vs offline payments, last 6 months</div>
                             </div>
-                            <button
-                                type="button"
-                                className="btn-secondary"
-                                style={{ fontSize: '12px' }}
-                                onClick={() => downloadCsv(
-                                    'monthly-collection.csv',
-                                    ['Month', 'Online', 'Offline', 'Refunds', 'Net'],
-                                    data.monthlyCollection.map(m => [m.month, m.online, m.offline, m.refunds, m.online + m.offline - m.refunds])
-                                )}
-                            >
-                                <Download size={13} /> Export
-                            </button>
+                            <div style={{ display: 'flex', gap: '8px' }}>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ fontSize: '12px' }}
+                                    onClick={() => downloadCsv(
+                                        'monthly-collection.csv',
+                                        ['Month', 'Online', 'Offline', 'Refunds', 'Net'],
+                                        data.monthlyCollection.map(m => [m.month, m.online, m.offline, m.refunds, m.online + m.offline - m.refunds])
+                                    )}
+                                >
+                                    <Download size={13} /> CSV
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ fontSize: '12px' }}
+                                    onClick={() => downloadPdf(
+                                        'monthly-collection.pdf',
+                                        'Monthly Collection Breakdown',
+                                        ['Month', 'Online', 'Offline', 'Refunds', 'Net'],
+                                        data.monthlyCollection.map(m => [m.month, money(m.online), money(m.offline), money(m.refunds), money(m.online + m.offline - m.refunds)])
+                                    )}
+                                >
+                                    <FileText size={13} /> PDF
+                                </button>
+                            </div>
                         </div>
                         <ResponsiveContainer width="100%" height={220}>
                             <BarChart data={data.monthlyCollection}>
@@ -487,7 +619,7 @@ export default function ReportsPage() {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
                             <div>
                                 <div className="section-title">Enrollment Trend</div>
-                                <div className="section-subtitle">Active students over time ({trendRange === '6m' ? 'last 6 months' : 'last 3 months'})</div>
+                                <div className="section-subtitle">Active {L.studentsLower} over time ({trendRange === '6m' ? 'last 6 months' : 'last 3 months'})</div>
                             </div>
                             <button
                                 type="button"
@@ -505,7 +637,7 @@ export default function ReportsPage() {
                                 <YAxis tick={{ fill: 'var(--cs-text-muted)', fontSize: 12 }} axisLine={false} tickLine={false} />
                                 <Tooltip contentStyle={{ background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '8px' }} />
                                 <Legend formatter={(v) => <span style={{ color: 'var(--cs-text-secondary)', fontSize: 12 }}>{v}</span>} />
-                                <Line isAnimationActive={false} type="monotone" dataKey="active" name="Active Students" stroke="#10B981" strokeWidth={2.5} dot={{ fill: '#10B981', strokeWidth: 0, r: 4 }} />
+                                <Line isAnimationActive={false} type="monotone" dataKey="active" name={`Active ${L.students}`} stroke="#10B981" strokeWidth={2.5} dot={{ fill: '#10B981', strokeWidth: 0, r: 4 }} />
                                 <Line isAnimationActive={false} type="monotone" dataKey="inquiry" name="Inquiries" stroke="#F59E0B" strokeWidth={2} strokeDasharray="4 2" dot={false} />
                             </LineChart>
                         </ResponsiveContainer>
@@ -565,6 +697,15 @@ export default function ReportsPage() {
                                         >
                                             <Download size={11} /> CSV
                                         </button>
+                                        <button
+                                            type="button"
+                                            className="btn-secondary"
+                                            disabled={isBusy}
+                                            style={{ fontSize: '11px', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                            onClick={() => handleDownloadPdf(r)}
+                                        >
+                                            <FileText size={11} /> PDF
+                                        </button>
                                     </div>
                                 </div>
                             );
@@ -600,14 +741,24 @@ export default function ReportsPage() {
                                         style={{ paddingLeft: '34px' }}
                                     />
                                 </div>
-                                <button
-                                    type="button"
-                                    className="btn-primary"
-                                    onClick={() => downloadCsv(`${activeReport.meta.key}-report.csv`, activeReport.columns, filteredRows)}
-                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                >
-                                    <Download size={14} /> Download CSV ({filteredRows.length})
-                                </button>
+                                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                    <button
+                                        type="button"
+                                        className="btn-secondary"
+                                        onClick={() => downloadCsv(`${activeReport.meta.key}-report.csv`, activeReport.columns, filteredRows)}
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <Download size={14} /> Download CSV ({filteredRows.length})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="btn-primary"
+                                        onClick={() => downloadPdf(`${activeReport.meta.key}-report.pdf`, activeReport.meta.title, activeReport.columns, filteredRows, activeReport.summary)}
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <FileText size={14} /> Download PDF ({filteredRows.length})
+                                    </button>
+                                </div>
                             </div>
                             <div style={{ maxHeight: '380px', overflow: 'auto', border: '1px solid var(--cs-border)', borderRadius: '10px' }}>
                                 <table className="cs-table" style={{ width: '100%' }}>

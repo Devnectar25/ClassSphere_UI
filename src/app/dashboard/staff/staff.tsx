@@ -14,6 +14,7 @@ import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, ROLE_LABELS, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { NO_ASSIGNMENTS, StaffAccessDialog, StaffAccessFields, type StaffAssignments } from '@/components/StaffAccess';
+import { useLabels } from '@/academy-categories/labels';
 
 interface StaffMember {
     membershipId: string;
@@ -592,6 +593,14 @@ function PaginationControls({
 }
 
 export default function StaffPage() {
+    const L = useLabels();
+    const roleLabel = (r: string) => (r === 'Instructor' && L.teacher !== 'Teacher' ? L.teacher : (ROLE_LABELS[r] ?? r));
+    const roleHelp: Record<string, string> = {
+        ...ROLE_HELP,
+        BranchManager: `Runs one branch: ${L.studentsLower}, attendance, billing and notices of that branch`,
+        Instructor: `${L.batches}, attendance and notices for their ${L.sessionsLower}`,
+        Staff: `Front office: ${L.studentsLower}, guardians, attendance and notices`,
+    };
     const session = useSession();
     const { workspace } = useWorkspace();
     const { data: staff, error, reload } = useApi<StaffMember[]>('/staff?branchId=all');
@@ -643,7 +652,7 @@ export default function StaffPage() {
 
     const stats = [
         { label: 'Total Users', value: staff?.length ?? 0, color: '#6C63FF' },
-        { label: 'Instructors', value: staff?.filter(s => s.role === 'Instructor').length ?? 0, color: '#10B981' },
+        { label: L.teacher === 'Teacher' ? 'Instructors' : L.teachers, value: staff?.filter(s => s.role === 'Instructor').length ?? 0, color: '#10B981' },
         { label: 'Admin / Managers / Finance', value: staff?.filter(s => ['TenantAdmin', 'BranchManager', 'Finance', 'Staff'].includes(s.role)).length ?? 0, color: '#F59E0B' },
         { label: 'Inactive', value: staff?.filter(s => !s.isActive).length ?? 0, color: '#EF4444' },
     ];
@@ -906,7 +915,7 @@ export default function StaffPage() {
 
     return (
         <>
-            <Topbar title="Users & Roles" subtitle="Role-based sign-ins for academy staff, per branch" />
+            <Topbar title={L.staffPageTitle} subtitle={L.staffPageSubtitle} />
             <div className="page-body">
                 {message && (
                     <div className="cs-card" style={{ padding: '12px 16px', fontSize: '13px', display: 'flex', justifyContent: 'space-between', borderLeft: '4px solid var(--cs-danger)' }}>
@@ -1031,7 +1040,7 @@ export default function StaffPage() {
                                             <th>User</th>
                                             <th>Role</th>
                                             <th>Branch</th>
-                                            <th>Batches</th>
+                                            <th>{L.batches}</th>
                                             <th>Status</th>
                                             {canManage && <th>Access</th>}
                                         </tr>
@@ -1057,7 +1066,7 @@ export default function StaffPage() {
                                                             </div>
                                                         </div>
                                                     </td>
-                                                    <td><span className={`badge ${roleColors[s.role] ?? 'badge-secondary'}`}><Shield size={10} /> {ROLE_LABELS[s.role] ?? s.role}</span></td>
+                                                    <td><span className={`badge ${roleColors[s.role] ?? 'badge-secondary'}`}><Shield size={10} /> {roleLabel(s.role)}</span></td>
                                                     <td style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>{s.branchName ?? 'All Branches'}</td>
                                                     <td>
                                                         {s.role !== 'Staff' && s.role !== 'Instructor' ? <BadgeList value={s.batches} className="badge-secondary" /> : (() => {
@@ -1067,10 +1076,10 @@ export default function StaffPage() {
                                                             return (
                                                                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '5px' }}>
                                                                     {items.length === 0
-                                                                        ? <span className={`badge ${s.branchName ? 'badge-warning' : 'badge-secondary'}`}>{s.branchName ? 'None assigned' : 'All courses'}</span>
+                                                                        ? <span className={`badge ${s.branchName ? 'badge-warning' : 'badge-secondary'}`}>{s.branchName ? 'None assigned' : `All ${L.coursesLower}`}</span>
                                                                         : items.slice(0, 4).map(item => <span key={item} className="badge badge-secondary" title={item}>{item}</span>)}
                                                                     {items.length > 4 && <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }} title={items.slice(4).join(', ')}>+ {items.length - 4} more</span>}
-                                                                    {canManage && <button type="button" className="btn-secondary" style={{ padding: '3px 10px', fontSize: '11.5px', height: 'auto' }} onClick={() => setAccessOf(s)}>Assign courses &amp; batches</button>}
+                                                                    {canManage && <button type="button" className="btn-secondary" style={{ padding: '3px 10px', fontSize: '11.5px', height: 'auto' }} onClick={() => setAccessOf(s)}>Assign {L.coursesLower} &amp; {L.batchesLower}</button>}
                                                                 </div>
                                                             );
                                                         })()}
@@ -1680,7 +1689,7 @@ export default function StaffPage() {
 
             {/* Grant Page Access Modal */}
             {grantModalOpen && (
-                <Modal title={`Grant Page Access — ${ROLE_METADATA[selectedRoleFilter]?.label ?? selectedRoleFilter}`} onClose={() => setGrantModalOpen(false)}>
+                <Modal title={`Grant Page Access — ${roleLabel(selectedRoleFilter)}`} onClose={() => setGrantModalOpen(false)}>
                     <form onSubmit={submitGrantAccess} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
                             <label className="cs-label">Select Page</label>
@@ -1795,7 +1804,7 @@ export default function StaffPage() {
                                         setForm(f => ({ ...f, role: nextRole, password: generateRolePassword(nextRole) }));
                                     }}
                                 >
-                                    {Object.keys(ROLE_HELP).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                                    {Object.keys(roleHelp).map(r => <option key={r} value={r}>{roleLabel(r)}</option>)}
                                 </select>
                             </div>
                             <div>
@@ -1813,7 +1822,7 @@ export default function StaffPage() {
                                 )}
                             </div>
                         </div>
-                        <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>{ROLE_HELP[form.role]}</div>
+                        <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>{roleHelp[form.role]}</div>
                         {['Instructor', 'Staff'].includes(form.role) && (
                             <StaffAccessFields
                                 branchId={form.branchId}
@@ -1844,7 +1853,7 @@ export default function StaffPage() {
                                 </button>
                             </div>
                             <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                Automatically generated for <strong>{ROLE_LABELS[form.role] ?? form.role}</strong> to sign in at <code>/login</code>.
+                                Automatically generated for <strong>{roleLabel(form.role)}</strong> to sign in at <code>/login</code>.
                             </div>
                         </div>
                         <button className="btn-primary" type="submit" disabled={busy || !branches} style={{ alignSelf: 'flex-end' }}>

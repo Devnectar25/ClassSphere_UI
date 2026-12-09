@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import { api, useApi } from '@/lib/api';
+import { useLabels } from '@/academy-categories/labels';
 import { AlertCircle, Check, Loader2, Search } from 'lucide-react';
 
 export interface LinkedStudentSummary {
@@ -48,6 +49,7 @@ function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption
 }
 
 export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGuardianModalProps) {
+    const L = useLabels();
     const [firstName, setFirstName] = useState(guardian.firstName || '');
     const [lastName, setLastName] = useState(guardian.lastName || '');
     const [relationship, setRelationship] = useState(guardian.relationship || 'Mother');
@@ -130,7 +132,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
         }
 
         if (studentIds.length === 0) {
-            setError('Please link at least one student to this parent/guardian.');
+            setError(`Please link at least one ${L.studentLower} to this parent/guardian.`);
             return;
         }
 
@@ -299,7 +301,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                         />
                         <input
                             className="cs-input"
-                            placeholder="Search student by name or enrollment number…"
+                            placeholder={`Search ${L.studentLower} by name or enrollment number…`}
                             value={filter}
                             onChange={e => setFilter(e.target.value)}
                             style={{ paddingLeft: '32px' }}
@@ -318,7 +320,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                     >
                         {visibleStudents.length === 0 ? (
                             <div style={{ padding: '8px', fontSize: '12px', color: 'var(--cs-text-muted)', textAlign: 'center' }}>
-                                No students match your search.
+                                No {L.studentsLower} match your search.
                             </div>
                         ) : (
                             visibleStudents.map(s => {

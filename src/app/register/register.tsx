@@ -14,16 +14,14 @@ import { getRecommendedCategories } from '@/lib/academy';
 
 const steps = ['Account', 'Ready'];
 
-// Values are the backend's academy types matching the Academy Domains specification
+// Values are the backend's academy types; labels match the 6 categories on the landing page
 const CATEGORIES: [string, string][] = [
-    ['Tuition', 'Tuition / Coaching'],
-    ['Music', 'Music Academy'],
-    ['Dance', 'Dance Academy'],
-    ['Sports', 'Sports / Fitness / Yoga'],
-    ['Arts', 'Arts & Crafts'],
-    ['Test Prep', 'Test Preparation'],
-    ['Language', 'Language Institute'],
-    ['Other', 'Other / Custom'],
+    ['Tuition', 'Academic — STEM & Arts'],
+    ['Dance', 'Dance — Performing'],
+    ['Karate', 'Karate — Self-Defence'],
+    ['Music', 'Music — Instruments'],
+    ['Sports', 'Sports — Fitness & Team'],
+    ['Arts', 'Creative — Fine Arts'],
 ];
 
 // Email: local part of letters/digits/._%+-, a domain of dot-separated labels and a 2+ letter TLD

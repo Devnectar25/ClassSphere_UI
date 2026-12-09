@@ -1,4 +1,4 @@
-export type CategoryKey = 'academic' | 'dance' | 'karate' | 'music' | 'sports' | 'creative';
+export type CategoryKey = 'tuition' | 'dance' | 'karate' | 'music' | 'sports' | 'creative';
 
 export interface SidebarItemConfig {
     label: string;
@@ -63,11 +63,11 @@ export interface CategoryConfig {
 }
 
 export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
-    academic: {
-        key: 'academic',
-        label: 'Academic',
+    tuition: {
+        key: 'tuition',
+        label: 'Tuition / Coaching',
         tagline: 'STEM & Arts',
-        subtitle: 'Academic Academy',
+        subtitle: 'Tuition / Coaching Academy',
         accentColor: '#4F46E5',
         accentSoft: '#EEF2FF',
         icon: 'GraduationCap',
@@ -499,7 +499,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
 };
 
 export const CATEGORY_LIST: CategoryConfig[] = [
-    CATEGORIES.academic,
+    CATEGORIES.tuition,
     CATEGORIES.sports,
     CATEGORIES.karate,
     CATEGORIES.dance,
@@ -509,11 +509,11 @@ export const CATEGORY_LIST: CategoryConfig[] = [
 
 export function mapAcademyTypeToCategory(academyType?: string | null): CategoryKey {
     const val = (academyType || '').toLowerCase();
-    if (!val) return 'academic';
+    if (!val) return 'tuition';
     if (val.includes('sport') || val.includes('fitness') || val.includes('yoga')) return 'sports';
     if (val.includes('dance')) return 'dance';
     if (val.includes('music')) return 'music';
-    if (val.includes('karate') || val.includes('martial')) return 'karate';
+    if (val.includes('karate') || val.includes('martial') || val.includes('self-defence')) return 'karate';
     if (val.includes('art') || val.includes('craft') || val.includes('creative')) return 'creative';
-    return 'academic';
+    return 'tuition';
 }

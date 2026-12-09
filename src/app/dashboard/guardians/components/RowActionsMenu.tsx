@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
     MoreVertical,
     Eye,
@@ -34,13 +35,32 @@ export default function RowActionsMenu({
     onRemove,
 }: RowActionsMenuProps) {
     const [open, setOpen] = useState(false);
+    const [menuPos, setMenuPos] = useState<{ top: number; left: number; openUp: boolean }>({ top: 0, left: 0, openUp: false });
     const menuRef = useRef<HTMLDivElement>(null);
+    const dropdownRef = useRef<HTMLDivElement>(null);
 
-    // Dismiss on outside click
+    const updatePosition = () => {
+        if (!menuRef.current) return;
+        const rect = menuRef.current.getBoundingClientRect();
+        const menuHeight = 220;
+        const menuWidth = 185;
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const openUp = spaceBelow < menuHeight && rect.top > menuHeight;
+        const top = openUp ? rect.top - 4 : rect.bottom + 4;
+        const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+        setMenuPos({ top, left, openUp });
+    };
+
+    // Dismiss on outside click / scroll / resize
     useEffect(() => {
         if (!open) return;
+        updatePosition();
         const handleClickOutside = (e: MouseEvent) => {
-            if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+            const target = e.target as Node;
+            if (
+                menuRef.current && !menuRef.current.contains(target) &&
+                (!dropdownRef.current || !dropdownRef.current.contains(target))
+            ) {
                 setOpen(false);
             }
         };
@@ -49,12 +69,17 @@ export default function RowActionsMenu({
                 setOpen(false);
             }
         };
+        const handleReposition = () => setOpen(false);
 
         document.addEventListener('mousedown', handleClickOutside);
         document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('scroll', handleReposition, true);
+        window.addEventListener('resize', handleReposition);
         return () => {
             document.removeEventListener('mousedown', handleClickOutside);
             document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('scroll', handleReposition, true);
+            window.removeEventListener('resize', handleReposition);
         };
     }, [open]);
 
@@ -95,26 +120,27 @@ export default function RowActionsMenu({
                 <MoreVertical size={16} />
             </button>
 
-            {open && (
+            {open && typeof document !== 'undefined' && createPortal(
                 <div
+                    ref={dropdownRef}
                     role="menu"
                     aria-label={`Menu for ${guardian.fullName}`}
+                    onClick={e => e.stopPropagation()}
                     style={{
-                        position: 'absolute',
-                        right: 0,
-                        top: '100%',
-                        marginTop: '4px',
-                        minWidth: '180px',
+                        position: 'fixed',
+                        top: menuPos.top,
+                        left: menuPos.left,
+                        transform: menuPos.openUp ? 'translateY(-100%)' : 'none',
+                        minWidth: '185px',
                         background: 'var(--cs-surface, #FFFFFF)',
                         border: '1px solid var(--cs-border, #E2E8F0)',
                         borderRadius: '12px',
-                        boxShadow: 'var(--cs-shadow-float)',
+                        boxShadow: '0 10px 28px rgba(15, 23, 42, 0.14)',
                         padding: '6px',
-                        zIndex: 50,
+                        zIndex: 9999,
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '2px',
-                        animation: 'fadeIn 0.15s ease',
                     }}
                 >
                     <button
@@ -192,7 +218,8 @@ export default function RowActionsMenu({
                             </button>
                         </>
                     )}
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

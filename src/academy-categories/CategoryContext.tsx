@@ -1,7 +1,6 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
 import { useWorkspace } from '@/lib/workspace';
 import { useSession } from '@/lib/session';
 import {
@@ -11,7 +10,7 @@ import {
     type CategoryKey,
 } from './config';
 
-const STORAGE_KEY = 'classsphere_academy_type_override';
+const LEGACY_KEYS = ['demoCategory', 'demoCategoryTenant', 'classsphere_academy_type_override'];
 
 interface CategoryContextValue {
     category: CategoryKey;
@@ -26,15 +25,14 @@ const CategoryContext = createContext<CategoryContextValue | null>(null);
 export function CategoryProvider({ children }: { children: React.ReactNode }) {
     const { workspace } = useWorkspace();
     const session = useSession();
-    const pathname = usePathname();
-    const router = useRouter();
     const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 
-    // The view always follows the logged-in academy's registered type.
-    // Clear any manual override saved by the old academy-type switcher.
+    // Always follow the logged-in academy's registered academyType; clear any old demo overrides.
     useEffect(() => {
         try {
-            window.localStorage.removeItem(STORAGE_KEY);
+            for (const key of LEGACY_KEYS) {
+                window.localStorage.removeItem(key);
+            }
         } catch {
             // ignore storage errors
         }
@@ -50,7 +48,7 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         [academyType]
     );
 
-    const config = CATEGORIES[category] ?? CATEGORIES.academic;
+    const config = CATEGORIES[category] ?? CATEGORIES.tuition;
 
     const showToast = useCallback((text: string) => {
         const id = Date.now();
@@ -60,24 +58,19 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         }, 3200);
     }, []);
 
-    // Route guard: redirect to /dashboard if current route does not belong to the active category
-    useEffect(() => {
-        if (!pathname) return;
-        if (category !== 'academic') {
-            const validRoutes = config.sidebar.flatMap(g => g.items.map(i => i.route));
-            if (!validRoutes.includes(pathname)) {
-                router.replace('/dashboard');
-            }
-        }
-    }, [pathname, category, config.sidebar, router]);
-
     const t = useCallback(
         (term: keyof CategoryConfig['terminology']) => config.terminology[term] ?? String(term),
         [config]
     );
 
     const value = useMemo<CategoryContextValue>(
-        () => ({ category, config, t, toast, showToast }),
+        () => ({
+            category,
+            config,
+            t,
+            toast,
+            showToast,
+        }),
         [category, config, t, toast, showToast]
     );
 
@@ -107,6 +100,10 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
             )}
         </CategoryContext.Provider>
     );
+}
+
+export function useOptionalAcademyCategory(): CategoryContextValue | null {
+    return useContext(CategoryContext);
 }
 
 export function useAcademyCategory(): CategoryContextValue {

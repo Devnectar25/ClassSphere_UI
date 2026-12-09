@@ -3,22 +3,24 @@ import { useState, useRef, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
-    Bell, Search, Plus, ChevronDown, LogOut, User, ShieldCheck, Menu,
-    CheckCircle2, XCircle, ExternalLink, Megaphone, Info, AlertTriangle, Calendar
+    Bell, Plus, ChevronDown, LogOut, User, ShieldCheck, Menu,
+    CheckCircle2, XCircle, ExternalLink, Megaphone, Info, AlertTriangle, Calendar, X, BookOpen
 } from 'lucide-react';
 import { useWorkspace } from '@/lib/workspace';
 import { SIDEBAR_TOGGLE_EVENT } from '@/components/Sidebar';
-import { initials, useApi, formatDate } from '@/lib/api';
+import { api, initials, useApi, formatDate } from '@/lib/api';
 import { ROLE_LABELS, can, clearSession, useSession } from '@/lib/session';
 import Modal from '@/components/Modal';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import NotificationCenter from '@/components/NotificationCenter';
+import { useLabels } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface TopbarProps {
     title: string;
     subtitle?: string;
     action?: { label: string; onClick: () => void; disabled?: boolean; hint?: string };
+    actions?: React.ReactNode;
 }
 
 // Default titles of the shared real-data pages; other academy types show their own sidebar label instead
@@ -47,13 +49,31 @@ const ALL_PAGES = [
     { name: 'Settings', path: '/dashboard/settings', permission: 'settings.write', group: 'Administration' },
 ];
 
-export default function Topbar({ title: pageTitle, subtitle, action }: TopbarProps) {
+export default function Topbar({ title: pageTitle, subtitle, action, actions }: TopbarProps) {
     const router = useRouter();
     const pathname = usePathname();
-    const { category, config } = useAcademyCategory();
-    const navLabel = category !== 'academic' && SHARED_PAGE_TITLES.has(pageTitle)
-        ? config.sidebar.flatMap(g => g.items).find(i => i.route === pathname)?.label
-        : undefined;
+    const L = useLabels();
+    const { config } = useAcademyCategory();
+    const navLabelMap: Record<string, string> = {
+        '/dashboard': L.navDashboard,
+        '/dashboard/branches': L.navBranches,
+        '/dashboard/courses': L.navCourses,
+        '/dashboard/batches': L.navBatches,
+        '/dashboard/students': L.navStudents,
+        '/dashboard/id-cards': L.navIdCards,
+        '/dashboard/guardians': L.navGuardians,
+        '/dashboard/fees': L.navFees,
+        '/dashboard/invoices': L.navInvoices,
+        '/dashboard/payments': L.navPayments,
+        '/dashboard/attendance': L.navAttendance,
+        '/dashboard/tests': L.navTests,
+        '/dashboard/notices': L.navNotices,
+        '/dashboard/achievements': L.navAchievements,
+        '/dashboard/staff': L.navStaff,
+        '/dashboard/reports': L.navReports,
+        '/dashboard/settings': L.navSettings,
+    };
+    const navLabel = SHARED_PAGE_TITLES.has(pageTitle) && pathname ? navLabelMap[pathname] : undefined;
     const title = navLabel ?? pageTitle;
     const { workspace } = useWorkspace();
     const session = useSession();
@@ -194,25 +214,11 @@ export default function Topbar({ title: pageTitle, subtitle, action }: TopbarPro
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                    {/* Search */}
-                    <div className="cs-topbar-search" style={{
-                        display: 'flex', alignItems: 'center', gap: '10px',
-                        background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)',
-                        borderRadius: '10px', padding: '0 16px', width: '400px', height: '40px',
-                        boxSizing: 'border-box'
-                    }}>
-                        <Search size={16} color="var(--cs-text-muted)" />
-                        <input
-                            placeholder="Search anything..."
-                            style={{ background: 'none', border: 'none', outline: 'none', color: 'var(--cs-text-primary)', fontSize: '13px', width: '100%', fontFamily: 'inherit' }}
-                        />
-                    </div>
-
-
                     {/* Notifications */}
                     <NotificationCenter />
 
                     {/* Action button */}
+                    {actions}
                     {action && (
                         <button className="btn-primary" onClick={action.onClick} disabled={action.disabled} title={action.hint} style={{ whiteSpace: 'nowrap' }}>
                             <Plus size={16} />
