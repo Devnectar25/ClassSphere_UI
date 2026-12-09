@@ -1,14 +1,16 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus, CheckCircle2, Lock, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus, CheckCircle2, Lock, RotateCcw, Pencil } from 'lucide-react';
 import { api, useApi, formatDate } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { TEST_TYPES, gradeClass } from '@/lib/academy';
 import { confirmDialog, errorDialog, successDialog } from '@/lib/dialogs';
+import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface TestSummary {
     testId: string;
@@ -18,6 +20,7 @@ interface TestSummary {
     status: 'scheduled' | 'completed' | 'published';
     startTime: string | null;
     endTime: string | null;
+    batchId?: string;
     batchName: string;
     courseTitle: string;
     subjects: Array<{ name: string; maxMarks: number }>;
@@ -57,11 +60,13 @@ const formatTimeRange = (start: string | null | undefined, end: string | null | 
 const STATUS: Record<string, string> ={ scheduled: 'badge-warning', completed: 'badge-info', published: 'badge-success' };
 
 export default function TestsPage() {
+    const L = useLabels();
     const session = useSession();
     const canEdit = can(session, 'tests.write');
     const { data: tests, error, reload } = useApi<TestSummary[]>('/tests');
     const [openTest, setOpenTest] = useState<string | null>(null);
     const [scheduling, setScheduling] = useState(false);
+    const [editingTest, setEditingTest] = useState<TestSummary | null>(null);
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('all');
 
@@ -83,7 +88,7 @@ export default function TestsPage() {
 
     return (
         <>
-            <Topbar title="Tests & Results" subtitle="Schedule tests by subject, record marks and publish report cards to parents" />
+            <Topbar title={L.testsPageTitle} subtitle={L.testsPageSubtitle} />
             <div className="page-body">
                 {/* Controls Toolbar */}
                 <div style={{
@@ -103,7 +108,7 @@ export default function TestsPage() {
                         }}>
                             <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                             <input
-                                placeholder="Search tests, batches, subjects..."
+                                placeholder={L.testsSearchPlaceholder}
                                 style={{
                                     background: 'none', border: 'none', outline: 'none',
                                     padding: 0, height: '100%', fontSize: '13px', width: '100%',
@@ -152,7 +157,7 @@ export default function TestsPage() {
                                 borderRadius: '8px'
                             }}
                         >
-                            <Plus size={15} /> Schedule Test
+                            <Plus size={15} /> Schedule {L.exam}
                         </button>
                     )}
                 </div>
@@ -162,19 +167,20 @@ export default function TestsPage() {
                         <table className="cs-table" style={{ width: '100%', tableLayout: 'fixed' }}>
                             <thead>
                                 <tr style={{ background: 'var(--cs-surface-2)' }}>
-                                    <th style={{ width: '21%', padding: '7px 8px 7px 16px' }}>Test</th>
-                                    <th style={{ width: '21%', padding: '7px 8px' }}>Batch & Course</th>
-                                    <th style={{ width: '20%', padding: '7px 8px' }}>Subjects</th>
-                                    <th style={{ width: '11%', padding: '7px 8px' }}>Date</th>
+                                    <th style={{ width: '19%', padding: '7px 8px 7px 16px' }}>Test</th>
+                                    <th style={{ width: '20%', padding: '7px 8px' }}>Batch & Course</th>
+                                    <th style={{ width: '17%', padding: '7px 8px' }}>{L.testsColSubjects}</th>
+                                    <th style={{ width: '12%', padding: '7px 8px' }}>Date</th>
                                     <th style={{ width: '9%', padding: '7px 8px' }}>Status</th>
-                                    <th style={{ width: '5%', padding: '7px 6px' }}>Graded</th>
-                                    <th style={{ width: '13%', padding: '7px 16px 7px 6px', textAlign: 'right' }}>Action</th>
+                                    <th style={{ width: '6%', padding: '7px 6px' }}>Graded</th>
+                                    <th style={{ width: '5%', padding: '7px 4px', textAlign: 'center' }}>Edit</th>
+                                    <th style={{ width: '12%', padding: '7px 16px 7px 6px', textAlign: 'right' }}>Action</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {filteredTests?.length === 0 && (
                                     <tr>
-                                        <td colSpan={7} style={{ textAlign: 'center', padding: '28px 14px', color: 'var(--cs-text-muted)', fontSize: '13px' }}>
+                                        <td colSpan={8} style={{ textAlign: 'center', padding: '28px 14px', color: 'var(--cs-text-muted)', fontSize: '13px' }}>
                                             {tests.length === 0 ? 'No tests scheduled yet.' : 'No tests match your filter.'}
                                         </td>
                                     </tr>
@@ -247,6 +253,30 @@ export default function TestsPage() {
                                                 <span style={{ color: 'var(--cs-text-muted)', fontWeight: 400 }}>/{t.classSize}</span>
                                             </div>
                                         </td>
+                                        <td style={{ padding: '7px 4px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                            {canEdit && t.status !== 'published' ? (
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary"
+                                                    title={`Edit ${L.exam}`}
+                                                    aria-label={`Edit ${L.exam}`}
+                                                    style={{
+                                                        padding: '3px 7px',
+                                                        fontSize: '11px',
+                                                        height: '26px',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        borderRadius: '6px',
+                                                    }}
+                                                    onClick={() => setEditingTest(t)}
+                                                >
+                                                    <Pencil size={12} />
+                                                </button>
+                                            ) : (
+                                                <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>—</span>
+                                            )}
+                                        </td>
                                         <td style={{ padding: '7px 16px 7px 6px', textAlign: 'right', verticalAlign: 'middle' }}>
                                             <button
                                                 className={t.status === 'published' ? 'btn-ghost' : 'btn-secondary'}
@@ -274,17 +304,63 @@ export default function TestsPage() {
                 )}
             </div>
             {scheduling && <ScheduleTest onClose={() => setScheduling(false)} onScheduled={() => { setScheduling(false); reload(); }} />}
+            {editingTest && <ScheduleTest initialTest={editingTest} onClose={() => setEditingTest(null)} onScheduled={() => { setEditingTest(null); reload(); }} />}
         </>
     );
 }
 
-function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onScheduled: () => void }) {
+function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: TestSummary | null; onClose: () => void; onScheduled: () => void }) {
+    const L = useLabels();
+    const { category } = useAcademyCategory();
+    const typeOptions = category === 'sports'
+        ? ['Skill Trial', 'Fitness Test', 'Practice Match', 'Mid-Term Evaluation', 'Final Assessment']
+        : category === 'tuition'
+        ? TEST_TYPES
+        : ['Assessment', 'Practical', 'Mid Term', 'Final', 'Showcase'];
+    const namePlaceholder = category === 'sports'
+        ? 'e.g. Fitness Trial 2'
+        : category === 'tuition'
+        ? 'e.g. Unit Test 2'
+        : `e.g. ${L.exam} 2`;
     const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; courseTitle: string }>>('/batches?branchId=all');
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code?: string; subjects: Array<{ subjectId: string; name: string }> }>>('/courses?branchId=all');
     const [selectedCourseId, setSelectedCourseId] = useState('');
-    const [form, setForm] = useState({ batchId: '', title: '', testType: TEST_TYPES[0], testDate: new Date().toISOString().split('T')[0], startTime: '', endTime: '' });
+    const [form, setForm] = useState({
+        batchId: initialTest?.batchId ?? '',
+        title: initialTest?.title ?? '',
+        testType: initialTest?.testType ?? typeOptions[0],
+        testDate: initialTest?.testDate ? initialTest.testDate.slice(0, 10) : new Date().toISOString().split('T')[0],
+        startTime: initialTest?.startTime ?? '',
+        endTime: initialTest?.endTime ?? '',
+    });
     const [maxMarks, setMaxMarks] = useState<Record<string, string>>({});
+    const [initializedEdit, setInitializedEdit] = useState(false);
     const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!initialTest || initializedEdit || !courses || !batches) return;
+        const matchedBatch = batches.find(b =>
+            (initialTest.batchId && b.batchId === initialTest.batchId) ||
+            (b.name === initialTest.batchName && b.courseTitle === initialTest.courseTitle)
+        );
+        const matchedCourse = courses.find(c =>
+            (matchedBatch?.courseId && c.courseId === matchedBatch.courseId) ||
+            c.title === initialTest.courseTitle
+        );
+        if (matchedCourse) {
+            setSelectedCourseId(matchedCourse.courseId);
+            const initialMarks: Record<string, string> = {};
+            for (const sub of matchedCourse.subjects ?? []) {
+                const found = initialTest.subjects?.find(s => s.name === sub.name);
+                if (found) initialMarks[sub.subjectId] = String(found.maxMarks);
+            }
+            setMaxMarks(initialMarks);
+        }
+        if (matchedBatch && !form.batchId) {
+            setForm(f => ({ ...f, batchId: matchedBatch.batchId }));
+        }
+        setInitializedEdit(true);
+    }, [initialTest, initializedEdit, courses, batches, form.batchId]);
 
     // Filter batches by the selected course
     const selectedCourse = courses?.find(c => c.courseId === selectedCourseId);
@@ -302,15 +378,15 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
         e.preventDefault();
         setError(null);
         if (!selectedCourseId) {
-            setError('Please select a course first.');
+            setError(`Please select a ${L.courseLower} first.`);
             return;
         }
         if (!form.batchId) {
-            setError('Please select a batch.');
+            setError(`Please select a ${L.batchLower}.`);
             return;
         }
         if (!form.startTime || !form.endTime) {
-            setError('Please enter the start and end time of the test.');
+            setError(`Please enter the start and end time of the ${L.exam.toLowerCase()}.`);
             return;
         }
         if (form.endTime <= form.startTime) {
@@ -319,11 +395,15 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
         }
         const chosen = Object.entries(maxMarks).filter(([, v]) => Number(v) > 0).map(([subjectId, v]) => ({ subjectId, maxMarks: Number(v) }));
         if (chosen.length === 0) {
-            setError('Please select at least one subject with maximum marks.');
+            setError(`Please select at least one ${L.subjectLower} with maximum ${L.marks.toLowerCase()}.`);
             return;
         }
         try {
-            await api('/tests', { method: 'POST', body: JSON.stringify({ ...form, subjects: chosen }) });
+            if (initialTest) {
+                await api('/tests', { method: 'PUT', body: JSON.stringify({ testId: initialTest.testId, ...form, subjects: chosen }) });
+            } else {
+                await api('/tests', { method: 'POST', body: JSON.stringify({ ...form, subjects: chosen }) });
+            }
             onScheduled();
         } catch (err) {
             setError((err as Error).message);
@@ -331,11 +411,11 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
     };
 
     return (
-        <Modal title="Schedule Test" onClose={onClose} maxWidth="680px">
+        <Modal title={initialTest ? `Edit ${L.exam}` : `Schedule ${L.exam}`} onClose={onClose} maxWidth="680px">
             <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {/* Course Selection First */}
                 <div>
-                    <label className="cs-label">Course</label>
+                    <label className="cs-label">{L.course}</label>
                     <select
                         className="cs-input"
                         required
@@ -347,10 +427,10 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                             setMaxMarks({});
                         }}
                     >
-                        <option value="">Select a course…</option>
+                        <option value="">Select a {L.courseLower}…</option>
                         {courses?.map(c => (
                             <option key={c.courseId} value={c.courseId}>
-                                {c.title || 'Course'}{c.code ? ` (${c.code})` : ''}
+                                {c.title || L.course}{c.code ? ` (${c.code})` : ''}
                             </option>
                         ))}
                     </select>
@@ -358,7 +438,7 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
 
                 {/* Batch Selection Then */}
                 <div>
-                    <label className="cs-label">Batch</label>
+                    <label className="cs-label">{L.batch}</label>
                     <select
                         className="cs-input"
                         required
@@ -371,10 +451,10 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                     >
                         <option value="">
                             {!selectedCourseId
-                                ? '— Select a course first to view batches —'
+                                ? `— Select a ${L.courseLower} first to view ${L.batchesLower} —`
                                 : filteredBatches.length === 0
-                                ? 'No batches available for this course'
-                                : 'Select a batch…'}
+                                ? `No ${L.batchesLower} available for this ${L.courseLower}`
+                                : `Select a ${L.batchLower}…`}
                         </option>
                         {filteredBatches.map(b => (
                             <option key={b.batchId} value={b.batchId}>
@@ -385,13 +465,13 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
                     <div>
-                        <label className="cs-label">Test Name</label>
-                        <input className="cs-input" required placeholder="e.g. Unit Test 2" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                        <label className="cs-label">{L.exam} Name</label>
+                        <input className="cs-input" required placeholder={namePlaceholder} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                     </div>
                     <div>
                         <label className="cs-label">Type</label>
                         <select className="cs-input" value={form.testType} onChange={e => setForm({ ...form, testType: e.target.value })}>
-                            {TEST_TYPES.map(t => <option key={t}>{t}</option>)}
+                            {typeOptions.map(t => <option key={t}>{t}</option>)}
                         </select>
                     </div>
                     <div>
@@ -418,8 +498,8 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                 </div>
                 {batch && (
                     <div>
-                        <label className="cs-label">Subjects & maximum marks</label>
-                        {subjects.length === 0 && <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>This course has no subjects yet — add them on the Courses page.</div>}
+                        <label className="cs-label">{L.subjects} & maximum {L.marks.toLowerCase()}</label>
+                        {subjects.length === 0 && <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>This {L.courseLower} has no {L.subjectsLower} yet — add them on the {L.courses} page.</div>}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 12px' }}>
                             {subjects.map(s => (
                                 <label key={s.subjectId} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
@@ -431,7 +511,7 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                                         })} />
                                     <span style={{ flex: 1 }}>{s.name}</span>
                                     {s.subjectId in maxMarks && (
-                                        <input className="cs-input" type="number" min="1" style={{ width: '72px', padding: '4px 8px' }} aria-label={`Max marks for ${s.name}`}
+                                        <input className="cs-input" type="number" min="1" style={{ width: '72px', padding: '4px 8px' }} aria-label={`Max ${L.marks.toLowerCase()} for ${s.name}`}
                                             value={maxMarks[s.subjectId]} onChange={e => setMaxMarks(m => ({ ...m, [s.subjectId]: e.target.value }))} />
                                     )}
                                 </label>
@@ -440,7 +520,9 @@ function ScheduleTest({ onClose, onScheduled }: { onClose: () => void; onSchedul
                     </div>
                 )}
                 {error && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{error}</div>}
-                <button className="btn-primary" type="submit" disabled={!selectedCourseId || !form.batchId || Object.keys(maxMarks).length === 0} style={{ alignSelf: 'flex-end' }}>Schedule</button>
+                <button className="btn-primary" type="submit" disabled={!selectedCourseId || !form.batchId || Object.keys(maxMarks).length === 0} style={{ alignSelf: 'flex-end' }}>
+                    {initialTest ? 'Save Changes' : 'Schedule'}
+                </button>
             </form>
         </Modal>
     );

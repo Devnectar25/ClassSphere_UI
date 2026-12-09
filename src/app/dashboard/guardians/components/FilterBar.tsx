@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useTransition } from 'react';
 import { Search, ChevronDown, X } from 'lucide-react';
+import { useLabels } from '@/academy-categories/labels';
 
 interface BatchOption {
     batchId: string;
@@ -35,6 +36,7 @@ export default function FilterBar({
     batches = [],
     onReset,
 }: FilterBarProps) {
+    const L = useLabels();
     const [prevSearch, setPrevSearch] = useState(search);
     const [localSearch, setLocalSearch] = useState(search);
     const [, startTransition] = useTransition();
@@ -185,12 +187,12 @@ export default function FilterBar({
                 {/* Batch dropdown */}
                 <div style={{ position: 'relative' }}>
                     <select
-                        aria-label="Filter by batch"
+                        aria-label={`Filter by ${L.batchLower}`}
                         value={batchFilter}
                         onChange={e => onBatchFilterChange(e.target.value)}
                         style={dropdownStyle}
                     >
-                        <option value="all">Batch</option>
+                        <option value="all">{L.batch}</option>
                         {batches.map(b => (
                             <option key={b.batchId} value={b.batchId}>
                                 {b.name}

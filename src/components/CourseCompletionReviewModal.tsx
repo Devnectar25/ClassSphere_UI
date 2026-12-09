@@ -8,6 +8,7 @@ import {
     Wallet, AlertCircle, ChevronRight, Send, CheckCircle
 } from 'lucide-react';
 import { api, formatDate, formatMoney } from '@/lib/api';
+import { useLabels } from '@/academy-categories/labels';
 
 export interface ProgressData {
     enrollmentId: string;
@@ -106,6 +107,8 @@ export default function CourseCompletionReviewModal({
     onClose,
     onCompleted
 }: Props) {
+    const L = useLabels();
+    const isTuition = L.course === 'Course';
     const [progress, setProgress] = useState<ProgressData | null>(initialProgress || null);
     const [loading, setLoading] = useState(!initialProgress);
     const [error, setError] = useState<string | null>(null);
@@ -129,7 +132,7 @@ export default function CourseCompletionReviewModal({
             else if (data.averageScore >= 40) setFinalResult('Passed');
             else setFinalResult('Completed');
         } catch (err: any) {
-            setError(err.message || 'Failed to fetch academic progress.');
+            setError(err.message || `Failed to fetch ${isTuition ? 'academic' : L.courseLower} progress.`);
         } finally {
             setLoading(false);
         }
@@ -164,7 +167,7 @@ export default function CourseCompletionReviewModal({
             await loadProgress();
             if (onCompleted) onCompleted();
         } catch (err: any) {
-            setError(err.message || 'Failed to approve course completion.');
+            setError(err.message || `Failed to approve ${L.courseLower} completion.`);
         } finally {
             setSubmitting(false);
         }
@@ -203,8 +206,8 @@ export default function CourseCompletionReviewModal({
     return (
         <Modal
             title={
-                isCompleted ? "Course Completion Record & Graduation" :
-                "Course Academic Progress & Completion Review"
+                isCompleted ? `${L.course} Completion Record & Graduation` :
+                `${L.course} ${isTuition ? 'Academic ' : ''}Progress & Completion Review`
             }
             onClose={onClose}
             maxWidth="760px"
@@ -213,7 +216,7 @@ export default function CourseCompletionReviewModal({
                 {loading && (
                     <div style={{ textAlign: 'center', padding: '36px', color: 'var(--cs-text-muted)' }}>
                         <RefreshCw className="animate-spin" size={24} style={{ margin: '0 auto 8px auto' }} />
-                        <p>Calculating academic progress and verifying eligibility criteria...</p>
+                        <p>Calculating {isTuition ? 'academic' : L.courseLower} progress and verifying eligibility criteria...</p>
                     </div>
                 )}
 
@@ -262,17 +265,17 @@ export default function CourseCompletionReviewModal({
                             gap: '12px'
                         }}>
                             <div>
-                                <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>Student</div>
+                                <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>{L.student}</div>
                                 <div style={{ fontWeight: 700, fontSize: '15px', color: '#0f172a' }}>{progress.studentName}</div>
                                 <div style={{ fontSize: '11.5px', color: '#475569', fontFamily: 'monospace' }}>
                                     {progress.enrollmentNumber || '—'} • {progress.branchName || 'Main Campus'}
                                 </div>
                             </div>
                             <div>
-                                <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>Course & Batch</div>
+                                <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>{L.course} &amp; {L.batch}</div>
                                 <div style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a' }}>{progress.courseTitle}</div>
                                 <div style={{ fontSize: '11.5px', color: '#475569' }}>
-                                    Batch: <b>{progress.batchName}</b> ({progress.courseCode})
+                                    {L.batch}: <b>{progress.batchName}</b> ({progress.courseCode})
                                 </div>
                             </div>
                             <div>
@@ -323,7 +326,7 @@ export default function CourseCompletionReviewModal({
                         <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                                 <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-secondary)' }}>
-                                    Overall Academic Completion Progress
+                                    Overall {isTuition ? 'Academic' : L.course} Completion Progress
                                 </span>
                                 <span style={{ fontSize: '13px', fontWeight: 800, color: isCompleted ? '#059669' : '#4f46e5' }}>
                                     {progress.overallProgressPct}%
@@ -350,7 +353,7 @@ export default function CourseCompletionReviewModal({
                                 background: progress.attendanceSatisfied ? '#f0fdf4' : '#fffbeb'
                             }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>Class Attendance</span>
+                                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>{L.session} Attendance</span>
                                     {progress.attendanceSatisfied ? <CheckCircle2 size={16} color="#16a34a" /> : <AlertTriangle size={16} color="#ea580c" />}
                                 </div>
                                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: '4px 0 2px 0' }}>
@@ -377,7 +380,7 @@ export default function CourseCompletionReviewModal({
                                     {progress.assessmentsCompleted} / {progress.completionPolicy.requiredAssessments || 1}
                                 </div>
                                 <div style={{ fontSize: '11.5px', color: '#64748b' }}>
-                                    {progress.assessmentsPassed} tests passed • {progress.assessmentsTotal} total scheduled
+                                    {progress.assessmentsPassed} {L.exams.toLowerCase()} passed • {progress.assessmentsTotal} total scheduled
                                 </div>
                             </div>
 
@@ -389,7 +392,7 @@ export default function CourseCompletionReviewModal({
                                 background: progress.marksSatisfied ? '#f0fdf4' : '#fffbeb'
                             }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>Academic Test Score</span>
+                                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>{isTuition ? 'Academic Test' : L.exam} Score</span>
                                     {progress.marksSatisfied ? <CheckCircle2 size={16} color="#16a34a" /> : <AlertTriangle size={16} color="#ea580c" />}
                                 </div>
                                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: '4px 0 2px 0' }}>
@@ -408,7 +411,7 @@ export default function CourseCompletionReviewModal({
                                 background: progress.durationSatisfied ? '#f0fdf4' : '#fffbeb'
                             }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>Course Duration</span>
+                                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>{L.course} Duration</span>
                                     {progress.durationSatisfied ? <CheckCircle2 size={16} color="#16a34a" /> : <Clock size={16} color="#ea580c" />}
                                 </div>
                                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: '4px 0 2px 0' }}>
@@ -436,7 +439,7 @@ export default function CourseCompletionReviewModal({
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                 <Wallet size={16} color="#64748b" />
                                 <div>
-                                    <span style={{ fontWeight: 600, color: '#334155' }}>Billing & Fee Status (Separate from Academic Completion): </span>
+                                    <span style={{ fontWeight: 600, color: '#334155' }}>Billing &amp; Fee Status (Separate from {isTuition ? 'Academic' : L.course} Completion): </span>
                                     <span>
                                         Total: <b>{formatMoney(progress.financialSummary.totalTuition)}</b> • Paid: <b style={{ color: '#16a34a' }}>{formatMoney(progress.financialSummary.paidAmount)}</b>
                                         {progress.financialSummary.balanceAmount > 0 && (
@@ -446,7 +449,7 @@ export default function CourseCompletionReviewModal({
                                 </div>
                             </div>
                             <span style={{ fontSize: '11px', color: '#64748b', fontStyle: 'italic' }}>
-                                {progress.financialSummary.balanceAmount > 0 ? 'Outstanding fee balance does not block course completion.' : 'All course tuition settled.'}
+                                {progress.financialSummary.balanceAmount > 0 ? `Outstanding fee balance does not block ${L.courseLower} completion.` : `All ${L.courseLower} ${L.tuitionFee.toLowerCase().replace(/\s*fee$/, '')} settled.`}
                             </span>
                         </div>
 
@@ -454,15 +457,15 @@ export default function CourseCompletionReviewModal({
                         {progress.tests && progress.tests.length > 0 && (
                             <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden' }}>
                                 <div style={{ padding: '8px 12px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0', fontWeight: 600, fontSize: '12px', color: '#334155' }}>
-                                    Conducted Assessment Results for this Batch
+                                    Conducted {L.exam} Results for this {L.batch}
                                 </div>
                                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                                     <thead>
                                         <tr style={{ background: '#ffffff', borderBottom: '1px solid #f1f5f9', textAlign: 'left', color: '#64748b' }}>
-                                            <th style={{ padding: '6px 12px' }}>Test Title</th>
+                                            <th style={{ padding: '6px 12px' }}>{L.exam} Title</th>
                                             <th style={{ padding: '6px 12px' }}>Type</th>
                                             <th style={{ padding: '6px 12px' }}>Date</th>
-                                            <th style={{ padding: '6px 12px', textAlign: 'right' }}>Max Marks</th>
+                                            <th style={{ padding: '6px 12px', textAlign: 'right' }}>Max {L.marks}</th>
                                             <th style={{ padding: '6px 12px', textAlign: 'right' }}>Scored</th>
                                             <th style={{ padding: '6px 12px', textAlign: 'center' }}>Percentage</th>
                                             <th style={{ padding: '6px 12px', textAlign: 'center' }}>Result</th>
@@ -511,10 +514,10 @@ export default function CourseCompletionReviewModal({
                                         color: '#065f46'
                                     }}>
                                         <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <CheckCircle2 size={16} /> Eligible for Course Completion
+                                            <CheckCircle2 size={16} /> Eligible for {L.course} Completion
                                         </div>
                                         <p style={{ margin: '4px 0 0 0', fontSize: '12px' }}>
-                                            The student has fulfilled all attendance, session, and assessment requirements configured for this course.
+                                            The {L.studentLower} has fulfilled all attendance, {L.sessionLower}, and assessment requirements configured for this {L.courseLower}.
                                         </p>
                                     </div>
                                 ) : (
@@ -596,7 +599,7 @@ export default function CourseCompletionReviewModal({
                                 ) : actionTab === 'approve' ? (
                                     <form onSubmit={handleApprove} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                         <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#15803d', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <Award size={16} /> Finalize Course Completion & Award Result
+                                            <Award size={16} /> Finalize {L.course} Completion &amp; Award Result
                                         </div>
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '10px' }}>
                                             <div>
@@ -631,14 +634,14 @@ export default function CourseCompletionReviewModal({
                                                 disabled={submitting}
                                                 style={{ background: '#16a34a', borderColor: '#15803d' }}
                                             >
-                                                {submitting ? 'Confirming...' : 'Confirm Course Completion'}
+                                                {submitting ? 'Confirming...' : `Confirm ${L.course} Completion`}
                                             </button>
                                         </div>
                                     </form>
                                 ) : (
                                     <form onSubmit={handleReturn} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                         <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#b45309', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <AlertTriangle size={16} /> Return Completion Request for Academic Review
+                                            <AlertTriangle size={16} /> Return Completion Request for {isTuition ? 'Academic' : L.course} Review
                                         </div>
                                         <div>
                                             <label className="cs-label">Specific Remarks / Missing Criteria <span style={{ color: '#dc2626' }}>*</span></label>
@@ -646,7 +649,7 @@ export default function CourseCompletionReviewModal({
                                                 className="cs-input"
                                                 rows={2}
                                                 required
-                                                placeholder="Specify exact missing requirements (e.g. Needs to retake Unit Test 2; attendance short by 2 sessions)..."
+                                                placeholder={isTuition ? 'Specify exact missing requirements (e.g. Needs to retake Unit Test 2; attendance short by 2 sessions)...' : `Specify exact missing requirements (e.g. Needs to retake ${L.exam}; attendance short by 2 ${L.sessionsLower})...`}
                                                 value={returnRemarks}
                                                 onChange={e => setReturnRemarks(e.target.value)}
                                             />

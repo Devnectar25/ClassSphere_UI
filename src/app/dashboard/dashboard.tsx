@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import { useApi, formatMoney, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import { useLabels } from '@/academy-categories/labels';
 
 interface DashboardSummary {
     stats: {
@@ -143,6 +144,7 @@ const CustomTooltip = ({ active, payload, label, money }: CustomTooltipProps) =>
 
 export default function DashboardPage() {
     const { workspace, currency } = useWorkspace();
+    const L = useLabels();
     const { data, error } = useApi<DashboardSummary>('/reports?type=dashboard');
     const { data: aging } = useApi<Aging>('/reports?type=aging');
     const money = (v: number) => formatMoney(v, currency);
@@ -204,7 +206,7 @@ export default function DashboardPage() {
                             <div style={{ display: 'flex', gap: '12px', flexShrink: 0 }}>
                                 <div style={{ background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', padding: '20px 24px', textAlign: 'center' }}>
                                     <div style={{ fontSize: '28px', fontWeight: 700, color: 'white', fontFamily: "'Inter', sans-serif", letterSpacing: '-0.015em' }}>{s.activeStudents}</div>
-                                    <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>Active Students</div>
+                                    <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>{L.dashActiveStudents}</div>
                                 </div>
                                 <div style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '14px', padding: '20px 24px', textAlign: 'center' }}>
                                     <div style={{ fontSize: '28px', fontWeight: 700, color: '#10B981', fontFamily: "'Inter', sans-serif", letterSpacing: '-0.015em' }}>{s.collectionRate}%</div>
@@ -217,8 +219,8 @@ export default function DashboardPage() {
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px' }}>
                             <StatCard label="Collected This Month" value={money(s.revenueThisMonth)} trend={revenueTrend} icon={TrendingUp} color="#4F46E5" sub={`vs ${money(s.revenueLastMonth)} last month`} />
                             <StatCard label="Outstanding Dues" value={money(s.outstandingAmount)} icon={AlertCircle} color="#EF4444" sub={`${s.outstandingCount} invoices pending`} />
-                            <StatCard label="Active Students" value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
-                            <StatCard label="Classes Today" value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub="Scheduled batch sessions" />
+                            <StatCard label={L.dashActiveStudents} value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
+                            <StatCard label={L.dashClassesToday} value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub={L.dashScheduledBatchSessions} />
                         </div>
 
                         {/* Charts row */}
@@ -287,7 +289,7 @@ export default function DashboardPage() {
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
                             {/* Batch fill */}
                             <div className="cs-card" style={{ padding: '24px' }}>
-                                <div className="section-title" style={{ marginBottom: '4px' }}>Batch Capacity</div>
+                                <div className="section-title" style={{ marginBottom: '4px' }}>{L.dashBatchCapacity}</div>
                                 <div className="section-subtitle" style={{ marginBottom: '20px' }}>Enrollment vs capacity</div>
                                 <ResponsiveContainer width="100%" height={180}>
                                     <BarChart data={data.batchCapacity} layout="vertical" barCategoryGap="20%">

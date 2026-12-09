@@ -3,6 +3,7 @@ import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import BadgeList from '@/components/BadgeList';
+import PaymentMethodSelect from '@/components/PaymentMethodSelect';
 import React, { useState } from 'react';
 import { Search, CreditCard, CheckCircle, Clock, XCircle, AlertCircle, Download, Loader2, ChevronLeft, ChevronRight, Plus, FileText } from 'lucide-react';
 import { api, useApi, formatMoney, formatDate, initials } from '@/lib/api';
@@ -10,6 +11,7 @@ import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { downloadInvoicePdf } from '@/lib/invoice-pdf';
 import type { DocAcademy, DocCourse } from '@/lib/fee-documents';
+import { useLabels } from '@/academy-categories/labels';
 
 interface PaymentTerm {
     paymentId: string;
@@ -73,10 +75,10 @@ const statusConfig: Record<string, { label: string; cls: string; icon: React.Ele
     void: { label: 'Voided', cls: 'badge-secondary', icon: XCircle },
 };
 
-const PAYMENT_METHODS = ['Cash', 'Cheque', 'UPI', 'Card', 'BankWire'];
 const PAGE_SIZE = 7;
 
 export default function InvoicesPage() {
+    const L = useLabels();
     const session = useSession();
     const canCollect = can(session, 'billing.write');
     const { currency } = useWorkspace();
@@ -157,7 +159,7 @@ export default function InvoicesPage() {
     };
 
     const generateCycle = async () => {
-        if (!confirm('Generate this month\'s tuition invoices for all actively enrolled students?')) return;
+        if (!confirm(`Generate this month's ${L.tuitionFee.toLowerCase()} invoices for all actively enrolled ${L.studentsLower}?`)) return;
         setBusy(true);
         try {
             const res = await api<{ invoicesGenerated: number; totalBilled: number }>('/invoices', {
@@ -263,7 +265,7 @@ export default function InvoicesPage() {
 
     return (
         <>
-            <Topbar title="Invoices & Dues" subtitle="View, collect, and manage all student fee invoices" />
+            <Topbar title={L.invoicesPageTitle} subtitle={L.invoicesPageSubtitle} />
             <div className="page-body">
                 {notice && (
                     <div style={{
@@ -432,7 +434,7 @@ export default function InvoicesPage() {
                                             <Search size={15} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                                             <input
                                                 className="cs-input"
-                                                placeholder="Search invoice or student..."
+                                                placeholder={`Search invoice or ${L.studentLower}...`}
                                                 style={{ background: 'none', border: 'none', padding: 0, boxShadow: 'none', fontSize: '13px', width: '100%' }}
                                                 value={search}
                                                 onChange={e => { setSearch(e.target.value); setOffset(0); }}
@@ -513,8 +515,8 @@ export default function InvoicesPage() {
                                     <thead>
                                         <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
                                             <th style={{ padding: '12px 10px 12px 16px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', whiteSpace: 'nowrap' }}>Invoice #</th>
-                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Student</th>
-                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Batch</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.student}</th>
+                                            <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batch}</th>
                                             <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Fee Type</th>
                                             <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Amount</th>
                                             <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', whiteSpace: 'nowrap' }}>Due Date</th>
@@ -536,7 +538,7 @@ export default function InvoicesPage() {
                                         ) : (
                                             paginatedInvoices.map(inv => {
                                                 const sc = statusConfig[inv.status] || statusConfig.pending;
-                                                const desig = inv.designation || 'Tuition Fee';
+                                                const desig = inv.designation || L.tuitionFee;
                                                 const feeParts = desig.includes('—')
                                                     ? desig.split('—').map(p => p.trim())
                                                     : desig.includes('-')
@@ -1015,9 +1017,11 @@ export default function InvoicesPage() {
 
                         <div>
                             <label className="cs-label">Payment Method</label>
-                            <select className="cs-input" value={payment.paymentMethod} onChange={e => setPayment({ ...payment, paymentMethod: e.target.value })}>
-                                {PAYMENT_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
-                            </select>
+                            <PaymentMethodSelect
+                                value={payment.paymentMethod}
+                                onChange={val => setPayment({ ...payment, paymentMethod: val })}
+                                disabled={busy}
+                            />
                         </div>
 
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
@@ -1037,7 +1041,7 @@ export default function InvoicesPage() {
                     <form onSubmit={handleWaiveSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                         <div style={{ background: 'var(--cs-surface-2)', padding: '12px 16px', borderRadius: '8px', border: '1px solid var(--cs-border)' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-                                <span style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>Student:</span>
+                                <span style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>{L.student}:</span>
                                 <span style={{ fontSize: '13px', fontWeight: 600 }}>{waivingInvoice.studentName}</span>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>

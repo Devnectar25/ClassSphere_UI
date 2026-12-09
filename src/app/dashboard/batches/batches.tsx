@@ -9,6 +9,7 @@ import { MapPin, ArrowLeft, X, Filter, Calendar as CalendarIcon, Plus, Trash2, P
 import { api, useApi, initials } from '@/lib/api';
 import { can, useSession, selectBranch } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
+import { useLabels } from '@/academy-categories/labels';
 
 interface Schedule {
     weekday: number;
@@ -132,6 +133,7 @@ function BatchesContent() {
     const [saving, setSaving] = useState(false);
 
     const canManage = can(session, 'courses.write') || can(session, 'academics.read');
+    const L = useLabels();
 
     // Batches belonging to the selected branch filter (or all batches)
     const branchBatches = useMemo(() => {
@@ -407,7 +409,7 @@ function BatchesContent() {
         <div className="page-body" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
             {viewBranch && batches?.length === 0 && (
                 <div role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', padding: '12px 18px', background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', borderRadius: '10px', marginBottom: '16px', fontSize: '13px' }}>
-                    <span><strong>{viewBranch.name}</strong> has no batches yet, so its timetable is empty. {session?.session.branchId ? '' : 'You are viewing this branch only.'}</span>
+                    <span><strong>{viewBranch.name}</strong> has no {L.batchesLower} yet, so its timetable is empty. {session?.session.branchId ? '' : 'You are viewing this branch only.'}</span>
                     {!session?.session.branchId && <button type="button" className="btn-secondary" style={{ padding: '5px 12px', fontSize: '12px' }} onClick={() => selectBranch(null)}>Show all branches</button>}
                 </div>
             )}
@@ -427,11 +429,11 @@ function BatchesContent() {
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', flexWrap: 'wrap' }}>
                         <Building2 size={15} color="var(--cs-primary)" />
-                        <span style={{ color: 'var(--cs-text-secondary)' }}>Showing batches for branch:</span>
+                        <span style={{ color: 'var(--cs-text-secondary)' }}>Showing {L.batchesLower} for branch:</span>
                         <span style={{ fontWeight: 700, color: 'var(--cs-primary)', fontSize: '14px' }}>
                             {workspace?.branches.find(b => b.branchId === branchFilter)?.name || 'Selected'} Branch
                         </span>
-                        <span className="badge badge-primary">{filteredBatches.length} {filteredBatches.length === 1 ? 'batch' : 'batches'}</span>
+                        <span className="badge badge-primary">{filteredBatches.length} {filteredBatches.length === 1 ? L.batchLower : L.batchesLower}</span>
                     </div>
                     <button
                         type="button"
@@ -468,7 +470,7 @@ function BatchesContent() {
                     gap: '10px'
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', flexWrap: 'wrap' }}>
-                        <span style={{ color: 'var(--cs-text-secondary)' }}>Showing batches for course:</span>
+                        <span style={{ color: 'var(--cs-text-secondary)' }}>Showing {L.batchesLower} for {L.courseLower}:</span>
                         <span style={{ fontWeight: 700, color: 'var(--cs-primary)', fontSize: '14px' }}>
                             {activeCourseTitle}
                         </span>
@@ -477,7 +479,7 @@ function BatchesContent() {
                                 • {workspace?.branches.find(b => b.branchId === branchFilter)?.name} Branch
                             </span>
                         )}
-                        <span className="badge badge-primary">{filteredBatches.length} {filteredBatches.length === 1 ? 'batch' : 'batches'}</span>
+                        <span className="badge badge-primary">{filteredBatches.length} {filteredBatches.length === 1 ? L.batchLower : L.batchesLower}</span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                         <Link
@@ -507,7 +509,7 @@ function BatchesContent() {
                                 cursor: 'pointer'
                             }}
                         >
-                            <X size={12} /> View All Batches
+                            <X size={12} /> View All {L.batches}
                         </button>
                     </div>
                 </div>
@@ -517,70 +519,93 @@ function BatchesContent() {
             <div className="cs-card" style={{
                 padding: '16px 20px',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '16px',
-                flexWrap: 'wrap',
+                flexDirection: 'column',
+                gap: '12px',
                 borderRadius: '16px',
                 boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)',
                 boxSizing: 'border-box',
                 width: '100%',
                 marginBottom: '16px'
             }}>
-                {/* Left: Segmented Tabs */}
-                <div style={{
-                    display: 'inline-flex',
-                    background: 'var(--cs-surface-2)',
-                    padding: '3px',
-                    borderRadius: '10px',
-                    border: '1px solid var(--cs-border)'
-                }}>
-                    {[
-                        { id: 'batches', label: 'Batches', count: filteredBatches.length },
-                        { id: 'schedule', label: 'Weekly Schedule' }
-                    ].map(tab => {
-                        const isActive = activeTab === tab.id;
-                        return (
-                            <button
-                                key={tab.id}
-                                type="button"
-                                onClick={() => setActiveTab(tab.id)}
-                                style={{
-                                    border: 'none',
-                                    background: isActive ? '#ffffff' : 'transparent',
-                                    color: isActive ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
-                                    fontWeight: isActive ? 700 : 500,
-                                    fontSize: '12.5px',
-                                    padding: '7px 16px',
-                                    borderRadius: '8px',
-                                    cursor: 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '6px',
-                                    boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                                    transition: 'all 0.15s ease'
-                                }}
-                            >
-                                <span>{tab.label}</span>
-                                {tab.count !== undefined && (
-                                    <span style={{
-                                        fontSize: '11px',
-                                        padding: '1px 6px',
-                                        borderRadius: '10px',
-                                        background: isActive ? 'rgba(108, 99, 255, 0.12)' : 'rgba(0,0,0,0.05)',
-                                        color: isActive ? 'var(--cs-primary)' : 'var(--cs-text-muted)',
-                                        fontWeight: 600
-                                    }}>
-                                        {tab.count}
-                                    </span>
-                                )}
-                            </button>
-                        );
-                    })}
+                {/* Top Row: Segmented Tabs (left) + Add Batch Button (right) */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', width: '100%' }}>
+                    <div style={{
+                        display: 'inline-flex',
+                        background: 'var(--cs-surface-2)',
+                        padding: '3px',
+                        borderRadius: '10px',
+                        border: '1px solid var(--cs-border)'
+                    }}>
+                        {[
+                            { id: 'batches', label: L.batches, count: filteredBatches.length },
+                            { id: 'schedule', label: 'Weekly Schedule' }
+                        ].map(tab => {
+                            const isActive = activeTab === tab.id;
+                            return (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    onClick={() => setActiveTab(tab.id)}
+                                    style={{
+                                        border: 'none',
+                                        background: isActive ? '#ffffff' : 'transparent',
+                                        color: isActive ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
+                                        fontWeight: isActive ? 700 : 500,
+                                        fontSize: '12.5px',
+                                        padding: '7px 16px',
+                                        borderRadius: '8px',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                                        transition: 'all 0.15s ease'
+                                    }}
+                                >
+                                    <span>{tab.label}</span>
+                                    {tab.count !== undefined && (
+                                        <span style={{
+                                            fontSize: '11px',
+                                            padding: '1px 6px',
+                                            borderRadius: '10px',
+                                            background: isActive ? 'rgba(108, 99, 255, 0.12)' : 'rgba(0,0,0,0.05)',
+                                            color: isActive ? 'var(--cs-primary)' : 'var(--cs-text-muted)',
+                                            fontWeight: 600
+                                        }}>
+                                            {tab.count}
+                                        </span>
+                                    )}
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    {canManage && (
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={openAddBatch}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                whiteSpace: 'nowrap',
+                                padding: '0 18px',
+                                fontSize: '13px',
+                                fontWeight: 700,
+                                borderRadius: '10px',
+                                cursor: 'pointer',
+                                height: '38px',
+                                boxShadow: '0 2px 8px rgba(108, 99, 255, 0.28)'
+                            }}
+                        >
+                            <Plus size={16} /> Add {L.batch}
+                        </button>
+                    )}
                 </div>
 
-                {/* Right Controls: Search, Course Filter, Add Batch Button */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginLeft: 'auto' }}>
+                {/* Second Row: Search & Filters */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', width: '100%' }}>
                     {/* Search Input */}
                     <div style={{
                         display: 'flex',
@@ -591,12 +616,13 @@ function BatchesContent() {
                         borderRadius: '10px',
                         padding: '0 12px',
                         height: '38px',
-                        minWidth: '220px',
+                        flex: '1 1 320px',
+                        minWidth: '280px',
                         boxSizing: 'border-box'
                     }}>
                         <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                         <input
-                            placeholder="Search batches..."
+                            placeholder={L.batchesSearchPlaceholder}
                             style={{
                                 background: 'none',
                                 border: 'none',
@@ -648,7 +674,7 @@ function BatchesContent() {
                                     color: branchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
                                     cursor: 'pointer'
                                 }}
-                                aria-label="Filter batches by branch"
+                                aria-label={`Filter ${L.batchesLower} by branch`}
                             >
                                 <option value="all">All Branches</option>
                                 {workspace?.branches.map(b => (
@@ -694,7 +720,7 @@ function BatchesContent() {
                         height: '38px'
                     }}>
                         <Filter size={13} color="var(--cs-primary)" />
-                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>Course:</span>
+                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>{L.course}:</span>
                         <select
                             value={selectedCourse}
                             onChange={e => handleCourseChange(e.target.value)}
@@ -708,36 +734,12 @@ function BatchesContent() {
                                 cursor: 'pointer'
                             }}
                         >
-                            <option value="all">All Courses ({branchBatches.length} {branchBatches.length === 1 ? 'batch' : 'batches'})</option>
+                            <option value="all">All {L.courses} ({branchBatches.length} {branchBatches.length === 1 ? L.batchLower : L.batchesLower})</option>
                             {courseOptions.map(c => (
                                 <option key={c.id} value={c.id}>{c.title}</option>
                             ))}
                         </select>
                     </div>
-
-                    {/* Add Batch Button */}
-                    {canManage && (
-                        <button
-                            type="button"
-                            className="btn-primary"
-                            onClick={openAddBatch}
-                            style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                whiteSpace: 'nowrap',
-                                padding: '0 18px',
-                                fontSize: '13px',
-                                fontWeight: 700,
-                                borderRadius: '10px',
-                                cursor: 'pointer',
-                                height: '38px',
-                                boxShadow: '0 2px 8px rgba(108, 99, 255, 0.28)'
-                            }}
-                        >
-                            <Plus size={16} /> Add Batch
-                        </button>
-                    )}
                 </div>
             </div>
 
@@ -747,11 +749,11 @@ function BatchesContent() {
                         <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                             <thead>
                                 <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Batch</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Course</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Instructor</th>
+                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColBatch}</th>
+                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColCourse}</th>
+                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColTeacher}</th>
                                     <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Schedule</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Venue</th>
+                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColClassroom}</th>
                                     <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Capacity</th>
                                     <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center' }}>Status</th>
                                     {canManage && <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right' }}>Action</th>}
@@ -762,22 +764,22 @@ function BatchesContent() {
                                     <tr>
                                         <td colSpan={canManage ? 8 : 7} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--cs-text-muted)' }}>
                                             <div style={{ fontSize: '14px', marginBottom: '14px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
-                                                {batches.length === 0 ? 'No batches created yet.' : 'No batches match your search or filter.'}
+                                                {batches.length === 0 ? L.batchesEmptyState : `No ${L.batchesLower} match your search or filter.`}
                                             </div>
                                             {selectedCourse !== 'all' || search ? (
                                                 <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
                                                     <button type="button" className="btn-secondary" onClick={() => { handleCourseChange('all'); setSearch(''); }}>
-                                                        Show All Batches
+                                                        Show All {L.batches}
                                                     </button>
                                                     {canManage && (
                                                         <button type="button" className="btn-primary" onClick={openAddBatch} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                                            <Plus size={14} /> Create Batch
+                                                            <Plus size={14} /> {L.batchesCreateButton}
                                                         </button>
                                                     )}
                                                 </div>
                                             ) : canManage ? (
                                                 <button type="button" className="btn-primary" onClick={openAddBatch} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                                    <Plus size={14} /> Create First Batch
+                                                    <Plus size={14} /> Create First {L.batch}
                                                 </button>
                                             ) : null}
                                         </td>
@@ -1033,7 +1035,7 @@ function BatchesContent() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
                                 <span style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                     Showing <strong style={{ color: 'var(--cs-text-primary)' }}>{totalBatches === 0 ? 0 : startIndex + 1}–{endIndex}</strong> of{' '}
-                                    <strong style={{ color: 'var(--cs-text-primary)' }}>{totalBatches}</strong> {totalBatches === 1 ? 'batch' : 'batches'}
+                                    <strong style={{ color: 'var(--cs-text-primary)' }}>{totalBatches}</strong> {totalBatches === 1 ? L.batchLower : L.batchesLower}
                                 </span>
 
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
@@ -1046,7 +1048,7 @@ function BatchesContent() {
                                             setPageSize(Number(e.target.value));
                                             setCurrentPage(1);
                                         }}
-                                        aria-label="Batches per page"
+                                        aria-label={`${L.batches} per page`}
                                     >
                                         {[5, 10, 20, 50].map(opt => (
                                             <option key={opt} value={opt}>{opt}</option>
@@ -1227,10 +1229,10 @@ function BatchesContent() {
 
             {/* Add Batch Modal */}
             {showAddBatch && (
-                <Modal title={batchForm.batchId ? `Edit Batch: ${batchForm.name}` : "Add New Batch"} onClose={() => setShowAddBatch(false)} maxWidth="700px">
+                <Modal title={batchForm.batchId ? `Edit ${L.batch}: ${batchForm.name}` : `Add New ${L.batch}`} onClose={() => setShowAddBatch(false)} maxWidth="700px">
                     <form onSubmit={submitBatch} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
-                            <label className="cs-label">Batch Name <span style={{ color: '#EF4444' }}>*</span></label>
+                            <label className="cs-label">{L.batch} Name <span style={{ color: '#EF4444' }}>*</span></label>
                             <input
                                 className="cs-input"
                                 required
@@ -1242,7 +1244,7 @@ function BatchesContent() {
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                             <div>
-                                <label className="cs-label">Course <span style={{ color: '#EF4444' }}>*</span></label>
+                                <label className="cs-label">{L.course} <span style={{ color: '#EF4444' }}>*</span></label>
                                 <select
                                     className="cs-input"
                                     required
@@ -1256,7 +1258,7 @@ function BatchesContent() {
                                         });
                                     }}
                                 >
-                                    <option value="">— Select Course —</option>
+                                    <option value="">— Select {L.course} —</option>
                                     {courseChoices.map(c => (
                                         <option key={c.courseId} value={c.courseId}>{c.title} ({c.code})</option>
                                     ))}
@@ -1296,20 +1298,20 @@ function BatchesContent() {
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                             <div>
-                                <label className="cs-label">Instructor</label>
+                                <label className="cs-label">{L.teacher}</label>
                                 <select
                                     className="cs-input"
                                     value={batchForm.instructorUserId}
                                     onChange={e => setBatchForm({ ...batchForm, instructorUserId: e.target.value })}
                                 >
-                                    <option value="">— Assign Instructor —</option>
+                                    <option value="">— Assign {L.teacher} —</option>
                                     {instructors.map(inst => (
                                         <option key={inst.userId} value={inst.userId}>{inst.fullName} ({inst.role})</option>
                                     ))}
                                 </select>
                             </div>
                             <div>
-                                <label className="cs-label">Room / Venue</label>
+                                <label className="cs-label">{L.classroom}</label>
                                 <input
                                     className="cs-input"
                                     placeholder="e.g. Studio 4B (Steinway Grand)"
@@ -1321,7 +1323,7 @@ function BatchesContent() {
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
                             <div>
-                                <label className="cs-label">Student Capacity</label>
+                                <label className="cs-label">{L.student} Capacity</label>
                                 <input
                                     className="cs-input"
                                     type="number"
@@ -1427,7 +1429,7 @@ function BatchesContent() {
                                                 value={sch.sessionType}
                                                 onChange={e => updateScheduleRow(idx, 'sessionType', e.target.value)}
                                             >
-                                                <option value="Class">Class</option>
+                                                <option value="Class">{L.session}</option>
                                                 <option value="Intensive">Intensive</option>
                                                 <option value="Seminar">Seminar</option>
                                                 <option value="Ensemble">Ensemble</option>
@@ -1464,7 +1466,7 @@ function BatchesContent() {
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
                             <button className="btn-secondary" type="button" onClick={() => setShowAddBatch(false)}>Cancel</button>
                             <button className="btn-primary" type="submit" disabled={saving || !batchForm.name || !batchForm.courseId}>
-                                {saving ? (batchForm.batchId ? 'Saving…' : 'Creating…') : (batchForm.batchId ? 'Save Changes' : 'Create Batch')}
+                                {saving ? (batchForm.batchId ? 'Saving…' : 'Creating…') : (batchForm.batchId ? 'Save Changes' : L.batchesCreateButton)}
                             </button>
                         </div>
                     </form>
@@ -1475,9 +1477,10 @@ function BatchesContent() {
 }
 
 export default function BatchesPage() {
+    const L = useLabels();
     return (
         <>
-            <Topbar title="Batches & Schedule" subtitle="Batch rosters, instructors, capacity and the weekly timetable" />
+            <Topbar title={L.batchesPageTitle} subtitle={L.batchesPageSubtitle} />
             <Suspense fallback={<PageState error={null} />}>
                 <BatchesContent />
             </Suspense>

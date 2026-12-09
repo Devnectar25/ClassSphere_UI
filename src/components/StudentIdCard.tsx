@@ -7,6 +7,7 @@ import {
     RotateCw, Printer, ShieldCheck, AlertCircle,
     FileImage, FileText, Phone, MapPin,
 } from 'lucide-react';
+import { useLabels } from '@/academy-categories/labels';
 
 export type IdCardStatus = 'pending' | 'active' | 'expired' | 'suspended' | 'replaced' | 'revoked';
 
@@ -504,12 +505,47 @@ export async function renderCardSideToDataUrl(card: StudentIdCardData, side: 'fr
     return canvas.toDataURL('image/png', 1.0);
 }
 
-export async function downloadIdCardPng(card: StudentIdCardData, side: 'front' | 'back' = 'front') {
-    const dataUrl = await renderCardSideToDataUrl(card, side);
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `${card.cardNumber}-${side}.png`;
-    a.click();
+export async function downloadIdCardPng(card: StudentIdCardData, side: 'front' | 'back' | 'both' = 'both') {
+    const triggerDownload = (url: string, filename: string) => {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    };
+    if (side === 'both') {
+        const [frontUrl, backUrl] = await Promise.all([
+            renderCardSideToDataUrl(card, 'front'),
+            renderCardSideToDataUrl(card, 'back'),
+        ]);
+        const loadImg = (src: string) =>
+            new Promise<HTMLImageElement>((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = reject;
+                img.src = src;
+            });
+        const [frontImg, backImg] = await Promise.all([loadImg(frontUrl), loadImg(backUrl)]);
+        const pad = 24;
+        const gap = 28;
+        const cardW = frontImg.width || 638;
+        const cardH = frontImg.height || 1011;
+        const canvas = document.createElement('canvas');
+        canvas.width = pad * 2 + cardW * 2 + gap;
+        canvas.height = pad * 2 + cardH;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+            ctx.fillStyle = '#F8FAFC';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(frontImg, pad, pad, cardW, cardH);
+            ctx.drawImage(backImg, pad + cardW + gap, pad, cardW, cardH);
+            triggerDownload(canvas.toDataURL('image/png', 1.0), `${card.cardNumber}-front-back.png`);
+            return;
+        }
+    }
+    const dataUrl = await renderCardSideToDataUrl(card, side === 'both' ? 'front' : side);
+    triggerDownload(dataUrl, `${card.cardNumber}-${side === 'both' ? 'front' : side}.png`);
 }
 
 export async function downloadIdCardPdf(card: StudentIdCardData) {
@@ -577,10 +613,13 @@ export async function printIdCard(card: StudentIdCardData) {
 export default function StudentIdCard({
     card,
     showActions = true,
+    compact = false,
 }: {
     card: StudentIdCardData;
     showActions?: boolean;
+    compact?: boolean;
 }) {
+    const L = useLabels();
     const [side, setSide] = useState<'front' | 'back'>('front');
     const [qrSrc, setQrSrc] = useState<string>('');
     const [exporting, setExporting] = useState<'pdf' | 'png' | 'print' | null>(null);
@@ -607,7 +646,7 @@ export default function StudentIdCard({
         setExporting(kind);
         try {
             if (kind === 'pdf') await downloadIdCardPdf(card);
-            else if (kind === 'png') await downloadIdCardPng(card, side);
+            else if (kind === 'png') await downloadIdCardPng(card, 'both');
             else await printIdCard(card);
         } finally {
             setExporting(null);
@@ -615,10 +654,10 @@ export default function StudentIdCard({
     };
 
     return (
-        <div className="flex flex-col items-center gap-3.5 w-full max-w-[380px] mx-auto">
+        <div className={`flex flex-col items-center w-full mx-auto ${compact ? 'gap-2 max-w-[295px]' : 'gap-3.5 max-w-[380px]'}`}>
             {/* Pending / Branding alerts */}
             {card.effectiveStatus === 'pending' && card.missingFields.length > 0 && (
-                <div className="flex w-full items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <div className="flex w-full items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
                         <strong>Card Pending:</strong> Missing {card.missingFields.join(', ')}.
@@ -626,7 +665,7 @@ export default function StudentIdCard({
                 </div>
             )}
 
-            {!card.branding.logoUrl && (
+            {!card.branding.logoUrl && !compact && (
                 <div className="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-slate-500" />
                     Academy logo not uploaded yet — using academy monogram fallback.
@@ -635,17 +674,17 @@ export default function StudentIdCard({
 
             {/* Vertical CR80 Proportional Card Container (53.98mm x 85.60mm) */}
             <div
-                className="relative w-full max-w-[340px] overflow-hidden rounded-2xl border-2 border-blue-200/80 bg-white shadow-xl select-none"
+                className={`relative w-full overflow-hidden rounded-2xl border-2 border-blue-200/80 bg-white shadow-xl select-none ${compact ? 'max-w-[264px]' : 'max-w-[340px]'}`}
                 style={{ aspectRatio: '53.98 / 85.60' }}
             >
                 {side === 'front' ? (
                     <div className="flex h-full w-full flex-col justify-between">
                         {/* Header */}
                         <div
-                            className="flex flex-col items-center text-center px-4 pt-3.5 pb-2.5 text-white border-b-2 border-white/20"
+                            className={`flex flex-col items-center text-center text-white border-b-2 border-white/20 ${compact ? 'px-3 pt-2.5 pb-2' : 'px-4 pt-3.5 pb-2.5'}`}
                             style={{ background: `linear-gradient(155deg, ${primary}, ${secondary})` }}
                         >
-                            <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm mb-1.5">
+                            <div className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm mb-1 ${compact ? 'h-9 w-9' : 'h-11 w-11 mb-1.5'}`}>
                                 {card.branding.logoUrl ? (
                                     // eslint-disable-next-line @next/next/no-img-element
                                     <img
@@ -659,15 +698,15 @@ export default function StudentIdCard({
                                     </span>
                                 )}
                             </div>
-                            <div className="line-clamp-2 text-[13px] font-extrabold leading-snug tracking-tight px-1">
+                            <div className={`line-clamp-2 font-extrabold leading-snug tracking-tight px-1 ${compact ? 'text-[12px]' : 'text-[13px]'}`}>
                                 {card.branding.academyName}
                             </div>
-                            <div className="my-1 h-px w-24 bg-white/30" />
-                            <div className="text-[9px] font-bold tracking-[0.16em] text-white/90 uppercase">
-                                Student Identity Card
+                            <div className="my-0.5 h-px w-24 bg-white/30" />
+                            <div className="text-[8.5px] font-bold tracking-[0.16em] text-white/90 uppercase">
+                                {L.student} Identity Card
                             </div>
                             <span
-                                className="mt-1.5 rounded-full px-2.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider shadow-xs"
+                                className="mt-1 rounded-full px-2.5 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider shadow-xs"
                                 style={{ backgroundColor: statusMeta.bg, color: statusMeta.color }}
                             >
                                 {statusMeta.label}
@@ -675,10 +714,10 @@ export default function StudentIdCard({
                         </div>
 
                         {/* Photo & Identity */}
-                        <div className="flex flex-1 flex-col items-center justify-between px-4 py-2.5">
+                        <div className={`flex flex-1 flex-col items-center justify-between ${compact ? 'px-3 py-1.5' : 'px-4 py-2.5'}`}>
                             <div className="flex flex-col items-center">
                                 <div
-                                    className="flex h-[96px] w-[80px] shrink-0 items-center justify-center overflow-hidden rounded-xl border-2 bg-slate-50 shadow-xs"
+                                    className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl border-2 bg-slate-50 shadow-xs ${compact ? 'h-[68px] w-[58px]' : 'h-[96px] w-[80px]'}`}
                                     style={{ borderColor: primary }}
                                 >
                                     {card.student.photoUrl ? (
@@ -695,39 +734,39 @@ export default function StudentIdCard({
                                     )}
                                 </div>
 
-                                <div className="mt-2 text-center">
-                                    <div className="text-[14px] font-extrabold text-slate-900 leading-tight">
+                                <div className={compact ? 'mt-1 text-center' : 'mt-2 text-center'}>
+                                    <div className={`font-extrabold text-slate-900 leading-tight ${compact ? 'text-[12.5px]' : 'text-[14px]'}`}>
                                         {card.student.fullName}
                                     </div>
-                                    <div className="text-[10.5px] font-bold mt-0.5" style={{ color: primary }}>
-                                        Student ID: {card.student.enrollmentNumber}
+                                    <div className={`font-bold mt-0.5 ${compact ? 'text-[9.5px]' : 'text-[10.5px]'}`} style={{ color: primary }}>
+                                        {L.student} ID: {card.student.enrollmentNumber}
                                     </div>
                                 </div>
                             </div>
 
                             {/* Academic Details Box */}
-                            <div className="w-full rounded-xl border border-blue-100 bg-slate-50/90 px-3 py-2 text-[10px] divide-y divide-slate-200/80">
-                                <div className="flex items-center justify-between py-1 gap-2">
+                            <div className={`w-full rounded-xl border border-blue-100 bg-slate-50/90 divide-y divide-slate-200/80 ${compact ? 'px-2.5 py-1 text-[9px]' : 'px-3 py-2 text-[10px]'}`}>
+                                <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
                                     <span className="font-bold uppercase text-slate-400 shrink-0">Admission No.</span>
                                     <span className="font-bold text-slate-800 truncate">{card.student.admissionNumber}</span>
                                 </div>
-                                <div className="flex items-center justify-between py-1 gap-2">
+                                <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
                                     <span className="font-bold uppercase text-slate-400 shrink-0">Branch</span>
                                     <span className="font-bold text-slate-800 truncate">{card.student.branchName || 'Main Campus'}</span>
                                 </div>
-                                <div className="flex items-center justify-between py-1 gap-2">
-                                    <span className="font-bold uppercase text-slate-400 shrink-0">Course</span>
+                                <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
+                                    <span className="font-bold uppercase text-slate-400 shrink-0">{L.course}</span>
                                     <span className="font-bold text-slate-800 truncate">{card.student.courseName || 'Unassigned'}</span>
                                 </div>
-                                <div className="flex items-center justify-between py-1 gap-2">
-                                    <span className="font-bold uppercase text-slate-400 shrink-0">Batch</span>
+                                <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
+                                    <span className="font-bold uppercase text-slate-400 shrink-0">{L.batch}</span>
                                     <span className="font-bold text-slate-800 truncate">{card.student.batchName || 'Unassigned'}</span>
                                 </div>
-                                <div className="flex items-center justify-between py-1 gap-2">
+                                <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
                                     <span className="font-bold uppercase text-slate-400 shrink-0">Session</span>
                                     <span className="font-bold text-slate-800 truncate">{card.academicSession}</span>
                                 </div>
-                                <div className="flex items-center justify-between py-1 gap-2">
+                                <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
                                     <span className="font-bold uppercase text-slate-400 shrink-0">Status</span>
                                     <span className="font-bold uppercase text-slate-800 truncate">{card.student.status}</span>
                                 </div>
@@ -736,7 +775,7 @@ export default function StudentIdCard({
 
                         {/* Validity & Card Ref Footer */}
                         <div
-                            className="border-t-2 bg-blue-50/70 px-4 py-2 text-[9.5px]"
+                            className={`border-t-2 bg-blue-50/70 ${compact ? 'px-3 py-1.5 text-[8.5px]' : 'px-4 py-2 text-[9.5px]'}`}
                             style={{ borderTopColor: primary }}
                         >
                             <div className="flex items-center justify-between text-slate-600">
@@ -759,37 +798,37 @@ export default function StudentIdCard({
                     <div className="flex h-full w-full flex-col justify-between">
                         {/* Compact Header */}
                         <div
-                            className="px-4 py-2.5 text-center text-white"
+                            className={`text-center text-white ${compact ? 'px-3 py-1.5' : 'px-4 py-2.5'}`}
                             style={{ background: `linear-gradient(155deg, ${primary}, ${secondary})` }}
                         >
-                            <div className="truncate text-[12px] font-extrabold">{card.branding.academyName}</div>
-                            <div className="text-[8.5px] font-bold tracking-[0.16em] text-white/85 uppercase mt-0.5">
+                            <div className={`truncate font-extrabold ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{card.branding.academyName}</div>
+                            <div className="text-[8px] font-bold tracking-[0.16em] text-white/85 uppercase mt-0.5">
                                 Verification &amp; Details
                             </div>
                         </div>
 
                         {/* QR + Academy & Signatory Details */}
-                        <div className="flex flex-1 flex-col items-center justify-between px-4 py-3">
+                        <div className={`flex flex-1 flex-col items-center justify-between ${compact ? 'px-3 py-1.5' : 'px-4 py-3'}`}>
                             <div className="flex flex-col items-center">
-                                <div className="h-[118px] w-[118px] rounded-xl border-2 border-blue-100 bg-white p-1.5 shadow-xs">
+                                <div className={`rounded-xl border-2 border-blue-100 bg-white p-1 shadow-xs ${compact ? 'h-[86px] w-[86px]' : 'h-[118px] w-[118px] p-1.5'}`}>
                                     {qrSrc && (
                                         // eslint-disable-next-line @next/next/no-img-element
                                         <img src={qrSrc} alt="Verification QR" className="h-full w-full object-contain" />
                                     )}
                                 </div>
-                                <span className="mt-1.5 text-[9px] font-extrabold uppercase tracking-widest text-slate-500">
+                                <span className={`font-extrabold uppercase tracking-widest text-slate-500 ${compact ? 'mt-1 text-[8px]' : 'mt-1.5 text-[9px]'}`}>
                                     Scan to Verify
                                 </span>
-                                <span className="text-[9.5px] font-bold mt-0.5" style={{ color: primary }}>
+                                <span className={`font-bold mt-0.5 ${compact ? 'text-[8.5px]' : 'text-[9.5px]'}`} style={{ color: primary }}>
                                     {card.student.enrollmentNumber} • {card.cardNumber}
                                 </span>
                             </div>
 
-                            <div className="w-full rounded-xl border border-blue-100 bg-slate-50/90 px-3 py-2 text-[10px] space-y-1.5">
+                            <div className={`w-full rounded-xl border border-blue-100 bg-slate-50/90 ${compact ? 'px-2.5 py-1.5 text-[9px] space-y-1' : 'px-3 py-2 text-[10px] space-y-1.5'}`}>
                                 <div className="flex items-start gap-1.5">
                                     <MapPin className="w-3 h-3 shrink-0 mt-0.5 text-slate-400" />
                                     <div className="min-w-0">
-                                        <div className="text-[8px] font-bold uppercase text-slate-400">Academy Address</div>
+                                        <div className="text-[7.5px] font-bold uppercase text-slate-400">Academy Address</div>
                                         <div className="line-clamp-2 font-semibold text-slate-800 leading-tight">
                                             {card.branding.academyAddress || 'Contact academy office for campus address'}
                                         </div>
@@ -798,37 +837,37 @@ export default function StudentIdCard({
                                 <div className="flex items-start gap-1.5">
                                     <Phone className="w-3 h-3 shrink-0 mt-0.5 text-slate-400" />
                                     <div>
-                                        <div className="text-[8px] font-bold uppercase text-slate-400">Contact Number</div>
+                                        <div className="text-[7.5px] font-bold uppercase text-slate-400">Contact Number</div>
                                         <div className="font-bold text-slate-800">{card.branding.academyPhone || 'Not provided'}</div>
                                     </div>
                                 </div>
-                                <div className="flex items-center justify-between border-t border-slate-200 pt-1 text-[9.5px]">
+                                <div className={`flex items-center justify-between border-t border-slate-200 pt-1 ${compact ? 'text-[8.5px]' : 'text-[9.5px]'}`}>
                                     <div>
-                                        <span className="block text-[8px] font-bold uppercase text-slate-400">Issue Date</span>
+                                        <span className="block text-[7.5px] font-bold uppercase text-slate-400">Issue Date</span>
                                         <span className="font-bold text-slate-800">{fmtCardDate(card.issueDate)}</span>
                                     </div>
                                     <div className="text-right">
-                                        <span className="block text-[8px] font-bold uppercase text-slate-400">Expiry Date</span>
+                                        <span className="block text-[7.5px] font-bold uppercase text-slate-400">Expiry Date</span>
                                         <span className="font-bold text-slate-800">{fmtCardDate(card.expiryDate)}</span>
                                     </div>
                                 </div>
                             </div>
 
                             {/* Signatory */}
-                            <div className="flex flex-col items-center text-center pt-1">
+                            <div className="flex flex-col items-center text-center pt-0.5">
                                 {card.branding.signatorySignatureUrl && (
                                     // eslint-disable-next-line @next/next/no-img-element
                                     <img
                                         src={card.branding.signatorySignatureUrl}
                                         alt="Signatory signature"
-                                        className="h-6 max-w-[110px] object-contain mb-0.5"
+                                        className={`max-w-[110px] object-contain mb-0.5 ${compact ? 'h-4' : 'h-6'}`}
                                     />
                                 )}
-                                <div className="w-32 border-t border-slate-300 pt-1">
-                                    <div className="text-[10px] font-bold text-slate-900">
+                                <div className="w-32 border-t border-slate-300 pt-0.5">
+                                    <div className={`font-bold text-slate-900 ${compact ? 'text-[9px]' : 'text-[10px]'}`}>
                                         {card.branding.signatoryName || 'Authorized Signatory'}
                                     </div>
-                                    <div className="text-[8.5px] font-semibold text-slate-500">
+                                    <div className={`font-semibold text-slate-500 ${compact ? 'text-[8px]' : 'text-[8.5px]'}`}>
                                         {card.branding.signatoryDesignation || 'Academy Administration'}
                                     </div>
                                 </div>
@@ -837,7 +876,7 @@ export default function StudentIdCard({
 
                         {/* Return Instruction Footer */}
                         <div
-                            className="border-t-2 bg-blue-50/70 px-3 py-2 text-center text-[9px] font-semibold text-slate-600 leading-tight"
+                            className={`border-t-2 bg-blue-50/70 text-center font-semibold text-slate-600 leading-tight ${compact ? 'px-2.5 py-1.5 text-[8px]' : 'px-3 py-2 text-[9px]'}`}
                             style={{ borderTopColor: primary }}
                         >
                             If found, please return this card to the respective academy.
@@ -847,7 +886,7 @@ export default function StudentIdCard({
             </div>
 
             {/* Card Controls */}
-            {showActions && (
+            {showActions ? (
                 <div className="flex flex-wrap items-center justify-center gap-2 w-full">
                     <button
                         type="button"
@@ -885,7 +924,28 @@ export default function StudentIdCard({
                         {exporting === 'print' ? 'Preparing…' : 'Print'}
                     </button>
                 </div>
-            )}
+            ) : compact ? (
+                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
+                    <button
+                        type="button"
+                        onClick={() => setSide('front')}
+                        className={`rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
+                            side === 'front' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                    >
+                        Front Side
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setSide('back')}
+                        className={`rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
+                            side === 'back' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                    >
+                        Back Side
+                    </button>
+                </div>
+            ) : null}
         </div>
     );
 }

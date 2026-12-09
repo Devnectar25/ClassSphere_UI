@@ -15,6 +15,9 @@ import { TransferFeeStep, TransferSummaryStep, availableCredit, feeStepProblem, 
 import ConsumptionReview, { type ConsumptionView } from '@/components/ConsumptionReview';
 import CourseCompletionReviewModal from '@/components/CourseCompletionReviewModal';
 import CourseCompletionQueueModal from '@/components/CourseCompletionQueueModal';
+import { useLabels } from '@/academy-categories/labels';
+import IssueWelcomeKitModal, { type IssueKitStudentOption } from '@/features/welcome-kit/IssueWelcomeKitModal';
+import StudentWelcomeKitTab from '@/features/welcome-kit/StudentWelcomeKitTab';
 
 interface Student {
     studentId: string;
@@ -241,6 +244,8 @@ function filterBatches<T extends BatchOption>(batches: T[] | null, branchId: str
 export default function StudentsPage() {
     const session = useSession();
     const { workspace, currency } = useWorkspace();
+    const L = useLabels();
+    const [welcomeKitStudent, setWelcomeKitStudent] = useState<IssueKitStudentOption | null>(null);
     const branchScoped = !!session?.session.branchId;
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
@@ -269,6 +274,8 @@ export default function StudentsPage() {
 
     // Step 3: Fee Plan & Installment Schedule state
     const [feePlanForm, setFeePlanForm] = useState<{
+        feePlanId: string;
+        baseCourseFee: number;
         paymentType: 'one_time' | 'installment';
         courseFee: number;
         discountAmount: number;
@@ -281,6 +288,8 @@ export default function StudentsPage() {
         initialPaymentMethod: string;
         initialPaymentReference: string;
     }>({
+        feePlanId: '',
+        baseCourseFee: 0,
         paymentType: 'one_time',
         courseFee: 0,
         discountAmount: 0,
@@ -540,7 +549,7 @@ export default function StudentsPage() {
         const digits = guardianForm.phone.replace(/\D/g, '');
         const code = String(Math.floor(100000 + Math.random() * 900000));
         setGuardianOtp({ code, phone: digits, expiresAt: Date.now() + 5 * 60 * 1000 });
-        setGuardianOtpInput(code);
+        setGuardianOtpInput('');
         setGuardianOtpError(null);
         setGuardianResendIn(30);
     };
@@ -699,7 +708,10 @@ export default function StudentsPage() {
                 : Number(selectedCourse?.tuitionAmount || selectedBatch?.tuitionAmount || 0);
 
             setFeePlanForm(prev => {
-                const fee = actualTuition > 0 ? actualTuition : (Number(prev.courseFee) || 0);
+                const baseFee = actualTuition > 0 ? actualTuition : (Number(prev.baseCourseFee || prev.courseFee) || 0);
+                const selectedPlan = prev.feePlanId ? feeStructure?.feePlans?.find(p => p.planId === prev.feePlanId) : undefined;
+                const planAdd = getFeePlanTotal(selectedPlan);
+                const fee = baseFee + planAdd;
                 const discount = Number(prev.discountAmount) || 0;
                 const finalFee = Math.max(0, fee - discount);
                 const count = Number(prev.installmentCount) || 3;
@@ -707,6 +719,7 @@ export default function StudentsPage() {
                 const insts = calculateInstallments(finalFee, count, freq);
                 return {
                     ...prev,
+                    baseCourseFee: baseFee,
                     courseFee: fee,
                     discountAmount: discount,
                     finalFee,
@@ -751,6 +764,8 @@ export default function StudentsPage() {
         setGuardianOtpError(null);
         setGuardianResendIn(0);
         setFeePlanForm({
+            feePlanId: '',
+            baseCourseFee: 0,
             paymentType: 'one_time',
             courseFee: 0,
             discountAmount: 0,
@@ -778,12 +793,63 @@ export default function StudentsPage() {
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; tuitionAmount?: number; branchId?: string | null; isActive?: boolean; durationMonths?: number | null; startDate?: string | null; subjects?: Array<{ subjectId: string; name: string; feeAmount?: number }> }>>('/courses');
     const { data: batches } = useApi<Array<{ batchId: string; name: string; courseTitle?: string; courseId?: string; tuitionAmount?: number; branchId?: string; branchName?: string; capacity?: number; enrolledCount?: number; status?: string; startDate?: string | null; endDate?: string | null }>>('/batches?branchId=all');
     const { data: branchesApi } = useApi<Array<{ branchId: string; name: string; code?: string }>>('/branches');
-    const { data: feeStructure } = useApi<{ feePlans: Array<{ planId: string; name: string; courseId?: string; discountPercent?: number; isActive?: boolean }> }>(!!viewingStudent ? '/fees' : null);
+    const { data: feeStructure } = useApi<{
+        feePlans: Array<{
+            planId: string;
+            name: string;
+            courseId?: string | null;
+            branchId?: string | null;
+            batchId?: string | null;
+            totalAmount?: number;
+            discountType?: 'percent' | 'flat';
+            discountPercent?: number;
+            discountAmount?: number;
+            isActive?: boolean;
+            items?: Array<{ feeHeadId: string; name?: string; amount: number }>;
+        }>;
+    }>((!!viewingStudent || showAdd) ? '/fees' : null);
+
+    const getFeePlanTotal = (plan?: {
+        totalAmount?: number;
+        discountType?: 'percent' | 'flat';
+        discountPercent?: number;
+        discountAmount?: number;
+        items?: Array<{ amount: number }>;
+    }): number => {
+        if (!plan) return 0;
+        if (typeof plan.totalAmount === 'number' && plan.totalAmount > 0) return plan.totalAmount;
+        const subtotal = (plan.items ?? []).reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+        const disc = plan.discountType === 'flat'
+            ? Math.min(subtotal, Math.max(0, Number(plan.discountAmount) || 0))
+            : Math.round(subtotal * (Math.min(100, Math.max(0, Number(plan.discountPercent) || 0)) / 100));
+        return Math.max(0, subtotal - disc);
+    };
+
+    useEffect(() => {
+        if (!showAdd || step !== 3 || !feePlanForm.feePlanId || !feeStructure?.feePlans) return;
+        const plan = feeStructure.feePlans.find(p => p.planId === feePlanForm.feePlanId);
+        if (!plan) return;
+        const planAmount = getFeePlanTotal(plan);
+        setFeePlanForm(prev => {
+            const expectedCourseFee = prev.baseCourseFee + planAmount;
+            if (prev.courseFee === expectedCourseFee) return prev;
+            const nextFinalFee = Math.max(0, expectedCourseFee - prev.discountAmount);
+            const insts = calculateInstallments(nextFinalFee, prev.installmentCount, prev.installmentFrequency);
+            return {
+                ...prev,
+                courseFee: expectedCourseFee,
+                finalFee: nextFinalFee,
+                installments: insts,
+                installmentCount: insts.length,
+                initialPaymentAmount: insts.length > 0 ? String(insts[0].amount) : String(nextFinalFee),
+            };
+        });
+    }, [showAdd, step, feePlanForm.feePlanId, feeStructure]);
     const { data: profileData, reload: reloadProfile } = useApi<StudentProfileResponse>(
         viewingStudent ? `/students?studentId=${viewingStudent.studentId}` : null
     );
     const { data: rawGuardians } = useApi<Array<{ guardianId: string; firstName: string; lastName: string; phone: string; email: string; relationship: string; householdCode?: string }>>(showAdd ? '/guardians' : null);
-    const { data: nextIdData } = useApi<{ nextId: string }>(showAdd ? '/students?action=next-id' : null);
+    const { data: nextIdData } = useApi<{ nextId: string }>(showAdd ? `/students?action=next-id&prefix=${encodeURIComponent(L.studentIdPrefix || 'STUD')}` : null);
 
     const availableBranchesList = (branchesApi && branchesApi.length > 0) ? branchesApi : (workspace?.branches || []);
 
@@ -1195,16 +1261,21 @@ export default function StudentsPage() {
 
     useEffect(() => {
         if (!showAdd) return;
+        const prefix = L.studentIdPrefix || 'STUD';
         if (nextIdData?.nextId) {
             setForm(f => ({ ...f, enrollmentNumber: nextIdData.nextId }));
-        } else if (!form.enrollmentNumber && data?.students) {
-            const maxSeq = data.students.reduce((max, s) => {
-                const match = s.enrollmentNumber?.match(/^STUD-(\d+)$/i);
+            return;
+        }
+        if (!form.enrollmentNumber && data?.students) {
+            const re = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+            const maxFromList = data.students.reduce((max, s) => {
+                const match = s.enrollmentNumber?.match(re);
                 return match ? Math.max(max, parseInt(match[1], 10)) : max;
             }, 0);
-            setForm(f => ({ ...f, enrollmentNumber: `STUD-${String(maxSeq + 1).padStart(2, '0')}` }));
+            const nextSeq = Math.max(maxFromList + 1, (data.total ?? 0) + 1);
+            setForm(f => ({ ...f, enrollmentNumber: `${prefix}-${String(nextSeq).padStart(2, '0')}` }));
         }
-    }, [showAdd, nextIdData, data]);
+    }, [showAdd, nextIdData, data, L.studentIdPrefix]);
 
     const counts = data?.statusCounts ?? {};
     const totalStudents = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -1281,7 +1352,7 @@ export default function StudentsPage() {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
-                    enrollmentNumber: undefined,
+                    enrollmentNumber: L.studentIdPrefix === 'STUD' ? undefined : (form.enrollmentNumber || undefined),
                     phone: formattedPhone,
                     countryCode: selectedCountry.dialCode,
                     batchId: form.batchId || undefined,
@@ -1290,6 +1361,7 @@ export default function StudentsPage() {
                     feeStatus: feePlanForm.collectInitialPayment && Number(feePlanForm.initialPaymentAmount) >= feePlanForm.finalFee ? 'paid' : (feePlanForm.finalFee > 0 ? 'pending' : 'none'),
                     feeAmount: feePlanForm.finalFee > 0 ? feePlanForm.finalFee : undefined,
                     feeStructure: {
+                        feePlanId: feePlanForm.feePlanId || undefined,
                         paymentType: feePlanForm.paymentType,
                         courseId: form.courseId || undefined,
                         courseTitle: courses?.find(c => c.courseId === form.courseId)?.title,
@@ -1335,8 +1407,18 @@ export default function StudentsPage() {
             if (res?.credentials?.password) {
                 setCreatedCredentials(res.credentials);
             }
-            setActionBanner({ type: 'success', text: `Student ${form.firstName} ${form.lastName} registered successfully with fee plan.` });
+            setActionBanner({ type: 'success', text: `${L.student} ${form.firstName} ${form.lastName} registered successfully with fee plan.` });
             setTimeout(() => setActionBanner(null), 6000);
+            const resolvedBranchId = form.branchId || session?.session.branchId || session?.selectedBranchId || workspace?.branches.find(b => b.isPrimary)?.branchId;
+            setWelcomeKitStudent({
+                studentId: res.studentId,
+                fullName: `${form.firstName} ${form.lastName}`.trim(),
+                guardianPhone: formattedGuardianPhone || formattedPhone,
+                programId: form.courseId || undefined,
+                programName: courses?.find(c => c.courseId === form.courseId)?.title,
+                branchId: resolvedBranchId || undefined,
+                branchName: workspace?.branches.find(b => b.branchId === resolvedBranchId)?.name,
+            });
         } catch (err) {
             setFormError((err as Error).message);
         } finally {
@@ -1568,7 +1650,7 @@ export default function StudentsPage() {
 
     return (
         <>
-            <Topbar title="Students" subtitle="Manage student profiles, enrollments, and status" />
+            <Topbar title={L.studentsPageTitle} subtitle={L.studentsPageSubtitle} />
             <div className="page-body" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
 
                 {/* Quick stats */}
@@ -1621,7 +1703,7 @@ export default function StudentsPage() {
                                     {s.value}
                                 </div>
                                 <div style={{ fontSize: '12px', fontWeight: 500, color: 'var(--cs-text-secondary)', marginTop: '3px' }}>
-                                    {s.label} Students
+                                    {s.label} {L.students}
                                 </div>
                             </div>
                         </div>
@@ -1773,7 +1855,7 @@ export default function StudentsPage() {
                             </div>
                         </div>
 
-                        {/* Action buttons: Completion Queue & Add Student */}
+                        {/* Action buttons: Completion Queue & {L.studentsCreateButton} */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                             <button
                                 type="button"
@@ -1819,7 +1901,7 @@ export default function StudentsPage() {
                                     }}
                                 >
                                     <Plus size={15} />
-                                    Add Student
+                                    {L.studentsCreateButton}
                                 </button>
                             )}
                         </div>
@@ -1832,7 +1914,7 @@ export default function StudentsPage() {
                         borderBottom: '1px solid var(--cs-border)',
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '12px',
+                        gap: '8px',
                         flexWrap: 'wrap',
                         fontSize: '12.5px'
                     }}>
@@ -1849,12 +1931,14 @@ export default function StudentsPage() {
                                 gap: '6px',
                                 padding: '0 10px',
                                 height: '34px',
+                                flex: '1 1 0',
+                                minWidth: 0,
                                 borderRadius: '8px',
                                 border: `1px solid ${branchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
                                 background: branchFilter !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)',
                                 transition: 'all 0.15s ease'
                             }}>
-                                <Building2 size={13} color={branchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                                <Building2 size={13} style={{ flexShrink: 0 }} color={branchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
                                 <select
                                     value={branchFilter}
                                     onChange={e => handleBranchFilterChange(e.target.value)}
@@ -1865,9 +1949,11 @@ export default function StudentsPage() {
                                         fontSize: '12.5px',
                                         fontWeight: branchFilter !== 'all' ? 600 : 500,
                                         color: branchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
-                                        cursor: 'pointer'
+                                        cursor: 'pointer',
+                                        width: '100%',
+                                        minWidth: 0,
                                     }}
-                                    aria-label="Filter students by branch"
+                                    aria-label={`Filter ${L.studentsLower} by branch`}
                                 >
                                     <option value="all">All Branches</option>
                                     {availableBranchesList.map(b => (
@@ -1886,12 +1972,14 @@ export default function StudentsPage() {
                             gap: '6px',
                             padding: '0 10px',
                             height: '34px',
+                            flex: '1 1 0',
+                            minWidth: 0,
                             borderRadius: '8px',
                             border: `1px solid ${courseFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
                             background: courseFilter !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)',
                             transition: 'all 0.15s ease'
                         }}>
-                            <GraduationCap size={13} color={courseFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                            <GraduationCap size={13} style={{ flexShrink: 0 }} color={courseFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
                             <select
                                 value={courseFilter}
                                 onChange={e => handleCourseFilterChange(e.target.value)}
@@ -1902,14 +1990,17 @@ export default function StudentsPage() {
                                     fontSize: '12.5px',
                                     fontWeight: courseFilter !== 'all' ? 600 : 500,
                                     color: courseFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
-                                    cursor: 'pointer'
+                                    cursor: 'pointer',
+                                    width: '100%',
+                                    minWidth: 0,
+                                    textOverflow: 'ellipsis',
                                 }}
-                                aria-label="Filter students by course"
+                                aria-label={`Filter ${L.studentsLower} by ${L.courseLower}`}
                             >
                                 <option value="all">
                                     {branchFilter !== 'all'
-                                        ? `All Courses (${dynamicCourses.length} in Branch)`
-                                        : 'All Courses'}
+                                        ? `All ${L.courses} (${dynamicCourses.length} in Branch)`
+                                        : `All ${L.courses}`}
                                 </option>
                                 {dynamicCourses.map(c => (
                                     <option key={c.courseId} value={c.courseId}>
@@ -1926,12 +2017,14 @@ export default function StudentsPage() {
                             gap: '6px',
                             padding: '0 10px',
                             height: '34px',
+                            flex: '1 1 0',
+                            minWidth: 0,
                             borderRadius: '8px',
                             border: `1px solid ${batchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
                             background: batchFilter !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)',
                             transition: 'all 0.15s ease'
                         }}>
-                            <CalendarIcon size={13} color={batchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                            <CalendarIcon size={13} style={{ flexShrink: 0 }} color={batchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
                             <select
                                 value={batchFilter}
                                 onChange={e => handleBatchFilterChange(e.target.value)}
@@ -1942,16 +2035,19 @@ export default function StudentsPage() {
                                     fontSize: '12.5px',
                                     fontWeight: batchFilter !== 'all' ? 600 : 500,
                                     color: batchFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
-                                    cursor: 'pointer'
+                                    cursor: 'pointer',
+                                    width: '100%',
+                                    minWidth: 0,
+                                    textOverflow: 'ellipsis',
                                 }}
-                                aria-label="Filter students by batch"
+                                aria-label={`Filter ${L.studentsLower} by ${L.batchLower}`}
                             >
                                 <option value="all">
                                     {courseFilter !== 'all'
-                                        ? `All Batches (${dynamicBatches.length} in Course)`
+                                        ? `All ${L.batches} (${dynamicBatches.length} in ${L.course})`
                                         : branchFilter !== 'all'
-                                            ? `All Batches (${dynamicBatches.length} in Branch)`
-                                            : 'All Batches'}
+                                            ? `All ${L.batches} (${dynamicBatches.length} in Branch)`
+                                            : `All ${L.batches}`}
                                 </option>
                                 {dynamicBatches.map(b => (
                                     <option key={b.batchId} value={b.batchId}>
@@ -1962,15 +2058,16 @@ export default function StudentsPage() {
                         </div>
                         <div style={{
                             display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0 10px', height: '34px', borderRadius: '8px',
+                            flex: '1 1 0', minWidth: 0,
                             border: `1px solid ${installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
                             background: installmentFilter !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)', transition: 'all 0.15s ease'
                         }}>
-                            <Receipt size={13} color={installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                            <Receipt size={13} style={{ flexShrink: 0 }} color={installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
                             <select
                                 value={installmentFilter}
                                 onChange={e => { setInstallmentFilter(e.target.value); setOffset(0); }}
-                                style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: '12.5px', fontWeight: installmentFilter !== 'all' ? 600 : 500, color: installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)', cursor: 'pointer' }}
-                                aria-label="Filter students by remaining installments"
+                                style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: '12.5px', fontWeight: installmentFilter !== 'all' ? 600 : 500, color: installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)', cursor: 'pointer', width: '100%', minWidth: 0 }}
+                                aria-label={`Filter ${L.studentsLower} by remaining installments`}
                             >
                                 <option value="all">All Installments</option>
                                 <option value="paid">Fully paid</option>
@@ -2001,7 +2098,7 @@ export default function StudentsPage() {
                                     transition: 'all 0.15s ease',
                                     marginLeft: 'auto'
                                 }}
-                                title="Reset branch, course, and batch filters"
+                                title={`Reset branch, ${L.courseLower}, and ${L.batchLower} filters`}
                             >
                                 <X size={13} />
                                 Clear Filters
@@ -2014,10 +2111,10 @@ export default function StudentsPage() {
                             <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                                 <thead>
                                     <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
-                                        <th style={{ padding: '12px 6px 12px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '18%' }}>Student</th>
+                                        <th style={{ padding: '12px 6px 12px 14px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '18%' }}>{L.studentsColStudent}</th>
                                         <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '9%' }}>Branch</th>
-                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '13%' }}>Course</th>
-                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '12%' }}>Batch</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '13%' }}>{L.course}</th>
+                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '12%' }}>{L.batch}</th>
                                         <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '11%' }}>Guardian</th>
                                         <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '9%' }}>Joined</th>
                                         <th style={{ padding: '12px 4px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '8%' }}>Status</th>
@@ -2031,8 +2128,8 @@ export default function StudentsPage() {
                                             <td colSpan={9} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--cs-text-muted)' }}>
                                                 <div style={{ fontSize: '14px', marginBottom: '14px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                                     {hasActiveFilters
-                                                        ? 'No students found matching the selected branch, course, or batch filters.'
-                                                        : 'No students found matching your search or filter.'}
+                                                        ? `No ${L.studentsLower} found matching the selected branch, ${L.courseLower}, or ${L.batchLower} filters.`
+                                                        : `No ${L.studentsLower} found matching your search or filter.`}
                                                 </div>
                                                 {hasActiveFilters ? (
                                                     <button
@@ -2050,7 +2147,7 @@ export default function StudentsPage() {
                                                         onClick={() => setShowAdd(true)}
                                                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                                     >
-                                                        <Plus size={14} /> Add First Student
+                                                        <Plus size={14} /> Add First {L.student}
                                                     </button>
                                                 )}
                                             </td>
@@ -2344,7 +2441,7 @@ export default function StudentsPage() {
                             background: 'var(--cs-surface-1)'
                         }}>
                             <span style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
-                                Showing <strong style={{ color: 'var(--cs-text-primary)' }}>{data.total === 0 ? 0 : offset + 1}–{Math.min(offset + data.students.length, data.total)}</strong> of <strong style={{ color: 'var(--cs-text-primary)' }}>{data.total}</strong> students ({PAGE_SIZE} per page)
+                                Showing <strong style={{ color: 'var(--cs-text-primary)' }}>{data.total === 0 ? 0 : offset + 1}–{Math.min(offset + data.students.length, data.total)}</strong> of <strong style={{ color: 'var(--cs-text-primary)' }}>{data.total}</strong> {L.studentsLower} ({PAGE_SIZE} per page)
                             </span>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                 <button
@@ -2433,9 +2530,9 @@ export default function StudentsPage() {
                 </div>
             </div>
 
-            {/* Add Student Modal (3-Step Registration) */}
+            {/* {L.studentsCreateButton} Modal (3-Step Registration) */}
             {showAdd && (
-                <Modal title="Add Student" onClose={closeAddModal} maxWidth="720px" style={{ padding: '20px 24px', maxHeight: '90vh', overflowY: 'auto' }}>
+                <Modal title={L.studentsCreateButton} onClose={closeAddModal} maxWidth="720px" style={{ padding: '20px 24px', maxHeight: '90vh', overflowY: 'auto' }}>
                     {/* 3-Step Progress Indicator (Static Single Row, Non-Scrollable) */}
                     <div style={{
                         display: 'flex',
@@ -2482,7 +2579,7 @@ export default function StudentsPage() {
                             }}>
                                 {step > 1 ? '✓' : '1'}
                             </span>
-                            Step 1: Student Details
+                            Step 1: {L.student} Details
                         </button>
 
                         <div style={{ width: 16, height: 2, background: step > 1 ? '#059669' : '#E2E8F0', flexShrink: 0 }} />
@@ -2625,7 +2722,7 @@ export default function StudentsPage() {
                                             <span style={{ fontSize: '11px', color: '#EF4444', fontWeight: 500 }}>{photoError}</span>
                                         ) : (
                                             <span style={{ fontSize: '11px', color: '#64748B' }}>
-                                                Student photo (PNG, JPG, WebP up to 2 MB)
+                                                {L.student} photo (PNG, JPG, WebP up to 2 MB)
                                             </span>
                                         )}
                                     </div>
@@ -2668,7 +2765,7 @@ export default function StudentsPage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                     <div>
                                         <label className="cs-label">
-                                            Student ID <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 400 }}>(Auto-generated)</span>
+                                            {L.student} ID <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 400 }}>(Auto-generated)</span>
                                         </label>
                                         <input
                                             className="cs-input"
@@ -2691,7 +2788,7 @@ export default function StudentsPage() {
                                         <input
                                             className="cs-input"
                                             type="email"
-                                            placeholder="student@example.com"
+                                            placeholder={`${L.studentLower}@example.com`}
                                             value={form.email}
                                             onChange={handleFieldChange('email')}
                                             onBlur={handleBlur('email')}
@@ -2753,7 +2850,7 @@ export default function StudentsPage() {
                                     </div>
                                 )}
                                 <div>
-                                    <label className="cs-label">Select Course (optional)</label>
+                                    <label className="cs-label">Select {L.course} (optional)</label>
                                     <select
                                         className="cs-input"
                                         value={form.courseId}
@@ -2772,10 +2869,10 @@ export default function StudentsPage() {
                                             const activeBranch = form.branchId || session?.session.branchId || session?.selectedBranchId || workspace?.branches.find(br => br.isPrimary)?.branchId;
                                             const branchCourses = filterCourses(courses, batches, activeBranch);
                                             const placeholder = !courses
-                                                ? 'Loading courses…'
+                                                ? `Loading ${L.coursesLower}…`
                                                 : branchCourses.length > 0
-                                                    ? '— Select a course (optional) —'
-                                                    : '— No courses available for this branch —';
+                                                    ? `— Select a ${L.courseLower} (optional) —`
+                                                    : `— No ${L.coursesLower} available for this branch —`;
                                             return (
                                                 <>
                                                     <option value="">{placeholder}</option>
@@ -2802,7 +2899,7 @@ export default function StudentsPage() {
                                     );
                                 })()}
                                 <div>
-                                    <label className="cs-label">Enroll in Batch (optional)</label>
+                                    <label className="cs-label">Enroll in {L.batch} (optional)</label>
                                     <select
                                         className="cs-input"
                                         value={form.batchId}
@@ -2824,17 +2921,17 @@ export default function StudentsPage() {
 
                                             if (!form.courseId) {
                                                 return (
-                                                    <option value="">— Select a course first to view batches —</option>
+                                                    <option value="">— Select a {L.courseLower} first to view {L.batchesLower} —</option>
                                                 );
                                             }
 
                                             const filteredBatches = filterBatches(batches, activeBranch, form.courseId);
 
                                             const placeholder = !batches
-                                                ? 'Loading batches…'
+                                                ? `Loading ${L.batchesLower}…`
                                                 : filteredBatches.length > 0
-                                                    ? '— Select a batch (optional) —'
-                                                    : '— No batches available for this course in this branch —';
+                                                    ? `— Select a ${L.batchLower} (optional) —`
+                                                    : `— No ${L.batchesLower} available for this ${L.courseLower} in this branch —`;
 
                                             return (
                                                 <>
@@ -2937,7 +3034,7 @@ export default function StudentsPage() {
                                 {guardianForm.mode === 'new' ? (
                                     <>
                                         <div>
-                                            <label className="cs-label">Relationship to Student</label>
+                                            <label className="cs-label">Relationship to {L.student}</label>
                                             <select
                                                 className="cs-input"
                                                 value={guardianForm.relationship}
@@ -3200,7 +3297,7 @@ export default function StudentsPage() {
                                                         {selected.householdCode && <span>Household: <strong style={{ color: '#334155' }}>{selected.householdCode}</strong></span>}
                                                     </div>
                                                     <div style={{ marginTop: '8px', color: '#059669', fontWeight: 600, fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                        <Check size={12} /> This student will be linked to this guardian as their primary ward.
+                                                        <Check size={12} /> This {L.studentLower} will be linked to this guardian as their primary ward.
                                                     </div>
                                                 </div>
                                             );
@@ -3260,18 +3357,57 @@ export default function StudentsPage() {
                                 {/* Step 3: Fee Structure Header Card */}
                                 <div style={{ padding: '12px 14px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <div>
-                                        <div style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748B', fontWeight: 600 }}>Enrolled Course</div>
+                                        <div style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748B', fontWeight: 600 }}>Enrolled {L.course}</div>
                                         <div style={{ fontSize: '14px', fontWeight: 700, color: '#1E293B', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                             <BookOpen size={15} color="#4F46E5" />
                                             {courses?.find(c => c.courseId === form.courseId)?.title || 'General Admission / Custom'}
                                         </div>
                                     </div>
                                     <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748B', fontWeight: 600 }}>Standard Tuition Fee</div>
+                                        <div style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748B', fontWeight: 600 }}>Standard {L.tuitionFee}</div>
                                         <div style={{ fontSize: '15px', fontWeight: 700, color: '#4F46E5' }}>
                                             ₹{feePlanForm.courseFee.toLocaleString('en-IN')}
                                         </div>
                                     </div>
+                                </div>
+
+                                {/* Fee Plan Selection (adds selected plan value to Course Fee) */}
+                                <div>
+                                    <label className="cs-label" style={{ marginBottom: '6px', display: 'block' }}>
+                                        Select Fee Plan (Optional — adds plan value to {L.course} Fee)
+                                    </label>
+                                    <select
+                                        className="cs-input"
+                                        value={feePlanForm.feePlanId}
+                                        onChange={e => {
+                                            const planId = e.target.value;
+                                            const plan = feeStructure?.feePlans?.find(p => p.planId === planId);
+                                            const planAmount = getFeePlanTotal(plan);
+                                            setFeePlanForm(prev => {
+                                                const nextCourseFee = prev.baseCourseFee + planAmount;
+                                                const nextFinalFee = Math.max(0, nextCourseFee - prev.discountAmount);
+                                                const insts = calculateInstallments(nextFinalFee, prev.installmentCount, prev.installmentFrequency);
+                                                return {
+                                                    ...prev,
+                                                    feePlanId: planId,
+                                                    courseFee: nextCourseFee,
+                                                    finalFee: nextFinalFee,
+                                                    installments: insts,
+                                                    installmentCount: insts.length,
+                                                    initialPaymentAmount: insts.length > 0 ? String(insts[0].amount) : String(nextFinalFee),
+                                                };
+                                            });
+                                        }}
+                                    >
+                                        <option value="">None (Standard {L.course} Fee: ₹{feePlanForm.baseCourseFee.toLocaleString('en-IN')})</option>
+                                        {(feeStructure?.feePlans ?? [])
+                                            .filter(p => p.isActive !== false && (!p.courseId || p.courseId === form.courseId) && (!p.branchId || !form.branchId || p.branchId === form.branchId))
+                                            .map(p => (
+                                                <option key={p.planId} value={p.planId}>
+                                                    {p.name} (+₹{getFeePlanTotal(p).toLocaleString('en-IN')})
+                                                </option>
+                                            ))}
+                                    </select>
                                 </div>
 
                                 {/* Payment Plan Options: One-Time vs Installment */}
@@ -3294,7 +3430,7 @@ export default function StudentsPage() {
                                             />
                                             <div>
                                                 <div style={{ fontSize: '13px', fontWeight: 600, color: '#1E293B' }}>One-Time Payment</div>
-                                                <div style={{ fontSize: '11px', color: '#64748B' }}>Pay full course fee in a single invoice</div>
+                                                <div style={{ fontSize: '11px', color: '#64748B' }}>Pay full {L.courseLower} fee in a single invoice</div>
                                             </div>
                                         </label>
 
@@ -3317,7 +3453,7 @@ export default function StudentsPage() {
                                             />
                                             <div>
                                                 <div style={{ fontSize: '13px', fontWeight: 600, color: '#1E293B' }}>Installment Payment</div>
-                                                <div style={{ fontSize: '11px', color: '#64748B' }}>Split course fee into scheduled installments</div>
+                                                <div style={{ fontSize: '11px', color: '#64748B' }}>Split {L.courseLower} fee into scheduled installments</div>
                                             </div>
                                         </label>
                                     </div>
@@ -3326,7 +3462,7 @@ export default function StudentsPage() {
                                 {/* Fee & Discount Breakdown */}
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                                     <div>
-                                        <label className="cs-label">Course Fee (₹)</label>
+                                        <label className="cs-label">{L.course} Fee (₹)</label>
                                         <input
                                             className="cs-input"
                                             type="number"
@@ -3564,8 +3700,8 @@ export default function StudentsPage() {
                                                                     className="cs-input"
                                                                     type="date"
                                                                     min={registrationPeriod()?.startDate ?? undefined}
-                                                                max={registrationPeriod()?.lastDueDate ?? undefined}
-                                                                value={inst.dueDate}
+                                                                    max={registrationPeriod()?.lastDueDate ?? undefined}
+                                                                    value={inst.dueDate}
                                                                     onChange={e => {
                                                                         const val = e.target.value;
                                                                         setFeePlanForm(prev => ({
@@ -3756,9 +3892,9 @@ export default function StudentsPage() {
             {/* Student Profile Modal */}
             {viewingStudent && (
                 <Modal
-                    title={`Student Profile: ${viewingStudent.firstName} ${viewingStudent.lastName}`}
+                    title={`${L.student} Profile: ${viewingStudent.firstName} ${viewingStudent.lastName}`}
                     onClose={() => { setViewingStudent(null); setShowAddCourse(false); setAddCourseError(null); setAddCourseSuccess(null); }}
-                    maxWidth="840px"
+                    maxWidth="1040px"
                     style={{ padding: '22px 26px', maxHeight: '90vh', overflowY: 'auto' }}
                 >
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -3955,7 +4091,7 @@ export default function StudentsPage() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                 <BookOpen size={18} color="var(--cs-primary)" />
                                 <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)', margin: 0 }}>
-                                    Enrolled Courses & Batches
+                                    Enrolled {L.courses} &amp; {L.batches}
                                 </h3>
                                 <span style={{
                                     fontSize: '11.5px',
@@ -3998,7 +4134,7 @@ export default function StudentsPage() {
                                         borderRadius: '8px'
                                     }}
                                 >
-                                    <Plus size={14} /> Add Course
+                                    <Plus size={14} /> Add {L.course}
                                 </button>
                             )}
                         </div>
@@ -4221,7 +4357,7 @@ export default function StudentsPage() {
                         {profileData?.enrollments && profileData.enrollments.length > 0 && (
                             <div style={{ display: 'flex', gap: '6px', marginBottom: '2px', flexWrap: 'wrap' }}>
                                 {[
-                                    { key: 'all', label: 'All Courses', count: profileData.enrollments.length },
+                                    { key: 'all', label: `All ${L.courses}`, count: profileData.enrollments.length },
                                     { key: 'active', label: 'Active', count: profileData.enrollments.filter(e => ['enrolled', 'confirmed', 'active', 'approved'].includes(e.status?.toLowerCase())).length },
                                     { key: 'completed', label: 'Completed', count: profileData.enrollments.filter(e => e.status?.toLowerCase() === 'completed').length },
                                     { key: 'transferred', label: 'Transferred', count: profileData.enrollments.filter(e => e.status?.toLowerCase() === 'transferred').length }
@@ -4271,22 +4407,22 @@ export default function StudentsPage() {
                                 <div style={{ textAlign: 'center', padding: '36px 20px', color: 'var(--cs-text-muted)' }}>
                                     <GraduationCap size={32} style={{ margin: '0 auto 10px auto', opacity: 0.4 }} />
                                     <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--cs-text-secondary)' }}>
-                                        No courses enrolled yet
+                                        No {L.coursesLower} enrolled yet
                                     </div>
                                     <p style={{ fontSize: '12px', margin: '4px 0 14px 0' }}>
-                                        Click &quot;Add Course&quot; above to enroll this student into their first or additional course.
+                                        Click &quot;Add {L.course}&quot; above to enroll this {L.studentLower} into their first or additional {L.courseLower}.
                                     </p>
                                 </div>
                             ) : (
-                                <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                                <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', tableLayout: 'auto' }}>
                                     <thead>
                                         <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)', textAlign: 'left' }}>
-                                            <th style={{ padding: '10px 16px', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Course</th>
-                                            <th style={{ padding: '10px 14px', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Branch & Batch</th>
-                                            <th style={{ padding: '10px 14px', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Academic Progress & Result</th>
-                                            <th style={{ padding: '10px 14px', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Fee</th>
-                                            <th style={{ padding: '10px 14px', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', textAlign: 'center' }}>Status</th>
-                                            <th style={{ padding: '10px 16px', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', textAlign: 'center' }}>Actions</th>
+                                            <th style={{ padding: '10px 12px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>{L.course}</th>
+                                            <th style={{ padding: '10px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Branch &amp; {L.batch}</th>
+                                            <th style={{ padding: '10px 10px', width: '160px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Progress &amp; Result</th>
+                                            <th style={{ padding: '10px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', whiteSpace: 'nowrap' }}>Fee</th>
+                                            <th style={{ padding: '10px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', textAlign: 'center' }}>Status</th>
+                                            <th style={{ padding: '10px 12px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', textAlign: 'center' }}>Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -4298,193 +4434,133 @@ export default function StudentsPage() {
                                                 return true;
                                             })
                                             .map(enr => {
-                                            const stCfg = enrollmentStatusConfig[enr.status.toLowerCase()] || {
-                                                label: enr.status,
-                                                bg: 'var(--cs-surface-2)',
-                                                color: 'var(--cs-text-secondary)',
-                                                border: 'var(--cs-border)'
-                                            };
-                                            const isActive = ['enrolled', 'confirmed', 'active', 'approved'].includes(enr.status.toLowerCase());
-                                            const isTransferred = enr.status.toLowerCase() === 'transferred';
-                                            const isComp = enr.status.toLowerCase() === 'completed';
-                                            const prog = enr.academicProgress;
+                                                const stCfg = enrollmentStatusConfig[enr.status.toLowerCase()] || {
+                                                    label: enr.status,
+                                                    bg: 'var(--cs-surface-2)',
+                                                    color: 'var(--cs-text-secondary)',
+                                                    border: 'var(--cs-border)'
+                                                };
+                                                const isActive = ['enrolled', 'confirmed', 'active', 'approved'].includes(enr.status.toLowerCase());
+                                                const isTransferred = enr.status.toLowerCase() === 'transferred';
+                                                const isComp = enr.status.toLowerCase() === 'completed';
+                                                const prog = enr.academicProgress;
 
-                                            return (
-                                                <tr key={enr.enrollmentId} style={{ borderBottom: '1px solid var(--cs-border)' }}>
-                                                    <td style={{ padding: '12px 16px', verticalAlign: 'middle' }}>
-                                                        <div style={{ fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                                                            {enr.courseTitle}
-                                                        </div>
-                                                        <code style={{ fontSize: '10.5px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--cs-border)' }}>
-                                                            {enr.courseCode}
-                                                        </code>
-                                                        {enr.subjects && enr.subjects.length > 0 && (
-                                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
-                                                                {enr.subjects.map(sub => {
-                                                                    const isWithdrawn = sub.status === 'withdrawn';
-                                                                    return (
-                                                                        <span
-                                                                            key={sub.enrollmentSubjectId}
-                                                                            style={{
-                                                                                display: 'inline-flex',
-                                                                                alignItems: 'center',
-                                                                                gap: '4px',
-                                                                                fontSize: '10.5px',
-                                                                                fontWeight: 600,
-                                                                                padding: '2px 6px',
-                                                                                borderRadius: '5px',
-                                                                                background: isWithdrawn ? '#FEF2F2' : '#EEF2FF',
-                                                                                color: isWithdrawn ? '#B91C1C' : '#4338CA',
-                                                                                border: `1px solid ${isWithdrawn ? '#FECACA' : '#C7D2FE'}`,
-                                                                                textDecoration: isWithdrawn ? 'line-through' : 'none',
-                                                                            }}
-                                                                            title={isWithdrawn ? `Withdrawn: ${sub.withdrawalReason || ''}` : `${sub.subjectName} (${formatMoney(sub.subjectFee)})`}
-                                                                        >
-                                                                            {sub.subjectName}{sub.subjectFee > 0 ? ` · ${formatMoney(sub.subjectFee)}` : ''}
-                                                                            {!isWithdrawn && isActive && can(session, 'students.write') && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    onClick={() => setWithdrawingSubject({ enrollment: enr, subject: sub })}
-                                                                                    title={`Withdraw ${sub.subjectName}`}
-                                                                                    style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#6366F1', display: 'flex' }}
-                                                                                >
-                                                                                    <X size={10} />
-                                                                                </button>
-                                                                            )}
-                                                                        </span>
-                                                                    );
-                                                                })}
+                                                return (
+                                                    <tr key={enr.enrollmentId} style={{ borderBottom: '1px solid var(--cs-border)' }}>
+                                                        <td style={{ padding: '12px 12px', verticalAlign: 'middle' }}>
+                                                            <div style={{ fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                                                                {enr.courseTitle}
                                                             </div>
-                                                        )}
-                                                    </td>
-                                                    <td style={{ padding: '12px 14px', verticalAlign: 'middle' }}>
-                                                        <div style={{ fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12.5px' }}>
-                                                            {enr.batchName}
-                                                        </div>
-                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '11px', color: 'var(--cs-text-secondary)' }}>
-                                                            <MapPin size={10} color="var(--cs-primary)" />
-                                                            {enr.branchName}
-                                                        </div>
-                                                    </td>
-                                                    {/* Academic Progress & Completion Result */}
-                                                    <td style={{ padding: '12px 14px', verticalAlign: 'middle', minWidth: '170px' }}>
-                                                        {prog ? (
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
-                                                                    {isComp ? (
-                                                                        <span style={{ fontWeight: 700, color: '#15803d', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                            <Award size={12} /> {prog.completionRecord?.finalResult || 'Passed'}
-                                                                        </span>
-                                                                    ) : prog.isEligible ? (
-                                                                        <span style={{ fontWeight: 700, color: '#1d4ed8', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                            <CheckCircle2 size={12} /> Eligible for Review
-                                                                        </span>
-                                                                    ) : (
-                                                                        <span style={{ color: '#64748b', fontWeight: 600 }}>
-                                                                            Progress
-                                                                        </span>
-                                                                    )}
-                                                                    <span style={{ fontWeight: 700, color: isComp ? '#15803d' : '#4f46e5' }}>
-                                                                        {prog.overallProgressPct}%
-                                                                    </span>
+                                                            <code style={{ fontSize: '10.5px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--cs-border)' }}>
+                                                                {enr.courseCode}
+                                                            </code>
+                                                            {enr.subjects && enr.subjects.length > 0 && (
+                                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                                                                    {enr.subjects.map((sub, idx) => {
+                                                                        const isWithdrawn = sub.status === 'withdrawn';
+                                                                        return (
+                                                                            <button
+                                                                                key={sub.enrollmentSubjectId || sub.subjectId || `${sub.subjectName}-${idx}`}
+                                                                                type="button"
+                                                                                onClick={() => setAddingSubjectsFor(enr)}
+                                                                                style={{
+                                                                                    display: 'inline-flex',
+                                                                                    alignItems: 'center',
+                                                                                    gap: '4px',
+                                                                                    fontSize: '11.5px',
+                                                                                    fontWeight: 600,
+                                                                                    padding: '4px 9px',
+                                                                                    borderRadius: '6px',
+                                                                                    border: '1px solid #A7F3D0',
+                                                                                    background: '#ECFDF5',
+                                                                                    color: '#047857',
+                                                                                    cursor: 'pointer'
+                                                                                }}
+                                                                                title={`Add another ${L.subjectLower} to this enrollment`}
+                                                                            >
+                                                                                <Plus size={11} />
+                                                                                {L.subject}
+                                                                            </button>
+                                                                        );
+                                                                    })}
                                                                 </div>
-                                                                <div style={{ width: '100%', height: '5px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
-                                                                    <div style={{
-                                                                        width: `${Math.min(100, prog.overallProgressPct)}%`,
-                                                                        height: '100%',
-                                                                        background: isComp ? '#10b981' : '#6366f1',
-                                                                        borderRadius: '4px'
-                                                                    }} />
-                                                                </div>
-                                                                <div style={{ fontSize: '10.5px', color: '#64748b', display: 'flex', justifyContent: 'space-between', marginTop: '1px' }}>
-                                                                    <span>Att: <b>{prog.attendanceRate}%</b></span>
-                                                                    <span>Tests: <b>{prog.assessmentsCompleted}/{prog.assessmentsTotal}</b></span>
-                                                                </div>
-                                                                {isComp && prog.completionRecord?.completionDate && (
-                                                                    <div style={{ fontSize: '10px', color: '#15803d' }}>
-                                                                        Completed: {formatDate(prog.completionRecord.completionDate)}
+                                                            )}
+                                                        </td>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
+                                                            <div style={{ fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12.5px' }}>
+                                                                {enr.batchName}
+                                                            </div>
+                                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '11px', color: 'var(--cs-text-secondary)' }}>
+                                                                <MapPin size={10} color="var(--cs-primary)" />
+                                                                {enr.branchName}
+                                                            </div>
+                                                        </td>
+                                                        {/* Academic Progress & Completion Result */}
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
+                                                            {prog ? (
+                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
+                                                                        {isComp ? (
+                                                                            <span style={{ fontWeight: 700, color: '#15803d', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                                <Award size={12} /> {prog.completionRecord?.finalResult || 'Passed'}
+                                                                            </span>
+                                                                        ) : prog.isEligible ? (
+                                                                            <span style={{ fontWeight: 700, color: '#1d4ed8', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                                <CheckCircle2 size={12} /> Eligible for Review
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span style={{ color: '#64748b', fontWeight: 600 }}>
+                                                                                Progress
+                                                                            </span>
+                                                                        )}
+                                                                        <span style={{ fontWeight: 700, color: isComp ? '#15803d' : '#4f46e5' }}>
+                                                                            {prog.overallProgressPct}%
+                                                                        </span>
                                                                     </div>
-                                                                )}
-                                                            </div>
-                                                        ) : (
-                                                            <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>—</span>
-                                                        )}
-                                                    </td>
-                                                    <td style={{ padding: '12px 14px', verticalAlign: 'middle', fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12.5px' }}>
-                                                        {enr.tuitionAmount > 0 ? formatMoney(enr.tuitionAmount) : '—'}
-                                                    </td>
-                                                    <td style={{ padding: '12px 14px', verticalAlign: 'middle', textAlign: 'center' }}>
-                                                        <span style={{
-                                                            fontSize: '11px',
-                                                            fontWeight: 600,
-                                                            padding: '3px 8px',
-                                                            borderRadius: '6px',
-                                                            background: stCfg.bg,
-                                                            color: stCfg.color,
-                                                            border: `1px solid ${stCfg.border}`
-                                                        }}>
-                                                            {stCfg.label}
-                                                        </span>
-                                                    </td>
-                                                    <td style={{ padding: '12px 16px', verticalAlign: 'middle', textAlign: 'center' }}>
-                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                                                            {/* Review Progress / View Completion Details button */}
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setReviewingEnrollmentId(enr.enrollmentId)}
-                                                                style={{
-                                                                    display: 'inline-flex',
-                                                                    alignItems: 'center',
-                                                                    gap: '4px',
-                                                                    fontSize: '11.5px',
-                                                                    fontWeight: 600,
-                                                                    padding: '4px 9px',
-                                                                    borderRadius: '6px',
-                                                                    border: '1px solid #c7d2fe',
-                                                                    background: '#eef2ff',
-                                                                    color: '#4338ca',
-                                                                    cursor: 'pointer'
-                                                                }}
-                                                                title="View academic progress and review completion"
-                                                            >
-                                                                <Award size={12} />
-                                                                {isComp ? 'Graduation' : 'Review'}
-                                                            </button>
-
-                                                            {isActive && can(session, 'students.write') && (() => {
-                                                                const courseSubs = courses?.find(c => c.courseId === enr.courseId)?.subjects ?? [];
-                                                                const activeIds = new Set((enr.subjects ?? []).filter(s => s.status === 'active').map(s => s.subjectId));
-                                                                const hasRemaining = courseSubs.some(s => !activeIds.has(s.subjectId));
-                                                                if (!hasRemaining) return null;
-                                                                return (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setAddingSubjectsFor(enr)}
-                                                                        style={{
-                                                                            display: 'inline-flex',
-                                                                            alignItems: 'center',
-                                                                            gap: '4px',
-                                                                            fontSize: '11.5px',
-                                                                            fontWeight: 600,
-                                                                            padding: '4px 9px',
-                                                                            borderRadius: '6px',
-                                                                            border: '1px solid #A7F3D0',
-                                                                            background: '#ECFDF5',
-                                                                            color: '#047857',
-                                                                            cursor: 'pointer'
-                                                                        }}
-                                                                        title="Add another subject to this enrollment"
-                                                                    >
-                                                                        <Plus size={11} />
-                                                                        Subject
-                                                                    </button>
-                                                                );
-                                                            })()}
-
-                                                            {isActive && can(session, 'students.write') && (
+                                                                    <div style={{ width: '100%', height: '5px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
+                                                                        <div style={{
+                                                                            width: `${Math.min(100, prog.overallProgressPct)}%`,
+                                                                            height: '100%',
+                                                                            background: isComp ? '#10b981' : '#6366f1',
+                                                                            borderRadius: '4px'
+                                                                        }} />
+                                                                    </div>
+                                                                    <div style={{ fontSize: '10.5px', color: '#64748b', display: 'flex', justifyContent: 'space-between', marginTop: '1px' }}>
+                                                                        <span>Att: <b>{prog.attendanceRate}%</b></span>
+                                                                        <span>{L.exams}: <b>{prog.assessmentsCompleted}/{prog.assessmentsTotal}</b></span>
+                                                                    </div>
+                                                                    {isComp && prog.completionRecord?.completionDate && (
+                                                                        <div style={{ fontSize: '10px', color: '#15803d' }}>
+                                                                            Completed: {formatDate(prog.completionRecord.completionDate)}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            ) : (
+                                                                <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>—</span>
+                                                            )}
+                                                        </td>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle', fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12.5px', whiteSpace: 'nowrap' }}>
+                                                            {enr.tuitionAmount > 0 ? formatMoney(enr.tuitionAmount) : '—'}
+                                                        </td>
+                                                        <td style={{ padding: '12px 10px', verticalAlign: 'middle', textAlign: 'center' }}>
+                                                            <span style={{
+                                                                fontSize: '11px',
+                                                                fontWeight: 600,
+                                                                padding: '3px 8px',
+                                                                borderRadius: '6px',
+                                                                background: stCfg.bg,
+                                                                color: stCfg.color,
+                                                                border: `1px solid ${stCfg.border}`
+                                                            }}>
+                                                                {stCfg.label}
+                                                            </span>
+                                                        </td>
+                                                        <td style={{ padding: '12px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                                                {/* Review Progress / View Completion Details button */}
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => openTransferModal(enr)}
+                                                                    onClick={() => setReviewingEnrollmentId(enr.enrollmentId)}
                                                                     style={{
                                                                         display: 'inline-flex',
                                                                         alignItems: 'center',
@@ -4493,232 +4569,257 @@ export default function StudentsPage() {
                                                                         fontWeight: 600,
                                                                         padding: '4px 9px',
                                                                         borderRadius: '6px',
-                                                                        border: '1px solid #fed7aa',
-                                                                        background: '#fff7ed',
-                                                                        color: '#c2410c',
+                                                                        border: '1px solid #c7d2fe',
+                                                                        background: '#eef2ff',
+                                                                        color: '#4338ca',
                                                                         cursor: 'pointer'
                                                                     }}
-                                                                    title="Transfer course or batch"
+                                                                    title="View academic progress and review completion"
                                                                 >
-                                                                    <ArrowRightLeft size={11} />
-                                                                    Transfer
+                                                                    <Award size={12} />
+                                                                    {isComp ? 'Graduation' : 'Review'}
                                                                 </button>
-                                                            )}
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })}
+
+                                                                {isActive && can(session, 'students.write') && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => openTransferModal(enr)}
+                                                                        style={{
+                                                                            display: 'inline-flex',
+                                                                            alignItems: 'center',
+                                                                            gap: '4px',
+                                                                            fontSize: '11.5px',
+                                                                            fontWeight: 600,
+                                                                            padding: '4px 9px',
+                                                                            borderRadius: '6px',
+                                                                            border: '1px solid #fed7aa',
+                                                                            background: '#fff7ed',
+                                                                            color: '#c2410c',
+                                                                            cursor: 'pointer'
+                                                                        }}
+                                                                        title={`Transfer ${L.courseLower} or ${L.batchLower}`}
+                                                                    >
+                                                                        <ArrowRightLeft size={11} />
+                                                                        Transfer
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
                                     </tbody>
                                 </table>
                             )}
                         </div>
 
                         {/* Course Transfer History Section */}
-                        {profileData?.transfers && profileData.transfers.length > 0 && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '6px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        <ArrowRightLeft size={17} color="var(--cs-primary)" />
-                                        <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)', margin: 0 }}>
-                                            Course Transfer History
-                                        </h3>
-                                        <span style={{
-                                            fontSize: '11.5px',
-                                            fontWeight: 700,
-                                            padding: '2px 8px',
-                                            borderRadius: '12px',
-                                            background: 'rgba(79, 70, 229, 0.1)',
-                                            color: '#4F46E5'
-                                        }}>
-                                            {profileData.transfers.length} {profileData.transfers.length === 1 ? 'Transfer' : 'Transfers'}
+                        {
+                            profileData?.transfers && profileData.transfers.length > 0 && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '6px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <ArrowRightLeft size={17} color="var(--cs-primary)" />
+                                            <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)', margin: 0 }}>
+                                                {L.course} Transfer History
+                                            </h3>
+                                            <span style={{
+                                                fontSize: '11.5px',
+                                                fontWeight: 700,
+                                                padding: '2px 8px',
+                                                borderRadius: '12px',
+                                                background: 'rgba(79, 70, 229, 0.1)',
+                                                color: '#4F46E5'
+                                            }}>
+                                                {profileData.transfers.length} {profileData.transfers.length === 1 ? 'Transfer' : 'Transfers'}
+                                            </span>
+                                        </div>
+                                        <span style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>
+                                            Audit-verified academic &amp; fee records
                                         </span>
                                     </div>
-                                    <span style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>
-                                        Audit-verified academic &amp; fee records
-                                    </span>
-                                </div>
 
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                    {profileData.transfers.map(tr => (
-                                        <div
-                                            key={tr.transferId}
-                                            style={{
-                                                background: 'var(--cs-surface-1)',
-                                                border: '1px solid var(--cs-border)',
-                                                borderRadius: '12px',
-                                                padding: '14px 16px',
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                gap: '12px',
-                                                boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
-                                            }}
-                                        >
-                                            {/* Header Bar */}
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
-                                                    <span style={{ fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                                                        Transfer Date: {formatDate(tr.transferDate)}
-                                                    </span>
-                                                    <span style={{ color: 'var(--cs-text-muted)' }}>•</span>
-                                                    <span style={{ color: 'var(--cs-text-secondary)' }}>
-                                                        Reason: <strong style={{ color: 'var(--cs-text-primary)' }}>{tr.transferReason}</strong>
-                                                    </span>
-                                                </div>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                    <span className={`badge ${tr.creditStatus ? CREDIT_STATUS[tr.creditStatus]?.badge : 'badge-secondary'}`}>
-                                                        {tr.creditStatus ? CREDIT_STATUS[tr.creditStatus]?.label : (tr.selectedCreditOption === 'not_allowed' ? 'Credit: Not Allowed' : 'Credit: Allowed & Adjusted')}
-                                                    </span>
-                                                    {tr.feePlanStatus && <span className={`badge ${PLAN_STATUS[tr.feePlanStatus]?.badge}`}>{PLAN_STATUS[tr.feePlanStatus]?.label}</span>}
-                                                    <span style={{
-                                                        fontSize: '11px',
-                                                        fontWeight: 700,
-                                                        padding: '3px 10px',
-                                                        borderRadius: '12px',
-                                                        background: '#F3E8FF',
-                                                        color: '#7E22CE',
-                                                        border: '1px solid #D8B4FE'
-                                                    }}>
-                                                        {tr.transferStatus || 'Transferred'}
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            {/* Academic & Fee Transfer Details Comparison Grid */}
-                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '12px', alignItems: 'center' }}>
-                                                {/* Previous Course (From) */}
-                                                <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '10px', padding: '12px 14px' }}>
-                                                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#991B1B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                                                        Previous Course (From)
-                                                    </div>
-                                                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#1F2937', marginTop: '3px' }}>
-                                                        {tr.fromCourseTitle}
-                                                    </div>
-                                                    <div style={{ fontSize: '11.5px', color: '#4B5563', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                        <MapPin size={11} color="#EF4444" />
-                                                        {tr.fromBranchName} • {tr.fromBatchName}
-                                                    </div>
-
-                                                    {/* Previous Course Fee Details */}
-                                                    <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #FCA5A5', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', fontSize: '11px' }}>
-                                                        <div>
-                                                            <div style={{ color: '#7F1D1D' }}>Fee</div>
-                                                            <div style={{ fontWeight: 700, color: '#1F2937' }}>₹{(tr.previousFeeDetails.totalFee || 0).toLocaleString('en-IN')}</div>
-                                                        </div>
-                                                        <div>
-                                                            <div style={{ color: '#7F1D1D' }}>Paid</div>
-                                                            <div style={{ fontWeight: 700, color: '#15803D' }}>₹{(tr.previousFeeDetails.paidAmount || 0).toLocaleString('en-IN')}</div>
-                                                        </div>
-                                                        <div>
-                                                            <div style={{ color: '#7F1D1D' }}>Available Credit</div>
-                                                            <div style={{ fontWeight: 700, color: '#1E40AF' }}>₹{(tr.availableCredit ?? tr.previousFeeDetails.availableCredit ?? 0).toLocaleString('en-IN')}</div>
-                                                        </div>
-                                                        <div>
-                                                            <div style={{ color: '#7F1D1D' }}>Outstanding</div>
-                                                            <div style={{ fontWeight: 700, color: tr.previousFeeDetails.outstandingAmount > 0 ? '#DC2626' : '#1F2937' }}>
-                                                                {tr.previousFeeDetails.outstandingAmount > 0
-                                                                    ? (tr.previousFeeDetails.waiveOldOutstanding ? '₹0 (Waived)' : `₹${(tr.previousFeeDetails.outstandingAmount).toLocaleString('en-IN')}`)
-                                                                    : '₹0'}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-
-                                                {/* Arrow Separator */}
-                                                <div style={{ color: 'var(--cs-primary)', display: 'flex', justifyContent: 'center' }}>
-                                                    <ArrowRight size={22} />
-                                                </div>
-
-                                                {/* New Destination Course (To) */}
-                                                <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: '10px', padding: '12px 14px' }}>
-                                                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                                                        New Destination Course (To)
-                                                    </div>
-                                                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#1F2937', marginTop: '3px' }}>
-                                                        {tr.toCourseTitle}
-                                                    </div>
-                                                    <div style={{ fontSize: '11.5px', color: '#4B5563', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                        <MapPin size={11} color="#16A34A" />
-                                                        {tr.toBranchName} • {tr.toBatchName}
-                                                    </div>
-
-                                                    {/* New Course Fee Details */}
-                                                    <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #86EFAC', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', fontSize: '11px' }}>
-                                                        <div>
-                                                            <div style={{ color: '#14532D' }}>New Fee</div>
-                                                            <div style={{ fontWeight: 700, color: '#1F2937' }}>₹{(tr.newFeeDetails.newCourseFee || 0).toLocaleString('en-IN')}</div>
-                                                        </div>
-                                                        <div>
-                                                            <div style={{ color: '#14532D' }}>Approved Credit</div>
-                                                            <div style={{ fontWeight: 700, color: (tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment) > 0 ? '#15803D' : '#6B7280' }}>
-                                                                {(tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment) > 0
-                                                                    ? `-₹${(tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment).toLocaleString('en-IN')}`
-                                                                    : '₹0 (None)'}
-                                                            </div>
-                                                        </div>
-                                                        <div>
-                                                            <div style={{ color: '#14532D' }}>Final Payable</div>
-                                                            <div style={{ fontWeight: 800, color: '#7E22CE' }}>
-                                                                ₹{((tr.finalPayableAmount !== undefined ? tr.finalPayableAmount : tr.newFeeDetails.finalPayableAmount) || 0).toLocaleString('en-IN')}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            {/* Credit Adjustment Outcome Banner */}
-                                            <div style={{
-                                                fontSize: '11.5px',
-                                                padding: '8px 12px',
-                                                borderRadius: '8px',
-                                                background: tr.selectedCreditOption === 'not_allowed' ? '#F8FAFC' : '#F0FDF4',
-                                                border: tr.selectedCreditOption === 'not_allowed' ? '1px solid #E2E8F0' : '1px solid #DCFCE7',
-                                                color: tr.selectedCreditOption === 'not_allowed' ? '#475569' : '#166534',
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                gap: '8px'
-                                            }}>
-                                                <DollarSign size={14} style={{ flexShrink: 0 }} />
-                                                <span>
-                                                    {tr.creditStatus === 'pending_review' ? (
-                                                        <><strong>Awaiting Finance:</strong> the unused fee of {tr.fromCourseTitle} is under review. The new course fee plan follows.</>
-                                                    ) : tr.feePlanStatus === 'pending' ? (
-                                                        <><strong>Awaiting Finance:</strong> the fee plan of {tr.toCourseTitle} has not been created yet.</>
-                                                    ) : tr.feePlanStatus === 'carried_over' ? (
-                                                        <><strong>Same course:</strong> the fee plan and payments moved with the student.</>
-                                                    ) : tr.selectedCreditOption === 'not_allowed' ? (
-                                                        <>
-                                                            <strong>Credit Not Applied:</strong> Full new course fee of ₹{(tr.newFeeDetails.newCourseFee || 0).toLocaleString('en-IN')} is charged.{(tr.unusedRetainedCredit ?? 0) > 0 && <> ₹{(tr.unusedRetainedCredit ?? 0).toLocaleString('en-IN')} remains in the credit balance.</>}
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <strong>Credit Adjusted:</strong> ₹{(tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment ?? 0).toLocaleString('en-IN')} approved credit deducted from new course fee. Final payable amount: ₹{((tr.finalPayableAmount !== undefined ? tr.finalPayableAmount : tr.newFeeDetails.finalPayableAmount) || 0).toLocaleString('en-IN')}.
-                                                        </>
-                                                    )}
-                                                </span>
-                                            </div>
-
-                                            {/* Notes / Waiver Details */}
-                                            {(tr.remarks || tr.previousFeeDetails.waiverReason) && (
-                                                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '7px 12px', borderRadius: '6px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                                                    {tr.previousFeeDetails.waiverReason && (
-                                                        <span>
-                                                            <strong>Dues Waiver:</strong> {tr.previousFeeDetails.waiverReason}
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                        {profileData.transfers.map(tr => (
+                                            <div
+                                                key={tr.transferId}
+                                                style={{
+                                                    background: 'var(--cs-surface-1)',
+                                                    border: '1px solid var(--cs-border)',
+                                                    borderRadius: '12px',
+                                                    padding: '14px 16px',
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    gap: '12px',
+                                                    boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                                                }}
+                                            >
+                                                {/* Header Bar */}
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
+                                                        <span style={{ fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                                                            Transfer Date: {formatDate(tr.transferDate)}
                                                         </span>
-                                                    )}
-                                                    {tr.previousFeeDetails.waiverReason && tr.remarks && <span>•</span>}
-                                                    {tr.remarks && (
-                                                        <span>
-                                                            <strong>Remarks:</strong> {tr.remarks}
+                                                        <span style={{ color: 'var(--cs-text-muted)' }}>•</span>
+                                                        <span style={{ color: 'var(--cs-text-secondary)' }}>
+                                                            Reason: <strong style={{ color: 'var(--cs-text-primary)' }}>{tr.transferReason}</strong>
                                                         </span>
-                                                    )}
+                                                    </div>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                        <span className={`badge ${tr.creditStatus ? CREDIT_STATUS[tr.creditStatus]?.badge : 'badge-secondary'}`}>
+                                                            {tr.creditStatus ? CREDIT_STATUS[tr.creditStatus]?.label : (tr.selectedCreditOption === 'not_allowed' ? 'Credit: Not Allowed' : 'Credit: Allowed & Adjusted')}
+                                                        </span>
+                                                        {tr.feePlanStatus && <span className={`badge ${PLAN_STATUS[tr.feePlanStatus]?.badge}`}>{PLAN_STATUS[tr.feePlanStatus]?.label}</span>}
+                                                        <span style={{
+                                                            fontSize: '11px',
+                                                            fontWeight: 700,
+                                                            padding: '3px 10px',
+                                                            borderRadius: '12px',
+                                                            background: '#F3E8FF',
+                                                            color: '#7E22CE',
+                                                            border: '1px solid #D8B4FE'
+                                                        }}>
+                                                            {tr.transferStatus || 'Transferred'}
+                                                        </span>
+                                                    </div>
                                                 </div>
-                                            )}
-                                        </div>
-                                    ))}
+
+                                                {/* Academic & Fee Transfer Details Comparison Grid */}
+                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '12px', alignItems: 'center' }}>
+                                                    {/* Previous Course (From) */}
+                                                    <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '10px', padding: '12px 14px' }}>
+                                                        <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#991B1B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                                            Previous Course (From)
+                                                        </div>
+                                                        <div style={{ fontSize: '14px', fontWeight: 700, color: '#1F2937', marginTop: '3px' }}>
+                                                            {tr.fromCourseTitle}
+                                                        </div>
+                                                        <div style={{ fontSize: '11.5px', color: '#4B5563', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                            <MapPin size={11} color="#EF4444" />
+                                                            {tr.fromBranchName} • {tr.fromBatchName}
+                                                        </div>
+
+                                                        {/* Previous Course Fee Details */}
+                                                        <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #FCA5A5', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', fontSize: '11px' }}>
+                                                            <div>
+                                                                <div style={{ color: '#7F1D1D' }}>Fee</div>
+                                                                <div style={{ fontWeight: 700, color: '#1F2937' }}>₹{(tr.previousFeeDetails.totalFee || 0).toLocaleString('en-IN')}</div>
+                                                            </div>
+                                                            <div>
+                                                                <div style={{ color: '#7F1D1D' }}>Paid</div>
+                                                                <div style={{ fontWeight: 700, color: '#15803D' }}>₹{(tr.previousFeeDetails.paidAmount || 0).toLocaleString('en-IN')}</div>
+                                                            </div>
+                                                            <div>
+                                                                <div style={{ color: '#7F1D1D' }}>Available Credit</div>
+                                                                <div style={{ fontWeight: 700, color: '#1E40AF' }}>₹{(tr.availableCredit ?? tr.previousFeeDetails.availableCredit ?? 0).toLocaleString('en-IN')}</div>
+                                                            </div>
+                                                            <div>
+                                                                <div style={{ color: '#7F1D1D' }}>Outstanding</div>
+                                                                <div style={{ fontWeight: 700, color: tr.previousFeeDetails.outstandingAmount > 0 ? '#DC2626' : '#1F2937' }}>
+                                                                    {tr.previousFeeDetails.outstandingAmount > 0
+                                                                        ? (tr.previousFeeDetails.waiveOldOutstanding ? '₹0 (Waived)' : `₹${(tr.previousFeeDetails.outstandingAmount).toLocaleString('en-IN')}`)
+                                                                        : '₹0'}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Arrow Separator */}
+                                                    <div style={{ color: 'var(--cs-primary)', display: 'flex', justifyContent: 'center' }}>
+                                                        <ArrowRight size={22} />
+                                                    </div>
+
+                                                    {/* New Destination Course (To) */}
+                                                    <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: '10px', padding: '12px 14px' }}>
+                                                        <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                                            New Destination {L.course} (To)
+                                                        </div>
+                                                        <div style={{ fontSize: '14px', fontWeight: 700, color: '#1F2937', marginTop: '3px' }}>
+                                                            {tr.toCourseTitle}
+                                                        </div>
+                                                        <div style={{ fontSize: '11.5px', color: '#4B5563', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                            <MapPin size={11} color="#16A34A" />
+                                                            {tr.toBranchName} • {tr.toBatchName}
+                                                        </div>
+
+                                                        {/* New Course Fee Details */}
+                                                        <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #86EFAC', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', fontSize: '11px' }}>
+                                                            <div>
+                                                                <div style={{ color: '#14532D' }}>New Fee</div>
+                                                                <div style={{ fontWeight: 700, color: '#1F2937' }}>₹{(tr.newFeeDetails.newCourseFee || 0).toLocaleString('en-IN')}</div>
+                                                            </div>
+                                                            <div>
+                                                                <div style={{ color: '#14532D' }}>Approved Credit</div>
+                                                                <div style={{ fontWeight: 700, color: (tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment) > 0 ? '#15803D' : '#6B7280' }}>
+                                                                    {(tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment) > 0
+                                                                        ? `-₹${(tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment).toLocaleString('en-IN')}`
+                                                                        : '₹0 (None)'}
+                                                                </div>
+                                                            </div>
+                                                            <div>
+                                                                <div style={{ color: '#14532D' }}>Final Payable</div>
+                                                                <div style={{ fontWeight: 800, color: '#7E22CE' }}>
+                                                                    ₹{((tr.finalPayableAmount !== undefined ? tr.finalPayableAmount : tr.newFeeDetails.finalPayableAmount) || 0).toLocaleString('en-IN')}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Credit Adjustment Outcome Banner */}
+                                                <div style={{
+                                                    fontSize: '11.5px',
+                                                    padding: '8px 12px',
+                                                    borderRadius: '8px',
+                                                    background: tr.selectedCreditOption === 'not_allowed' ? '#F8FAFC' : '#F0FDF4',
+                                                    border: tr.selectedCreditOption === 'not_allowed' ? '1px solid #E2E8F0' : '1px solid #DCFCE7',
+                                                    color: tr.selectedCreditOption === 'not_allowed' ? '#475569' : '#166534',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '8px'
+                                                }}>
+                                                    <DollarSign size={14} style={{ flexShrink: 0 }} />
+                                                    <span>
+                                                        {tr.creditStatus === 'pending_review' ? (
+                                                            <><strong>Awaiting Finance:</strong> the unused fee of {tr.fromCourseTitle} is under review. The new course fee plan follows.</>
+                                                        ) : tr.feePlanStatus === 'pending' ? (
+                                                            <><strong>Awaiting Finance:</strong> the fee plan of {tr.toCourseTitle} has not been created yet.</>
+                                                        ) : tr.feePlanStatus === 'carried_over' ? (
+                                                            <><strong>Same course:</strong> the fee plan and payments moved with the student.</>
+                                                        ) : tr.selectedCreditOption === 'not_allowed' ? (
+                                                            <>
+                                                                <strong>Credit Not Applied:</strong> Full new course fee of ₹{(tr.newFeeDetails.newCourseFee || 0).toLocaleString('en-IN')} is charged.{(tr.unusedRetainedCredit ?? 0) > 0 && <> ₹{(tr.unusedRetainedCredit ?? 0).toLocaleString('en-IN')} remains in the credit balance.</>}
+                                                            </>
+                                                        ) : (
+                                                            <>
+                                                                <strong>Credit Adjusted:</strong> ₹{(tr.approvedCreditAdjustment ?? tr.newFeeDetails.approvedCreditAdjustment ?? 0).toLocaleString('en-IN')} approved credit deducted from new course fee. Final payable amount: ₹{((tr.finalPayableAmount !== undefined ? tr.finalPayableAmount : tr.newFeeDetails.finalPayableAmount) || 0).toLocaleString('en-IN')}.
+                                                            </>
+                                                        )}
+                                                    </span>
+                                                </div>
+
+                                                {/* Notes / Waiver Details */}
+                                                {(tr.remarks || tr.previousFeeDetails.waiverReason) && (
+                                                    <div style={{ fontSize: '11.5px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '7px 12px', borderRadius: '6px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                                        {tr.previousFeeDetails.waiverReason && (
+                                                            <span>
+                                                                <strong>Dues Waiver:</strong> {tr.previousFeeDetails.waiverReason}
+                                                            </span>
+                                                        )}
+                                                        {tr.previousFeeDetails.waiverReason && tr.remarks && <span>•</span>}
+                                                        {tr.remarks && (
+                                                            <span>
+                                                                <strong>Remarks:</strong> {tr.remarks}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
                                 </div>
-                            </div>
-                        )}
+                            )
+                        }
 
                         {/* Fee Structure, Invoices & Installment Schedule */}
                         <div style={{
@@ -4753,7 +4854,7 @@ export default function StudentsPage() {
                                     padding: '12px 14px',
                                 }}>
                                     <div style={{ fontSize: '11.5px', color: 'var(--cs-text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                                        Total Course Fee
+                                        Total {L.course} Fee
                                     </div>
                                     <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--cs-text-primary)', marginTop: '4px' }}>
                                         ₹{(profileData?.feeSummary?.totalFee ?? 0).toLocaleString('en-IN')}
@@ -4863,492 +4964,598 @@ export default function StudentsPage() {
                                 </div>
                             )}
                         </div>
-                    </div>
-                </Modal>
-            )}
+
+                        <StudentWelcomeKitTab
+                            student={{
+                                studentId: viewingStudent.studentId,
+                                fullName: `${viewingStudent.firstName} ${viewingStudent.lastName}`.trim(),
+                                guardianPhone: viewingStudent.phone ?? undefined,
+                                programId: profileData?.enrollments?.[0]?.courseId,
+                                programName: profileData?.enrollments?.[0]?.courseTitle ?? undefined,
+                                branchId: viewingStudent.branchId ?? undefined,
+                                branchName: viewingStudent.branchName ?? undefined,
+                            }}
+                        />
+                    </div >
+                </Modal >
+            )
+            }
 
             {/* Course Transfer Modal */}
-            {transferringEnrollment && (() => {
-                const destCourse = courses?.find(c => c.courseId === transferForm.destinationCourseId);
-                const destBatch = batches?.find(b => b.batchId === transferForm.destinationBatchId);
-                const sameCourse = transferSameCourse;
-                const stepIndex = ['destination', 'fee_review', 'confirm'].indexOf(transferStep);
+            {
+                transferringEnrollment && (() => {
+                    const destCourse = courses?.find(c => c.courseId === transferForm.destinationCourseId);
+                    const destBatch = batches?.find(b => b.batchId === transferForm.destinationBatchId);
+                    const sameCourse = transferSameCourse;
+                    const stepIndex = ['destination', 'fee_review', 'confirm'].indexOf(transferStep);
 
-                return (
-                    <Modal
-                        title={`Transfer Course — ${viewingStudent?.firstName} ${viewingStudent?.lastName} (${viewingStudent?.enrollmentNumber})`}
-                        onClose={() => { if (!transferSaving) { setTransferringEnrollment(null); } }}
-                        maxWidth="780px"
-                        style={{ padding: '20px 24px' }}
-                    >
-                        {/* Stepper */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--cs-border)' }}>
-                            {['Step 1: Destination & Attendance', 'Step 2: Fees & Credit', 'Step 3: Review & Confirm'].map((label, i) => {
-                                const tone = i < stepIndex ? { bg: '#ECFDF5', fg: '#059669', line: '#A7F3D0', dot: '#059669' } : i === stepIndex ? { bg: '#EEF2FF', fg: '#4F46E5', line: '#C7D2FE', dot: '#4F46E5' } : { bg: '#F1F5F9', fg: '#64748B', line: '#E2E8F0', dot: '#94A3B8' };
-                                return (
-                                    <div key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 12px', borderRadius: '16px', background: tone.bg, color: tone.fg, border: `1px solid ${tone.line}`, fontSize: '12px', fontWeight: 600 }}>
-                                        <span style={{ width: 18, height: 18, borderRadius: '50%', background: tone.dot, color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>{i < stepIndex ? '✓' : i + 1}</span>
-                                        {label}
-                                    </div>
-                                );
-                            })}
-                        </div>
-
-                        {/* STEP 1: Destination & Schedule */}
-                        {transferStep === 'destination' && (
-                            <form onSubmit={handleGoToFeeReview} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                                {/* Current Course Banner */}
-                                <div style={{
-                                    background: 'var(--cs-surface-2)',
-                                    border: '1px solid var(--cs-border)',
-                                    borderRadius: '8px',
-                                    padding: '12px 14px',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    flexWrap: 'wrap',
-                                    gap: '10px'
-                                }}>
-                                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--cs-text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em', width: '100%' }}>
-                                        Current Enrollment (From)
-                                    </div>
-                                    {([
-                                        ['Student ID', viewingStudent?.enrollmentNumber], ['Branch', transferringEnrollment.branchName], ['Course', `${transferringEnrollment.courseTitle} (${transferringEnrollment.courseCode})`],
-                                        ['Batch', transferringEnrollment.batchName], ['Enrollment date', formatDate(transferConsumption?.assessment.enrollmentDate ?? transferringEnrollment.enrolledAt)],
-                                        ['Status', transferringEnrollment.status.charAt(0).toUpperCase() + transferringEnrollment.status.slice(1)],
-                                    ] as Array<[string, string | undefined]>).map(([label, value]) => (
-                                        <div key={label} style={{ flex: '1 1 180px' }}>
-                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{label}</div>
-                                            <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{value ?? '—'}</div>
+                    return (
+                        <Modal
+                            title={`Transfer Course — ${viewingStudent?.firstName} ${viewingStudent?.lastName} (${viewingStudent?.enrollmentNumber})`}
+                            onClose={() => { if (!transferSaving) { setTransferringEnrollment(null); } }}
+                            maxWidth="780px"
+                            style={{ padding: '20px 24px' }}
+                        >
+                            {/* Stepper */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--cs-border)' }}>
+                                {['Step 1: Destination & Attendance', 'Step 2: Fees & Credit', 'Step 3: Review & Confirm'].map((label, i) => {
+                                    const tone = i < stepIndex ? { bg: '#ECFDF5', fg: '#059669', line: '#A7F3D0', dot: '#059669' } : i === stepIndex ? { bg: '#EEF2FF', fg: '#4F46E5', line: '#C7D2FE', dot: '#4F46E5' } : { bg: '#F1F5F9', fg: '#64748B', line: '#E2E8F0', dot: '#94A3B8' };
+                                    return (
+                                        <div key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 12px', borderRadius: '16px', background: tone.bg, color: tone.fg, border: `1px solid ${tone.line}`, fontSize: '12px', fontWeight: 600 }}>
+                                            <span style={{ width: 18, height: 18, borderRadius: '50%', background: tone.dot, color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>{i < stepIndex ? '✓' : i + 1}</span>
+                                            {label}
                                         </div>
-                                    ))}
-                                </div>
+                                    );
+                                })}
+                            </div>
 
-                                {/* Destination Branch & Course */}
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                                    <div>
-                                        <label className="cs-label">Destination Branch <span style={{ color: '#EF4444' }}>*</span></label>
-                                        <select
-                                            className="cs-input"
-                                            value={transferForm.destinationBranchId}
-                                            onChange={e => handleTransferBranchChange(e.target.value)}
-                                            required
-                                        >
-                                            <option value="">Select Branch</option>
-                                            {availableBranchesList.map(br => (
-                                                <option key={br.branchId} value={br.branchId}>{br.name}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="cs-label">Destination Course <span style={{ color: '#EF4444' }}>*</span></label>
-                                        <select
-                                            className="cs-input"
-                                            value={transferForm.destinationCourseId}
-                                            onChange={e => handleTransferCourseChange(e.target.value)}
-                                            required
-                                            disabled={!transferForm.destinationBranchId}
-                                        >
-                                            <option value="">Select Course</option>
-                                            {filterCourses(courses, batches, transferForm.destinationBranchId, transferForm.destinationCourseId).map(c => {
-                                                const isCurrent = c.courseId === transferringEnrollment.courseId;
-                                                const isAlreadyEnrolled = profileData?.enrollments?.some(e =>
-                                                    e.courseId === c.courseId &&
-                                                    e.enrollmentId !== transferringEnrollment.enrollmentId &&
-                                                    ['enrolled', 'confirmed', 'active', 'approved'].includes(e.status?.toLowerCase())
-                                                );
-                                                return (
-                                                    <option key={c.courseId} value={c.courseId} disabled={Boolean(isAlreadyEnrolled)}>
-                                                        {c.title} ({c.code}){isCurrent ? ' — (Current Course)' : isAlreadyEnrolled ? ' — [Already Enrolled]' : ''}
-                                                    </option>
-                                                );
-                                            })}
-                                        </select>
-                                    </div>
-                                </div>
-
-                                {/* Destination Batch & Transfer Date */}
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                                    <div>
-                                        <label className="cs-label">Destination Batch <span style={{ color: '#EF4444' }}>*</span></label>
-                                        <select
-                                            className="cs-input"
-                                            value={transferForm.destinationBatchId}
-                                            onChange={e => handleTransferBatchChange(e.target.value)}
-                                            required
-                                            disabled={!transferForm.destinationCourseId}
-                                        >
-                                            <option value="">Select Batch</option>
-                                            {filterBatches(batches, transferForm.destinationBranchId, transferForm.destinationCourseId).map(b => {
-                                                const isCurrentBatch = b.batchId === transferringEnrollment.batchId;
-                                                const cap = b.capacity || 25;
-                                                const enrCount = b.enrolledCount ?? 0;
-                                                const isFull = cap > 0 && enrCount >= cap && !isCurrentBatch;
-                                                return (
-                                                    <option key={b.batchId} value={b.batchId} disabled={isCurrentBatch || isFull}>
-                                                        {b.name} ({enrCount}/{cap} seats){isCurrentBatch ? ' — (Current Batch)' : isFull ? ' — [Full]' : ''}
-                                                    </option>
-                                                );
-                                            })}
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="cs-label">Transfer Date <span style={{ color: '#EF4444' }}>*</span></label>
-                                        <input
-                                            type="date"
-                                            className="cs-input"
-                                            min={transferConsumption?.assessment.enrollmentDate ?? undefined}
-                                            max={dateInDays()}
-                                            value={transferForm.transferDate}
-                                            onChange={e => setTransferForm(f => ({ ...f, transferDate: e.target.value }))}
-                                            required
-                                        />
-                                    </div>
-                                </div>
-
-                                {/* Transfer Reason & Remarks */}
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                                    <div>
-                                        <label className="cs-label">Transfer Reason <span style={{ color: '#EF4444' }}>*</span></label>
-                                        <select
-                                            className="cs-input"
-                                            value={transferForm.transferReason}
-                                            onChange={e => setTransferForm(f => ({ ...f, transferReason: e.target.value }))}
-                                            required
-                                        >
-                                            <option value="Student Request / Preference">Student Request / Preference</option>
-                                            <option value="Academic Level Progression">Academic Level Progression</option>
-                                            <option value="Schedule / Timetable Conflict">Schedule / Timetable Conflict</option>
-                                            <option value="Branch Relocation / Transfer">Branch Relocation / Transfer</option>
-                                            <option value="Performance / Instructor Recommendation">Performance / Instructor Recommendation</option>
-                                            <option value="Other">Other</option>
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="cs-label">Remarks / Notes</label>
-                                        <input
-                                            type="text"
-                                            className="cs-input"
-                                            placeholder="Optional administrative notes..."
-                                            value={transferForm.remarks}
-                                            onChange={e => setTransferForm(f => ({ ...f, remarks: e.target.value }))}
-                                        />
-                                    </div>
-                                </div>
-
-                                {!sameCourse && transferForm.destinationCourseId && (
-                                    <ConsumptionReview enrollmentId={transferringEnrollment.enrollmentId} until={transferForm.transferDate} currency={currency} onView={setTransferConsumption} />
-                                )}
-
-                                {transferError && (
+                            {/* STEP 1: Destination & Schedule */}
+                            {transferStep === 'destination' && (
+                                <form onSubmit={handleGoToFeeReview} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                    {/* Current Course Banner */}
                                     <div style={{
-                                        padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA',
-                                        color: '#991B1B', fontSize: '12.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '8px'
+                                        background: 'var(--cs-surface-2)',
+                                        border: '1px solid var(--cs-border)',
+                                        borderRadius: '8px',
+                                        padding: '12px 14px',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        flexWrap: 'wrap',
+                                        gap: '10px'
                                     }}>
-                                        <AlertCircle size={16} color="#DC2626" style={{ flexShrink: 0 }} />
-                                        <span>{transferError}</span>
+                                        <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--cs-text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em', width: '100%' }}>
+                                            Current Enrollment (From)
+                                        </div>
+                                        {([
+                                            ['Student ID', viewingStudent?.enrollmentNumber], ['Branch', transferringEnrollment.branchName], ['Course', `${transferringEnrollment.courseTitle} (${transferringEnrollment.courseCode})`],
+                                            ['Batch', transferringEnrollment.batchName], ['Enrollment date', formatDate(transferConsumption?.assessment.enrollmentDate ?? transferringEnrollment.enrolledAt)],
+                                            ['Status', transferringEnrollment.status.charAt(0).toUpperCase() + transferringEnrollment.status.slice(1)],
+                                        ] as Array<[string, string | undefined]>).map(([label, value]) => (
+                                            <div key={label} style={{ flex: '1 1 180px' }}>
+                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{label}</div>
+                                                <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{value ?? '—'}</div>
+                                            </div>
+                                        ))}
                                     </div>
-                                )}
 
-                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setTransferringEnrollment(null)}
-                                        className="btn-secondary"
-                                        style={{ padding: '8px 16px', fontSize: '13px' }}
-                                    >
-                                        Cancel
-                                    </button>
-                                    <button
-                                        type="submit"
-                                        className="btn-primary"
-                                        style={{
-                                            padding: '8px 18px',
-                                            fontSize: '13px',
-                                            fontWeight: 600,
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '6px'
-                                        }}
-                                    >
-                                        Next: Fees &amp; Credit <ArrowRight size={14} />
-                                    </button>
-                                </div>
-                            </form>
-                        )}
+                                    {/* Destination Branch & Course */}
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                        <div>
+                                            <label className="cs-label">Destination Branch <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <select
+                                                className="cs-input"
+                                                value={transferForm.destinationBranchId}
+                                                onChange={e => handleTransferBranchChange(e.target.value)}
+                                                required
+                                            >
+                                                <option value="">Select Branch</option>
+                                                {availableBranchesList.map(br => (
+                                                    <option key={br.branchId} value={br.branchId}>{br.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
 
-                        {/* STEP 2: Fees & credit */}
-                        {transferStep === 'fee_review' && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '10px', alignItems: 'center' }}>
-                                    <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '10px 12px' }}>
-                                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>From (Current)</div>
-                                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#1E293B', marginTop: '2px' }}>{transferringEnrollment.courseTitle}</div>
-                                        <div style={{ fontSize: '11.5px', color: '#64748B' }}>{transferringEnrollment.batchName} • {transferringEnrollment.branchName}</div>
+                                        <div>
+                                            <label className="cs-label">Destination Course <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <select
+                                                className="cs-input"
+                                                value={transferForm.destinationCourseId}
+                                                onChange={e => handleTransferCourseChange(e.target.value)}
+                                                required
+                                                disabled={!transferForm.destinationBranchId}
+                                            >
+                                                <option value="">Select Course</option>
+                                                {filterCourses(courses, batches, transferForm.destinationBranchId, transferForm.destinationCourseId).map(c => {
+                                                    const isCurrent = c.courseId === transferringEnrollment.courseId;
+                                                    const isAlreadyEnrolled = profileData?.enrollments?.some(e =>
+                                                        e.courseId === c.courseId &&
+                                                        e.enrollmentId !== transferringEnrollment.enrollmentId &&
+                                                        ['enrolled', 'confirmed', 'active', 'approved'].includes(e.status?.toLowerCase())
+                                                    );
+                                                    return (
+                                                        <option key={c.courseId} value={c.courseId} disabled={Boolean(isAlreadyEnrolled)}>
+                                                            {c.title} ({c.code}){isCurrent ? ' — (Current Course)' : isAlreadyEnrolled ? ' — [Already Enrolled]' : ''}
+                                                        </option>
+                                                    );
+                                                })}
+                                            </select>
+                                        </div>
                                     </div>
-                                    <ArrowRight size={20} color="#4F46E5" />
-                                    <div style={{ background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '10px 12px' }}>
-                                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#059669', textTransform: 'uppercase' }}>To (Destination)</div>
-                                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#065F46', marginTop: '2px' }}>{destCourse?.title}</div>
-                                        <div style={{ fontSize: '11.5px', color: '#047857' }}>{destBatch?.name} • {availableBranchesList.find(b => b.branchId === transferForm.destinationBranchId)?.name}</div>
-                                    </div>
-                                </div>
-                                <TransferFeeStep view={transferConsumption} sameCourse={sameCourse} currency={currency} canFinance={canFinance} financeNow={transferForm.financeNow}
-                                    onFinanceNow={financeNow => setTransferForm(f => ({ ...f, financeNow }))} form={transferFinance} onChange={p => setTransferFinance(f => ({ ...f, ...p }))}
-                                    dues={transferDues} onDues={d => setTransferForm(f => ({ ...f, waiveOldOutstanding: d.waive, waiverReason: d.reason }))}
-                                    oldOutstanding={sameCourse ? 0 : transferConsumption?.credit?.outstanding ?? transferringEnrollment.outstandingAmount ?? 0}
-                                    tuition={Number(destCourse?.tuitionAmount ?? 0)} courseId={transferForm.destinationCourseId} templates={transferTemplates} period={transferPeriod()} />
-                                {transferStepProblem() && <div style={{ fontSize: '12px', color: '#92400E' }}>{transferStepProblem()}</div>}
-                                {transferError && (
-                                    <div role="alert" style={{
-                                        padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA',
-                                        color: '#991B1B', fontSize: '12.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '8px'
-                                    }}>
-                                        <AlertCircle size={16} color="#DC2626" style={{ flexShrink: 0 }} />
-                                        <span>{transferError}</span>
-                                    </div>
-                                )}
 
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
-                                    <button type="button" onClick={() => { setTransferError(null); setTransferStep('destination'); }} className="btn-secondary" disabled={transferSaving}
-                                        style={{ padding: '8px 16px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                        <ArrowLeft size={14} /> Back to Destination
-                                    </button>
-                                    <div style={{ display: 'flex', gap: '10px' }}>
-                                        <button type="button" onClick={() => setTransferringEnrollment(null)} className="btn-secondary" disabled={transferSaving} style={{ padding: '8px 16px', fontSize: '13px' }}>Cancel</button>
-                                        <button type="button" onClick={reviewTransfer} className="btn-primary" disabled={transferSaving || transferStepProblem() !== null}
-                                            style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                            {transferSaving ? 'Checking…' : <>Review &amp; Transfer <ArrowRight size={14} /></>}
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        )}
+                                    {/* Destination Batch & Transfer Date */}
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                        <div>
+                                            <label className="cs-label">Destination Batch <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <select
+                                                className="cs-input"
+                                                value={transferForm.destinationBatchId}
+                                                onChange={e => handleTransferBatchChange(e.target.value)}
+                                                required
+                                                disabled={!transferForm.destinationCourseId}
+                                            >
+                                                <option value="">Select Batch</option>
+                                                {filterBatches(batches, transferForm.destinationBranchId, transferForm.destinationCourseId).map(b => {
+                                                    const isCurrentBatch = b.batchId === transferringEnrollment.batchId;
+                                                    const cap = b.capacity || 25;
+                                                    const enrCount = b.enrolledCount ?? 0;
+                                                    const isFull = cap > 0 && enrCount >= cap && !isCurrentBatch;
+                                                    return (
+                                                        <option key={b.batchId} value={b.batchId} disabled={isCurrentBatch || isFull}>
+                                                            {b.name} ({enrCount}/{cap} seats){isCurrentBatch ? ' — (Current Batch)' : isFull ? ' — [Full]' : ''}
+                                                        </option>
+                                                    );
+                                                })}
+                                            </select>
+                                        </div>
 
-                        {/* STEP 3: Review & confirm */}
-                        {transferStep === 'confirm' && transferPreview && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                                <TransferSummaryStep preview={transferPreview} currency={currency} studentId={viewingStudent?.enrollmentNumber ?? ''} transferDate={transferForm.transferDate} reason={transferForm.transferReason}
-                                    enrollmentDate={transferConsumption?.assessment.enrollmentDate ?? transferringEnrollment.enrolledAt} paymentMode={transferFinanceNow ? transferFinance.paymentMode : null} />
-                                {transferError && (
-                                    <div role="alert" style={{
-                                        padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA',
-                                        color: '#991B1B', fontSize: '12.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '8px'
-                                    }}>
-                                        <AlertCircle size={16} color="#DC2626" style={{ flexShrink: 0 }} />
-                                        <span>{transferError}</span>
+                                        <div>
+                                            <label className="cs-label">Transfer Date <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <input
+                                                type="date"
+                                                className="cs-input"
+                                                min={transferConsumption?.assessment.enrollmentDate ?? undefined}
+                                                max={dateInDays()}
+                                                value={transferForm.transferDate}
+                                                onChange={e => setTransferForm(f => ({ ...f, transferDate: e.target.value }))}
+                                                required
+                                            />
+                                        </div>
                                     </div>
-                                )}
 
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
-                                    <button type="button" onClick={() => { setTransferError(null); setTransferStep('fee_review'); }} className="btn-secondary" disabled={transferSaving}
-                                        style={{ padding: '8px 16px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                        <ArrowLeft size={14} /> Back to Fees
-                                    </button>
-                                    <div style={{ display: 'flex', gap: '10px' }}>
-                                        <button type="button" onClick={() => setTransferringEnrollment(null)} className="btn-secondary" disabled={transferSaving} style={{ padding: '8px 16px', fontSize: '13px' }}>Cancel</button>
-                                        <button type="button" onClick={confirmAndExecuteTransfer} className="btn-primary" disabled={transferSaving}
-                                            style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#059669', borderColor: '#059669' }}>
-                                            {transferSaving ? 'Processing Transfer…' : <><CheckCircle size={15} /> Confirm &amp; Complete Transfer</>}
-                                        </button>
+                                    {/* Transfer Reason & Remarks */}
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                        <div>
+                                            <label className="cs-label">Transfer Reason <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <select
+                                                className="cs-input"
+                                                value={transferForm.transferReason}
+                                                onChange={e => setTransferForm(f => ({ ...f, transferReason: e.target.value }))}
+                                                required
+                                            >
+                                                <option value="Student Request / Preference">Student Request / Preference</option>
+                                                <option value="Academic Level Progression">Academic Level Progression</option>
+                                                <option value="Student Request / Preference">{L.student} Request / Preference</option>
+                                                <option value="Academic Level Progression">{L.level} Progression</option>
+                                                <option value="Schedule / Timetable Conflict">Schedule / Timetable Conflict</option>
+                                                <option value="Branch Relocation / Transfer">Branch Relocation / Transfer</option>
+                                                <option value="Performance / Instructor Recommendation">Performance / Instructor Recommendation</option>
+                                                <option value="Performance / Instructor Recommendation">Performance / {L.teacher} Recommendation</option>
+                                                <option value="Other">Other</option>
+                                            </select>
+                                        </div>
+
+                                        <div>
+                                            <label className="cs-label">Remarks / Notes</label>
+                                            <input
+                                                type="text"
+                                                className="cs-input"
+                                                placeholder="Optional administrative notes..."
+                                                value={transferForm.remarks}
+                                                onChange={e => setTransferForm(f => ({ ...f, remarks: e.target.value }))}
+                                            />
+                                        </div>
                                     </div>
-                                </div>
-                            </div>
-                        )}
-                    </Modal>
-                );
-            })()}
 
-            {/* Edit Student Modal */}
-            {editingStudent && (
-                <Modal title={`Edit Student: ${editingStudent.firstName} ${editingStudent.lastName}`} onClose={() => setEditingStudent(null)} maxWidth="660px" style={{ padding: '20px 24px' }}>
-                    <form onSubmit={submitEdit} style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
-                        {/* Student Profile Photo Uploader */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                            <div style={{ position: 'relative', width: 44, height: 44, borderRadius: '50%', overflow: 'hidden', background: '#FFFFFF', border: '2px dashed #CBD5E1', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                {editPhotoPreview ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img src={editPhotoPreview} alt="Student preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                ) : (
-                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#94A3B8' }}>
-                                        <Camera size={18} />
-                                    </div>
-                                )}
-                            </div>
+                                    {!sameCourse && transferForm.destinationCourseId && (
+                                        <ConsumptionReview enrollmentId={transferringEnrollment.enrollmentId} until={transferForm.transferDate} currency={currency} onView={setTransferConsumption} />
+                                    )}
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1 }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <label
-                                        className="btn-secondary"
-                                        style={{
-                                            height: '28px',
-                                            padding: '0 10px',
-                                            fontSize: '12px',
-                                            cursor: 'pointer',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '6px',
-                                        }}
-                                    >
-                                        <Upload size={12} /> {editPhotoPreview ? 'Change Photo' : 'Upload Photo'}
-                                        <input
-                                            ref={editFileInputRef}
-                                            type="file"
-                                            accept="image/png,image/jpeg,image/webp"
-                                            style={{ display: 'none' }}
-                                            onChange={handleEditPhotoSelect}
-                                        />
-                                    </label>
-                                    {editPhotoPreview && (
+                                    {transferError && (
+                                        <div style={{
+                                            padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA',
+                                            color: '#991B1B', fontSize: '12.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '8px'
+                                        }}>
+                                            <AlertCircle size={16} color="#DC2626" style={{ flexShrink: 0 }} />
+                                            <span>{transferError}</span>
+                                        </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
                                         <button
                                             type="button"
-                                            className="btn-ghost"
-                                            onClick={handleEditRemovePhoto}
-                                            style={{ height: '28px', padding: '0 6px', fontSize: '11px', color: '#EF4444' }}
+                                            onClick={() => setTransferringEnrollment(null)}
+                                            className="btn-secondary"
+                                            style={{ padding: '8px 16px', fontSize: '13px' }}
                                         >
-                                            Remove
+                                            Cancel
                                         </button>
-                                    )}
-                                </div>
-                                {editPhotoError ? (
-                                    <span style={{ fontSize: '11px', color: '#EF4444', fontWeight: 500 }}>{editPhotoError}</span>
-                                ) : (
-                                    <span style={{ fontSize: '11px', color: '#64748B' }}>
-                                        Profile photo (PNG, JPG, WebP up to 2 MB)
-                                    </span>
-                                )}
-                            </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                            <div>
-                                <label className="cs-label">First Name <span style={{ color: '#EF4444' }}>*</span></label>
-                                <input
-                                    className="cs-input"
-                                    placeholder="First name"
-                                    value={editForm.firstName}
-                                    onChange={handleEditFieldChange('firstName')}
-                                    onBlur={handleEditBlur('firstName')}
-                                    style={getEditInputStyle('firstName')}
-                                />
-                                {editTouched.firstName && editFieldErrors.firstName && (
-                                    <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
-                                        {editFieldErrors.firstName}
-                                    </p>
-                                )}
-                            </div>
-                            <div>
-                                <label className="cs-label">Last Name <span style={{ color: '#EF4444' }}>*</span></label>
-                                <input
-                                    className="cs-input"
-                                    placeholder="Last name"
-                                    value={editForm.lastName}
-                                    onChange={handleEditFieldChange('lastName')}
-                                    onBlur={handleEditBlur('lastName')}
-                                    style={getEditInputStyle('lastName')}
-                                />
-                                {editTouched.lastName && editFieldErrors.lastName && (
-                                    <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
-                                        {editFieldErrors.lastName}
-                                    </p>
-                                )}
-                            </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                            <div>
-                                <label className="cs-label">Email <span style={{ color: '#EF4444' }}>*</span></label>
-                                <input
-                                    className="cs-input"
-                                    type="email"
-                                    placeholder="student@example.com"
-                                    value={editForm.email}
-                                    onChange={handleEditFieldChange('email')}
-                                    onBlur={handleEditBlur('email')}
-                                    style={getEditInputStyle('email')}
-                                />
-                                {editTouched.email && editFieldErrors.email && (
-                                    <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
-                                        {editFieldErrors.email}
-                                    </p>
-                                )}
-                            </div>
-                            <div>
-                                <label className="cs-label">Phone <span style={{ color: '#EF4444' }}>*</span></label>
-                                <CountryPhoneInput
-                                    value={editForm.phone}
-                                    selectedCountry={editCountry}
-                                    onCountryChange={setEditCountry}
-                                    onChange={handleEditPhoneChange}
-                                    onBlur={handleEditBlur('phone')}
-                                    touched={editTouched.phone}
-                                    error={editFieldErrors.phone}
-                                    required={true}
-                                />
-                            </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                            <div>
-                                <label className="cs-label">
-                                    Student ID <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 400 }}>(e.g. STUD-01)</span>
-                                </label>
-                                <input
-                                    className="cs-input"
-                                    value={editForm.enrollmentNumber}
-                                    placeholder="e.g. STUD-01"
-                                    onChange={e => {
-                                        const val = e.target.value.toUpperCase();
-                                        setEditForm(f => ({ ...f, enrollmentNumber: val }));
-                                        if (editTouched.enrollmentNumber) {
-                                            setEditFieldErrors(errs => ({ ...errs, enrollmentNumber: validateField('enrollmentNumber', val) }));
-                                        }
-                                    }}
-                                    onBlur={handleEditBlur('enrollmentNumber')}
-                                    style={getEditInputStyle('enrollmentNumber')}
-                                />
-                                {editTouched.enrollmentNumber && editFieldErrors.enrollmentNumber && (
-                                    <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
-                                        {editFieldErrors.enrollmentNumber}
-                                    </p>
-                                )}
-                            </div>
-                            <div>
-                                <label className="cs-label">Status</label>
-                                <select className="cs-input" value={editForm.status} onChange={handleEditFieldChange('status')}>
-                                    <option value="active">Active</option>
-                                    <option value="on-hold">On-Hold</option>
-                                    <option value="inquiry">Inquiry</option>
-                                    <option value="completed">Completed</option>
-                                    <option value="withdrawn">Withdrawn</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        {!branchScoped && (workspace?.branches.length ?? 0) > 1 ? (
-                            <>
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                                    <div>
-                                        <label className="cs-label">Branch</label>
-                                        <select
-                                            className="cs-input"
-                                            value={editForm.branchId}
-                                            onChange={e => {
-                                                const newBranchId = e.target.value;
-                                                editEnrollmentTouched.current = true;
-                                                setEditForm(f => ({ ...f, branchId: newBranchId, courseId: '', batchId: '' }));
+                                        <button
+                                            type="submit"
+                                            className="btn-primary"
+                                            style={{
+                                                padding: '8px 18px',
+                                                fontSize: '13px',
+                                                fontWeight: 600,
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '6px'
                                             }}
                                         >
-                                            {workspace?.branches.map(b => (
-                                                <option key={b.branchId} value={b.branchId}>
-                                                    {b.name}{b.isPrimary ? ' (Primary)' : ''}
-                                                </option>
-                                            ))}
+                                            Next: Fees &amp; Credit <ArrowRight size={14} />
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+
+                            {/* STEP 2: Fees & credit */}
+                            {transferStep === 'fee_review' && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '10px', alignItems: 'center' }}>
+                                        <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '10px 12px' }}>
+                                            <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>From (Current)</div>
+                                            <div style={{ fontSize: '13px', fontWeight: 700, color: '#1E293B', marginTop: '2px' }}>{transferringEnrollment.courseTitle}</div>
+                                            <div style={{ fontSize: '11.5px', color: '#64748B' }}>{transferringEnrollment.batchName} • {transferringEnrollment.branchName}</div>
+                                        </div>
+                                        <ArrowRight size={20} color="#4F46E5" />
+                                        <div style={{ background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '10px 12px' }}>
+                                            <div style={{ fontSize: '10px', fontWeight: 700, color: '#059669', textTransform: 'uppercase' }}>To (Destination)</div>
+                                            <div style={{ fontSize: '13px', fontWeight: 700, color: '#065F46', marginTop: '2px' }}>{destCourse?.title}</div>
+                                            <div style={{ fontSize: '11.5px', color: '#047857' }}>{destBatch?.name} • {availableBranchesList.find(b => b.branchId === transferForm.destinationBranchId)?.name}</div>
+                                        </div>
+                                    </div>
+                                    <TransferFeeStep view={transferConsumption} sameCourse={sameCourse} currency={currency} canFinance={canFinance} financeNow={transferForm.financeNow}
+                                        onFinanceNow={financeNow => setTransferForm(f => ({ ...f, financeNow }))} form={transferFinance} onChange={p => setTransferFinance(f => ({ ...f, ...p }))}
+                                        dues={transferDues} onDues={d => setTransferForm(f => ({ ...f, waiveOldOutstanding: d.waive, waiverReason: d.reason }))}
+                                        oldOutstanding={sameCourse ? 0 : transferConsumption?.credit?.outstanding ?? transferringEnrollment.outstandingAmount ?? 0}
+                                        tuition={Number(destCourse?.tuitionAmount ?? 0)} courseId={transferForm.destinationCourseId} templates={transferTemplates} period={transferPeriod()} />
+                                    {transferStepProblem() && <div style={{ fontSize: '12px', color: '#92400E' }}>{transferStepProblem()}</div>}
+                                    {transferError && (
+                                        <div role="alert" style={{
+                                            padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA',
+                                            color: '#991B1B', fontSize: '12.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '8px'
+                                        }}>
+                                            <AlertCircle size={16} color="#DC2626" style={{ flexShrink: 0 }} />
+                                            <span>{transferError}</span>
+                                        </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
+                                        <button type="button" onClick={() => { setTransferError(null); setTransferStep('destination'); }} className="btn-secondary" disabled={transferSaving}
+                                            style={{ padding: '8px 16px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                            <ArrowLeft size={14} /> Back to Destination
+                                        </button>
+                                        <div style={{ display: 'flex', gap: '10px' }}>
+                                            <button type="button" onClick={() => setTransferringEnrollment(null)} className="btn-secondary" disabled={transferSaving} style={{ padding: '8px 16px', fontSize: '13px' }}>Cancel</button>
+                                            <button type="button" onClick={reviewTransfer} className="btn-primary" disabled={transferSaving || transferStepProblem() !== null}
+                                                style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                {transferSaving ? 'Checking…' : <>Review &amp; Transfer <ArrowRight size={14} /></>}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* STEP 3: Review & confirm */}
+                            {transferStep === 'confirm' && transferPreview && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                    <TransferSummaryStep preview={transferPreview} currency={currency} studentId={viewingStudent?.enrollmentNumber ?? ''} transferDate={transferForm.transferDate} reason={transferForm.transferReason}
+                                        enrollmentDate={transferConsumption?.assessment.enrollmentDate ?? transferringEnrollment.enrolledAt} paymentMode={transferFinanceNow ? transferFinance.paymentMode : null} />
+                                    {transferError && (
+                                        <div role="alert" style={{
+                                            padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA',
+                                            color: '#991B1B', fontSize: '12.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '8px'
+                                        }}>
+                                            <AlertCircle size={16} color="#DC2626" style={{ flexShrink: 0 }} />
+                                            <span>{transferError}</span>
+                                        </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
+                                        <button type="button" onClick={() => { setTransferError(null); setTransferStep('fee_review'); }} className="btn-secondary" disabled={transferSaving}
+                                            style={{ padding: '8px 16px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                            <ArrowLeft size={14} /> Back to Fees
+                                        </button>
+                                        <div style={{ display: 'flex', gap: '10px' }}>
+                                            <button type="button" onClick={() => setTransferringEnrollment(null)} className="btn-secondary" disabled={transferSaving} style={{ padding: '8px 16px', fontSize: '13px' }}>Cancel</button>
+                                            <button type="button" onClick={confirmAndExecuteTransfer} className="btn-primary" disabled={transferSaving}
+                                                style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#059669', borderColor: '#059669' }}>
+                                                {transferSaving ? 'Processing Transfer…' : <><CheckCircle size={15} /> Confirm &amp; Complete Transfer</>}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                        </Modal>
+                    );
+                })()
+            }
+
+            {/* Edit Student Modal */}
+            {
+                editingStudent && (
+                    <Modal title={`Edit Student: ${editingStudent.firstName} ${editingStudent.lastName}`} onClose={() => setEditingStudent(null)} maxWidth="660px" style={{ padding: '20px 24px' }}>
+                        <form onSubmit={submitEdit} style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
+                            {/* Student Profile Photo Uploader */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                                <div style={{ position: 'relative', width: 44, height: 44, borderRadius: '50%', overflow: 'hidden', background: '#FFFFFF', border: '2px dashed #CBD5E1', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                    {editPhotoPreview ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={editPhotoPreview} alt="Student preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                    ) : (
+                                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#94A3B8' }}>
+                                            <Camera size={18} />
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1 }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <label
+                                            className="btn-secondary"
+                                            style={{
+                                                height: '28px',
+                                                padding: '0 10px',
+                                                fontSize: '12px',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '6px',
+                                            }}
+                                        >
+                                            <Upload size={12} /> {editPhotoPreview ? 'Change Photo' : 'Upload Photo'}
+                                            <input
+                                                ref={editFileInputRef}
+                                                type="file"
+                                                accept="image/png,image/jpeg,image/webp"
+                                                style={{ display: 'none' }}
+                                                onChange={handleEditPhotoSelect}
+                                            />
+                                        </label>
+                                        {editPhotoPreview && (
+                                            <button
+                                                type="button"
+                                                className="btn-ghost"
+                                                onClick={handleEditRemovePhoto}
+                                                style={{ height: '28px', padding: '0 6px', fontSize: '11px', color: '#EF4444' }}
+                                            >
+                                                Remove
+                                            </button>
+                                        )}
+                                    </div>
+                                    {editPhotoError ? (
+                                        <span style={{ fontSize: '11px', color: '#EF4444', fontWeight: 500 }}>{editPhotoError}</span>
+                                    ) : (
+                                        <span style={{ fontSize: '11px', color: '#64748B' }}>
+                                            Profile photo (PNG, JPG, WebP up to 2 MB)
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                <div>
+                                    <label className="cs-label">First Name <span style={{ color: '#EF4444' }}>*</span></label>
+                                    <input
+                                        className="cs-input"
+                                        placeholder="First name"
+                                        value={editForm.firstName}
+                                        onChange={handleEditFieldChange('firstName')}
+                                        onBlur={handleEditBlur('firstName')}
+                                        style={getEditInputStyle('firstName')}
+                                    />
+                                    {editTouched.firstName && editFieldErrors.firstName && (
+                                        <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
+                                            {editFieldErrors.firstName}
+                                        </p>
+                                    )}
+                                </div>
+                                <div>
+                                    <label className="cs-label">Last Name <span style={{ color: '#EF4444' }}>*</span></label>
+                                    <input
+                                        className="cs-input"
+                                        placeholder="Last name"
+                                        value={editForm.lastName}
+                                        onChange={handleEditFieldChange('lastName')}
+                                        onBlur={handleEditBlur('lastName')}
+                                        style={getEditInputStyle('lastName')}
+                                    />
+                                    {editTouched.lastName && editFieldErrors.lastName && (
+                                        <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
+                                            {editFieldErrors.lastName}
+                                        </p>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                <div>
+                                    <label className="cs-label">Email <span style={{ color: '#EF4444' }}>*</span></label>
+                                    <input
+                                        className="cs-input"
+                                        type="email"
+                                        placeholder={`${L.studentLower}@example.com`}
+                                        value={editForm.email}
+                                        onChange={handleEditFieldChange('email')}
+                                        onBlur={handleEditBlur('email')}
+                                        style={getEditInputStyle('email')}
+                                    />
+                                    {editTouched.email && editFieldErrors.email && (
+                                        <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
+                                            {editFieldErrors.email}
+                                        </p>
+                                    )}
+                                </div>
+                                <div>
+                                    <label className="cs-label">Phone <span style={{ color: '#EF4444' }}>*</span></label>
+                                    <CountryPhoneInput
+                                        value={editForm.phone}
+                                        selectedCountry={editCountry}
+                                        onCountryChange={setEditCountry}
+                                        onChange={handleEditPhoneChange}
+                                        onBlur={handleEditBlur('phone')}
+                                        touched={editTouched.phone}
+                                        error={editFieldErrors.phone}
+                                        required={true}
+                                    />
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                <div>
+                                    <label className="cs-label">
+                                        {L.student} ID <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 400 }}>(e.g. {L.studentIdPrefix}-01)</span>
+                                    </label>
+                                    <input
+                                        className="cs-input"
+                                        value={editForm.enrollmentNumber}
+                                        placeholder={`e.g. ${L.studentIdPrefix}-01`}
+                                        onChange={e => {
+                                            const val = e.target.value.toUpperCase();
+                                            setEditForm(f => ({ ...f, enrollmentNumber: val }));
+                                            if (editTouched.enrollmentNumber) {
+                                                setEditFieldErrors(errs => ({ ...errs, enrollmentNumber: validateField('enrollmentNumber', val) }));
+                                            }
+                                        }}
+                                        onBlur={handleEditBlur('enrollmentNumber')}
+                                        style={getEditInputStyle('enrollmentNumber')}
+                                    />
+                                    {editTouched.enrollmentNumber && editFieldErrors.enrollmentNumber && (
+                                        <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
+                                            {editFieldErrors.enrollmentNumber}
+                                        </p>
+                                    )}
+                                </div>
+                                <div>
+                                    <label className="cs-label">Status</label>
+                                    <select className="cs-input" value={editForm.status} onChange={handleEditFieldChange('status')}>
+                                        <option value="active">Active</option>
+                                        <option value="on-hold">On-Hold</option>
+                                        <option value="inquiry">Inquiry</option>
+                                        <option value="completed">Completed</option>
+                                        <option value="withdrawn">Withdrawn</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            {!branchScoped && (workspace?.branches.length ?? 0) > 1 ? (
+                                <>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                        <div>
+                                            <label className="cs-label">Branch</label>
+                                            <select
+                                                className="cs-input"
+                                                value={editForm.branchId}
+                                                onChange={e => {
+                                                    const newBranchId = e.target.value;
+                                                    editEnrollmentTouched.current = true;
+                                                    setEditForm(f => ({ ...f, branchId: newBranchId, courseId: '', batchId: '' }));
+                                                }}
+                                            >
+                                                {workspace?.branches.map(b => (
+                                                    <option key={b.branchId} value={b.branchId}>
+                                                        {b.name}{b.isPrimary ? ' (Primary)' : ''}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="cs-label">Course (optional)</label>
+                                            <select
+                                                className="cs-input"
+                                                value={editForm.courseId}
+                                                onChange={e => {
+                                                    editEnrollmentTouched.current = true;
+                                                    const newCourseId = e.target.value;
+                                                    const selectedCourse = courses?.find(c => c.courseId === newCourseId);
+                                                    setEditForm(f => ({
+                                                        ...f,
+                                                        courseId: newCourseId,
+                                                        batchId: '',
+                                                        feeAmount: selectedCourse && selectedCourse.tuitionAmount && !f.feeAmount ? String(selectedCourse.tuitionAmount) : f.feeAmount,
+                                                        feeStatus: selectedCourse && f.feeStatus === 'none' ? 'pending' : f.feeStatus,
+                                                    }));
+                                                }}
+                                            >
+                                                {(() => {
+                                                    const editBranchCourses = filterCourses(courses, batches, editForm.branchId, editForm.courseId);
+                                                    const placeholder = !courses
+                                                        ? 'Loading courses…'
+                                                        : editBranchCourses.length > 0
+                                                            ? '— Select a course (optional) —'
+                                                            : '— No courses available for this branch —';
+                                                    return (
+                                                        <>
+                                                            <option value="">{placeholder}</option>
+                                                            {editBranchCourses.map(c => (
+                                                                <option key={c.courseId} value={c.courseId}>
+                                                                    {c.title} ({c.code}){c.tuitionAmount ? ` — ₹${Number(c.tuitionAmount).toLocaleString('en-IN')}` : ''}
+                                                                </option>
+                                                            ))}
+                                                        </>
+                                                    );
+                                                })()}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Change / Assign Batch</label>
+                                        <select
+                                            className="cs-input"
+                                            value={editForm.batchId}
+                                            disabled={!editForm.courseId}
+                                            onChange={e => {
+                                                editEnrollmentTouched.current = true;
+                                                const bId = e.target.value;
+                                                const selected = batches?.find(b => b.batchId === bId);
+                                                setEditForm(f => ({
+                                                    ...f,
+                                                    batchId: bId,
+                                                    feeAmount: selected && selected.tuitionAmount && !f.feeAmount ? String(selected.tuitionAmount) : f.feeAmount,
+                                                    feeStatus: selected && f.feeStatus === 'none' ? 'pending' : f.feeStatus
+                                                }));
+                                            }}
+                                            style={{
+                                                opacity: !editForm.courseId ? 0.65 : 1,
+                                                cursor: !editForm.courseId ? 'not-allowed' : 'pointer'
+                                            }}
+                                        >
+                                            {(() => {
+                                                if (!editForm.courseId) {
+                                                    return <option value="">— Select a {L.courseLower} first to view {L.batchesLower} —</option>;
+                                                }
+                                                const editBatches = filterBatches(batches, editForm.branchId, editForm.courseId, editForm.batchId);
+                                                const editPlaceholder = !batches
+                                                    ? 'Loading batches…'
+                                                    : editBatches.length > 0
+                                                        ? '— Select a batch (optional) —'
+                                                        : '— No batches available for this course in this branch —';
+                                                return (
+                                                    <>
+                                                        <option value="">{editPlaceholder}</option>
+                                                        {editBatches.map(b => (
+                                                            <option key={b.batchId} value={b.batchId}>
+                                                                {b.name}{b.capacity ? ` (Cap: ${b.enrolledCount || 0}/${b.capacity})` : ''} {b.tuitionAmount ? `— ₹${Number(b.tuitionAmount).toLocaleString('en-IN')}` : ''}
+                                                            </option>
+                                                        ))}
+                                                    </>
+                                                );
+                                            })()}
                                         </select>
                                     </div>
+                                </>
+                            ) : (
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                     <div>
                                         <label className="cs-label">Course (optional)</label>
                                         <select
@@ -5387,272 +5594,204 @@ export default function StudentsPage() {
                                             })()}
                                         </select>
                                     </div>
+                                    <div>
+                                        <label className="cs-label">Change / Assign Batch</label>
+                                        <select
+                                            className="cs-input"
+                                            value={editForm.batchId}
+                                            disabled={!editForm.courseId}
+                                            onChange={e => {
+                                                editEnrollmentTouched.current = true;
+                                                const bId = e.target.value;
+                                                const selected = batches?.find(b => b.batchId === bId);
+                                                setEditForm(f => ({
+                                                    ...f,
+                                                    batchId: bId,
+                                                    feeAmount: selected && selected.tuitionAmount && !f.feeAmount ? String(selected.tuitionAmount) : f.feeAmount,
+                                                    feeStatus: selected && f.feeStatus === 'none' ? 'pending' : f.feeStatus
+                                                }));
+                                            }}
+                                            style={{
+                                                opacity: !editForm.courseId ? 0.65 : 1,
+                                                cursor: !editForm.courseId ? 'not-allowed' : 'pointer'
+                                            }}
+                                        >
+                                            {(() => {
+                                                if (!editForm.courseId) {
+                                                    return <option value="">— Select a {L.courseLower} first to view {L.batchesLower} —</option>;
+                                                }
+                                                const editBatches = filterBatches(batches, editForm.branchId, editForm.courseId, editForm.batchId);
+                                                const editPlaceholder = !batches
+                                                    ? 'Loading batches…'
+                                                    : editBatches.length > 0
+                                                        ? '— Select a batch (optional) —'
+                                                        : '— No batches available for this course in this branch —';
+                                                return (
+                                                    <>
+                                                        <option value="">{editPlaceholder}</option>
+                                                        {editBatches.map(b => (
+                                                            <option key={b.batchId} value={b.batchId}>
+                                                                {b.name}{b.capacity ? ` (Cap: ${b.enrolledCount || 0}/${b.capacity})` : ''} {b.tuitionAmount ? `— ₹${Number(b.tuitionAmount).toLocaleString('en-IN')}` : ''}
+                                                            </option>
+                                                        ))}
+                                                    </>
+                                                );
+                                            })()}
+                                        </select>
+                                    </div>
                                 </div>
-                                <div>
-                                    <label className="cs-label">Change / Assign Batch</label>
-                                    <select
-                                        className="cs-input"
-                                        value={editForm.batchId}
-                                        disabled={!editForm.courseId}
-                                        onChange={e => {
-                                            editEnrollmentTouched.current = true;
-                                            const bId = e.target.value;
-                                            const selected = batches?.find(b => b.batchId === bId);
-                                            setEditForm(f => ({
-                                                ...f,
-                                                batchId: bId,
-                                                feeAmount: selected && selected.tuitionAmount && !f.feeAmount ? String(selected.tuitionAmount) : f.feeAmount,
-                                                feeStatus: selected && f.feeStatus === 'none' ? 'pending' : f.feeStatus
-                                            }));
-                                        }}
-                                        style={{
-                                            opacity: !editForm.courseId ? 0.65 : 1,
-                                            cursor: !editForm.courseId ? 'not-allowed' : 'pointer'
-                                        }}
-                                    >
-                                        {(() => {
-                                            if (!editForm.courseId) {
-                                                return <option value="">— Select a course first to view batches —</option>;
-                                            }
-                                            const editBatches = filterBatches(batches, editForm.branchId, editForm.courseId, editForm.batchId);
-                                            const editPlaceholder = !batches
-                                                ? 'Loading batches…'
-                                                : editBatches.length > 0
-                                                    ? '— Select a batch (optional) —'
-                                                    : '— No batches available for this course in this branch —';
-                                            return (
-                                                <>
-                                                    <option value="">{editPlaceholder}</option>
-                                                    {editBatches.map(b => (
-                                                        <option key={b.batchId} value={b.batchId}>
-                                                            {b.name}{b.capacity ? ` (Cap: ${b.enrolledCount || 0}/${b.capacity})` : ''} {b.tuitionAmount ? `— ₹${Number(b.tuitionAmount).toLocaleString('en-IN')}` : ''}
-                                                        </option>
-                                                    ))}
-                                                </>
-                                            );
-                                        })()}
-                                    </select>
-                                </div>
-                            </>
-                        ) : (
+                            )}
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                 <div>
-                                    <label className="cs-label">Course (optional)</label>
+                                    <label className="cs-label">Fee Status</label>
                                     <select
                                         className="cs-input"
-                                        value={editForm.courseId}
+                                        disabled={editFeeLocked}
+                                        value={editForm.feeStatus}
                                         onChange={e => {
-                                            editEnrollmentTouched.current = true;
-                                            const newCourseId = e.target.value;
-                                            const selectedCourse = courses?.find(c => c.courseId === newCourseId);
+                                            const status = e.target.value;
                                             setEditForm(f => ({
                                                 ...f,
-                                                courseId: newCourseId,
-                                                batchId: '',
-                                                feeAmount: selectedCourse && selectedCourse.tuitionAmount && !f.feeAmount ? String(selectedCourse.tuitionAmount) : f.feeAmount,
-                                                feeStatus: selectedCourse && f.feeStatus === 'none' ? 'pending' : f.feeStatus,
+                                                feeStatus: status,
+                                                feeAmount: status === 'none' ? '' : f.feeAmount
                                             }));
                                         }}
                                     >
-                                        {(() => {
-                                            const editBranchCourses = filterCourses(courses, batches, editForm.branchId, editForm.courseId);
-                                            const placeholder = !courses
-                                                ? 'Loading courses…'
-                                                : editBranchCourses.length > 0
-                                                    ? '— Select a course (optional) —'
-                                                    : '— No courses available for this branch —';
-                                            return (
-                                                <>
-                                                    <option value="">{placeholder}</option>
-                                                    {editBranchCourses.map(c => (
-                                                        <option key={c.courseId} value={c.courseId}>
-                                                            {c.title} ({c.code}){c.tuitionAmount ? ` — ₹${Number(c.tuitionAmount).toLocaleString('en-IN')}` : ''}
-                                                        </option>
-                                                    ))}
-                                                </>
-                                            );
-                                        })()}
+                                        <option value="none">— No Fee (Exempt) —</option>
+                                        <option value="pending">Pending (Fee Due)</option>
+                                        <option value="paid">Paid (Fully Paid)</option>
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="cs-label">Change / Assign Batch</label>
-                                    <select
+                                    <label className="cs-label">
+                                        Fee / Tuition Amount {editForm.feeStatus !== 'none' && <span style={{ color: '#EF4444' }}>*</span>}
+                                    </label>
+                                    <input
                                         className="cs-input"
-                                        value={editForm.batchId}
-                                        disabled={!editForm.courseId}
-                                        onChange={e => {
-                                            editEnrollmentTouched.current = true;
-                                            const bId = e.target.value;
-                                            const selected = batches?.find(b => b.batchId === bId);
-                                            setEditForm(f => ({
-                                                ...f,
-                                                batchId: bId,
-                                                feeAmount: selected && selected.tuitionAmount && !f.feeAmount ? String(selected.tuitionAmount) : f.feeAmount,
-                                                feeStatus: selected && f.feeStatus === 'none' ? 'pending' : f.feeStatus
-                                            }));
-                                        }}
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        placeholder={editForm.feeStatus === 'none' ? '—' : 'e.g. 5000'}
+                                        disabled={editFeeLocked || editForm.feeStatus === 'none'}
+                                        value={editForm.feeAmount}
+                                        onChange={e => setEditForm({ ...editForm, feeAmount: e.target.value })}
                                         style={{
-                                            opacity: !editForm.courseId ? 0.65 : 1,
-                                            cursor: !editForm.courseId ? 'not-allowed' : 'pointer'
+                                            opacity: editForm.feeStatus === 'none' ? 0.6 : 1,
+                                            cursor: editForm.feeStatus === 'none' ? 'not-allowed' : 'text'
                                         }}
-                                    >
-                                        {(() => {
-                                            if (!editForm.courseId) {
-                                                return <option value="">— Select a course first to view batches —</option>;
-                                            }
-                                            const editBatches = filterBatches(batches, editForm.branchId, editForm.courseId, editForm.batchId);
-                                            const editPlaceholder = !batches
-                                                ? 'Loading batches…'
-                                                : editBatches.length > 0
-                                                    ? '— Select a batch (optional) —'
-                                                    : '— No batches available for this course in this branch —';
-                                            return (
-                                                <>
-                                                    <option value="">{editPlaceholder}</option>
-                                                    {editBatches.map(b => (
-                                                        <option key={b.batchId} value={b.batchId}>
-                                                            {b.name}{b.capacity ? ` (Cap: ${b.enrolledCount || 0}/${b.capacity})` : ''} {b.tuitionAmount ? `— ₹${Number(b.tuitionAmount).toLocaleString('en-IN')}` : ''}
-                                                        </option>
-                                                    ))}
-                                                </>
-                                            );
-                                        })()}
-                                    </select>
+                                    />
                                 </div>
                             </div>
-                        )}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                            <div>
-                                <label className="cs-label">Fee Status</label>
-                                <select
-                                    className="cs-input"
-                                    disabled={editFeeLocked}
-                                    value={editForm.feeStatus}
-                                    onChange={e => {
-                                        const status = e.target.value;
-                                        setEditForm(f => ({
-                                            ...f,
-                                            feeStatus: status,
-                                            feeAmount: status === 'none' ? '' : f.feeAmount
-                                        }));
-                                    }}
-                                >
-                                    <option value="none">— No Fee (Exempt) —</option>
-                                    <option value="pending">Pending (Fee Due)</option>
-                                    <option value="paid">Paid (Fully Paid)</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">
-                                    Fee / Tuition Amount {editForm.feeStatus !== 'none' && <span style={{ color: '#EF4444' }}>*</span>}
-                                </label>
-                                <input
-                                    className="cs-input"
-                                    type="number"
-                                    min="0"
-                                    step="1"
-                                    placeholder={editForm.feeStatus === 'none' ? '—' : 'e.g. 5000'}
-                                    disabled={editFeeLocked || editForm.feeStatus === 'none'}
-                                    value={editForm.feeAmount}
-                                    onChange={e => setEditForm({ ...editForm, feeAmount: e.target.value })}
-                                    style={{
-                                        opacity: editForm.feeStatus === 'none' ? 0.6 : 1,
-                                        cursor: editForm.feeStatus === 'none' ? 'not-allowed' : 'text'
-                                    }}
-                                />
-                            </div>
-                        </div>
 
-                        {editFeeLocked && (
-                            <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
-                                This student has an installment schedule or recorded payments. Manage the fees under Fees &amp; Plans.
-                            </div>
-                        )}
+                            {editFeeLocked && (
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
+                                    This student has an installment schedule or recorded payments. Manage the fees under Fees &amp; Plans.
+                                </div>
+                            )}
 
-                        {editError && (
-                            <div style={{
-                                color: '#B91C1C',
-                                background: '#FEF2F2',
-                                border: '1px solid #FECACA',
-                                padding: '10px 12px',
-                                borderRadius: '6px',
-                                fontSize: '13px',
-                                fontWeight: 500,
-                            }}>
-                                {editError}
-                            </div>
-                        )}
+                            {editError && (
+                                <div style={{
+                                    color: '#B91C1C',
+                                    background: '#FEF2F2',
+                                    border: '1px solid #FECACA',
+                                    padding: '10px 12px',
+                                    borderRadius: '6px',
+                                    fontSize: '13px',
+                                    fontWeight: 500,
+                                }}>
+                                    {editError}
+                                </div>
+                            )}
 
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
-                            <button className="btn-secondary" type="button" onClick={() => setEditingStudent(null)}>Cancel</button>
-                            <button className="btn-primary" type="submit" disabled={editSaving} style={{ cursor: 'pointer' }}>
-                                {editSaving ? 'Updating…' : 'Save Changes'}
-                            </button>
-                        </div>
-                    </form>
-                </Modal>
-            )}
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+                                <button className="btn-secondary" type="button" onClick={() => setEditingStudent(null)}>Cancel</button>
+                                <button className="btn-primary" type="submit" disabled={editSaving} style={{ cursor: 'pointer' }}>
+                                    {editSaving ? 'Updating…' : 'Save Changes'}
+                                </button>
+                            </div>
+                        </form>
+                    </Modal>
+                )
+            }
 
             {/* Credentials Dialog for new guardian portal login */}
-            {createdCredentials && (
-                <CredentialsDialog
-                    credentials={createdCredentials}
-                    onClose={() => setCreatedCredentials(null)}
-                />
-            )}
+            {
+                createdCredentials && (
+                    <CredentialsDialog
+                        credentials={createdCredentials}
+                        onClose={() => setCreatedCredentials(null)}
+                    />
+                )
+            }
 
             {/* Course Completion Review Modal */}
-            {reviewingEnrollmentId && (
-                <CourseCompletionReviewModal
-                    enrollmentId={reviewingEnrollmentId}
-                    canManage={can(session, 'students.write')}
-                    onClose={() => setReviewingEnrollmentId(null)}
-                    onCompleted={() => {
-                        setReviewingEnrollmentId(null);
-                        reloadProfile();
-                    }}
-                />
-            )}
+            {
+                reviewingEnrollmentId && (
+                    <CourseCompletionReviewModal
+                        enrollmentId={reviewingEnrollmentId}
+                        canManage={can(session, 'students.write')}
+                        onClose={() => setReviewingEnrollmentId(null)}
+                        onCompleted={() => {
+                            setReviewingEnrollmentId(null);
+                            reloadProfile();
+                        }}
+                    />
+                )
+            }
 
             {/* Academy Course Completion Queue Modal */}
-            {showCompletionQueue && (
-                <CourseCompletionQueueModal
-                    canManage={can(session, 'students.write')}
-                    onClose={() => {
-                        setShowCompletionQueue(false);
-                        reloadProfile();
-                    }}
-                />
-            )}
+            {
+                showCompletionQueue && (
+                    <CourseCompletionQueueModal
+                        canManage={can(session, 'students.write')}
+                        onClose={() => {
+                            setShowCompletionQueue(false);
+                            reloadProfile();
+                        }}
+                    />
+                )
+            }
 
             {/* Add Subject to Existing Enrollment Modal */}
-            {addingSubjectsFor && (
-                <AddEnrollmentSubjectsModal
-                    enrollment={addingSubjectsFor}
-                    courseSubjects={courses?.find(c => c.courseId === addingSubjectsFor.courseId)?.subjects ?? []}
-                    onClose={() => setAddingSubjectsFor(null)}
-                    onSaved={async () => {
-                        setAddingSubjectsFor(null);
-                        await reloadProfile();
-                        await reload();
-                    }}
-                />
-            )}
+            {
+                addingSubjectsFor && (
+                    <AddEnrollmentSubjectsModal
+                        enrollment={addingSubjectsFor}
+                        courseSubjects={courses?.find(c => c.courseId === addingSubjectsFor.courseId)?.subjects ?? []}
+                        onClose={() => setAddingSubjectsFor(null)}
+                        onSaved={async () => {
+                            setAddingSubjectsFor(null);
+                            await reloadProfile();
+                            await reload();
+                        }}
+                    />
+                )
+            }
 
             {/* Withdraw Subject Modal */}
-            {withdrawingSubject && (
-                <WithdrawSubjectModal
-                    enrollment={withdrawingSubject.enrollment}
-                    subject={withdrawingSubject.subject}
-                    canApproveCredit={can(session, 'billing.write')}
-                    onClose={() => setWithdrawingSubject(null)}
-                    onSaved={async () => {
-                        setWithdrawingSubject(null);
-                        await reloadProfile();
-                        await reload();
-                    }}
-                />
-            )}
+            {
+                withdrawingSubject && (
+                    <WithdrawSubjectModal
+                        enrollment={withdrawingSubject.enrollment}
+                        subject={withdrawingSubject.subject}
+                        canApproveCredit={can(session, 'billing.write')}
+                        onClose={() => setWithdrawingSubject(null)}
+                        onSaved={async () => {
+                            setWithdrawingSubject(null);
+                            await reloadProfile();
+                            await reload();
+                        }}
+                    />
+                )
+            }
+            {
+                !createdCredentials && welcomeKitStudent && (
+                    <IssueWelcomeKitModal
+                        student={welcomeKitStudent}
+                        onClose={() => setWelcomeKitStudent(null)}
+                    />
+                )
+            }
         </>
     );
 }
@@ -5735,6 +5874,8 @@ function SubjectSelectorPanel({
     selectedIds: string[];
     onChange: (ids: string[]) => void;
 }) {
+    const L = useLabels();
+    const [welcomeKitStudent, setWelcomeKitStudent] = useState<IssueKitStudentOption | null>(null);
     const hasSubjectFees = subjects.some(s => Number(s.feeAmount || 0) > 0);
     const payableFee = hasSubjectFees
         ? subjects.filter(s => selectedIds.includes(s.subjectId)).reduce((sum, s) => sum + Number(s.feeAmount || 0), 0)
@@ -5754,7 +5895,7 @@ function SubjectSelectorPanel({
         <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px', background: 'var(--cs-surface-2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                    Course Subjects ({selectedIds.length}/{subjects.length} selected)
+                    {L.course} {L.subjects} ({selectedIds.length}/{subjects.length} selected)
                 </span>
                 <button
                     type="button"
@@ -5762,7 +5903,7 @@ function SubjectSelectorPanel({
                     style={{ fontSize: '11.5px', padding: '2px 8px', color: 'var(--cs-primary)' }}
                     onClick={() => onChange(allSelected ? [subjects[0].subjectId] : subjects.map(s => s.subjectId))}
                 >
-                    {allSelected ? 'Select Single' : 'Select All (Full Course)'}
+                    {allSelected ? 'Select Single' : `Select All (Full ${L.course})`}
                 </button>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: '6px', marginBottom: '10px' }}>
@@ -5900,6 +6041,7 @@ function WithdrawSubjectModal({
     onClose: () => void;
     onSaved: () => Promise<void>;
 }) {
+    const L = useLabels();
     const [reason, setReason] = useState('');
     const [refundAmount, setRefundAmount] = useState('0');
     const [approveImmediately, setApproveImmediately] = useState(true);
@@ -5942,7 +6084,7 @@ function WithdrawSubjectModal({
                         className="cs-input"
                         required
                         rows={2}
-                        placeholder="e.g. Student opted out of this subject"
+                        placeholder={`e.g. ${L.student} opted out of this ${L.subjectLower}`}
                         value={reason}
                         onChange={e => setReason(e.target.value)}
                     />

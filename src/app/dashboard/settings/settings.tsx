@@ -3,12 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
+import { useLabels } from '@/academy-categories/labels';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import {
     Settings,
-    Bell,
-    Shield,
     Palette,
     CreditCard,
     Save,
@@ -28,20 +27,7 @@ import { useWorkspace, type Workspace } from '@/lib/workspace';
 const tabs = [
     { id: 'general', label: 'General', icon: Settings },
     { id: 'branding', label: 'Branding', icon: Palette },
-    { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'payments', label: 'Payments', icon: CreditCard },
-    { id: 'security', label: 'Security', icon: Shield },
-];
-
-const CURRENCY_OPTIONS = [
-    { code: 'INR', label: 'INR — Indian Rupee (₹)' },
-    { code: 'USD', label: 'USD — US Dollar ($)' },
-    { code: 'EUR', label: 'EUR — Euro (€)' },
-    { code: 'GBP', label: 'GBP — British Pound (£)' },
-    { code: 'AED', label: 'AED — UAE Dirham (د.إ)' },
-    { code: 'SGD', label: 'SGD — Singapore Dollar (S$)' },
-    { code: 'CAD', label: 'CAD — Canadian Dollar (C$)' },
-    { code: 'AUD', label: 'AUD — Australian Dollar (A$)' },
 ];
 
 function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption; number: string } {
@@ -60,10 +46,11 @@ function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption
 }
 
 export default function SettingsPage() {
+    const L = useLabels();
     const { workspace, reload } = useWorkspace();
     return (
         <>
-            <Topbar title="Settings" subtitle="Configure your academy profile, branding, and integrations" />
+            <Topbar title={L.settingsPageTitle} subtitle={L.settingsPageSubtitle} />
             <div className="page-body">
                 {workspace ? <SettingsForm workspace={workspace} onSaved={reload} /> : <PageState error={null} />}
             </div>
@@ -209,19 +196,6 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         signatorySignatureUrl: org.branding.signatorySignatureUrl ?? '',
     });
     const [triggers, setTriggers] = useState(org.settings.notificationTriggers ?? []);
-    const sAny = org.settings as Record<string, any>;
-    const [gateway, setGateway] = useState({
-        razorpayEnabled: Boolean(sAny?.paymentGateway?.razorpayEnabled ?? true),
-        razorpayKeyId: String(sAny?.paymentGateway?.razorpayKeyId ?? ''),
-        upiId: String(sAny?.paymentGateway?.upiId ?? ''),
-        autopayEnabled: Boolean(sAny?.paymentGateway?.autopayEnabled ?? true),
-    });
-    const [security, setSecurity] = useState({
-        sessionTimeoutHours: Number(sAny?.security?.sessionTimeoutHours ?? 12),
-        requireMfa: Boolean(sAny?.security?.requireMfa ?? false),
-        auditRetentionDays: Number(sAny?.security?.auditRetentionDays ?? 365),
-    });
-    const { data: auditData } = useApi<{ logs: Array<{ logId: string; action: string; actorName: string | null; entityType: string; createdAt: string }> }>('/reports?type=audit&limit=10');
     const [status, setStatus] = useState<string | null>(null);
 
     // Logo is stored with the academy branding as a data URL (max 512 KB)
@@ -479,36 +453,6 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             />
                         </div>
 
-                        <div>
-                            <label className="cs-label">Timezone (IANA, e.g. Asia/Kolkata)</label>
-                            <input
-                                className="cs-input"
-                                placeholder="Asia/Kolkata"
-                                value={general.timezone}
-                                onChange={e => setGeneral({ ...general, timezone: e.target.value })}
-                            />
-                        </div>
-
-                        <div>
-                            <label className="cs-label">Currency</label>
-                            <select
-                                className="cs-input"
-                                value={general.currency}
-                                onChange={e => setGeneral({ ...general, currency: e.target.value })}
-                            >
-                                {CURRENCY_OPTIONS.map(c => (
-                                    <option key={c.code} value={c.code}>
-                                        {c.label}
-                                    </option>
-                                ))}
-                                {general.currency && !CURRENCY_OPTIONS.some(c => c.code === general.currency) && (
-                                    <option value={general.currency}>
-                                        {general.currency}
-                                    </option>
-                                )}
-                            </select>
-                        </div>
-
                         <div style={{ marginTop: '8px' }}>
                             <button
                                 type="submit"
@@ -622,12 +566,6 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
                             <span style={{ color: 'var(--cs-text-muted)' }}>City / Location:</span>
                             <span>{general.city || '—'}</span>
-
-                            <span style={{ color: 'var(--cs-text-muted)' }}>Timezone:</span>
-                            <span>{general.timezone}</span>
-
-                            <span style={{ color: 'var(--cs-text-muted)' }}>Currency:</span>
-                            <span style={{ fontWeight: 600 }}>{general.currency.toUpperCase()}</span>
                         </div>
 
                         <div
@@ -722,29 +660,29 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                 </div>
                             </div>
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-                            <div>
-                                <label className="cs-label">Primary Color</label>
-                                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                    <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-                                    <input className="cs-input" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-                                </div>
-                            </div>
-                            <div>
-                                <label className="cs-label">Secondary Color</label>
-                                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                    <input type="color" value={branding.secondaryColor || '#0F172A'} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
-                                    <input className="cs-input" value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
-                                </div>
-                            </div>
-                        </div>
-                        <div>
-                            <label className="cs-label">Academy Tagline</label>
-                            <input className="cs-input" value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
-                        </div>
                         <div style={{ paddingTop: '10px', borderTop: '1px solid var(--cs-border)' }}>
                             <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)', marginBottom: '10px' }}>
                                 Student ID Card &amp; Signatory Details
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                                <div>
+                                    <label className="cs-label">Primary Color</label>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                        <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                        <input className="cs-input" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="cs-label">Secondary Color</label>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                        <input type="color" value={branding.secondaryColor || '#0F172A'} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                        <input className="cs-input" value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                    </div>
+                                </div>
+                            </div>
+                            <div style={{ marginBottom: '14px' }}>
+                                <label className="cs-label">Academy Tagline</label>
+                                <input className="cs-input" value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
                                 <div>
@@ -795,72 +733,6 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             </div>
                         </div>
                         <SaveButton status={status} label="Save Branding" onClick={() => save({ branding })} />
-                    </div>
-                </div>
-            )}
-
-            {activeTab === 'notifications' && (
-                <div className="cs-card" style={{ padding: '20px' }}>
-                    <div className="section-title" style={{ marginBottom: '4px' }}>Notification Settings</div>
-                    <div className="section-subtitle" style={{ marginBottom: '24px' }}>
-                        Configure channels and triggers for automated messages
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        {triggers.length === 0 && <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>No notification triggers configured.</div>}
-                        {triggers.map((n, i) => (
-                            <div
-                                key={n.key}
-                                style={{
-                                    background: 'var(--cs-surface-2)',
-                                    border: '1px solid var(--cs-border)',
-                                    borderRadius: '12px',
-                                    padding: '16px',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                }}
-                            >
-                                <div>
-                                    <div style={{ fontWeight: 600, fontSize: '14px', color: 'var(--cs-text-primary)' }}>{n.label}</div>
-                                    <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>{n.description}</div>
-                                    <div style={{ marginTop: '8px', display: 'flex', gap: '6px' }}>
-                                        {n.channels.map(c => (
-                                            <span key={c} className="badge badge-secondary" style={{ fontSize: '10px' }}>
-                                                {c}
-                                            </span>
-                                        ))}
-                                    </div>
-                                </div>
-                                <button
-                                    aria-label={`Toggle ${n.label}`}
-                                    onClick={() => setTriggers(triggers.map((t, j) => (j === i ? { ...t, enabled: !t.enabled } : t)))}
-                                    style={{
-                                        width: 48,
-                                        height: 26,
-                                        borderRadius: '13px',
-                                        border: 'none',
-                                        background: n.enabled ? '#10B981' : 'var(--cs-surface-3)',
-                                        cursor: 'pointer',
-                                        position: 'relative',
-                                        flexShrink: 0,
-                                    }}
-                                >
-                                    <div
-                                        style={{
-                                            position: 'absolute',
-                                            top: 3,
-                                            left: n.enabled ? 25 : 3,
-                                            width: 20,
-                                            height: 20,
-                                            borderRadius: '50%',
-                                            background: 'white',
-                                            transition: 'left 0.2s',
-                                        }}
-                                    />
-                                </button>
-                            </div>
-                        ))}
-                        {triggers.length > 0 && <SaveButton status={status} label="Save Notifications" onClick={() => save({ settings: { notificationTriggers: triggers } })} />}
                     </div>
                 </div>
             )}
@@ -1093,120 +965,9 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             </div>
                         )}
                     </div>
-
-                    {/* Online Payment Gateway Settings */}
-                    <div className="cs-card" style={{ padding: '24px' }}>
-                        <div className="section-title" style={{ marginBottom: '4px' }}>
-                            Online Payment Gateway Settings
-                        </div>
-                        <div className="section-subtitle" style={{ marginBottom: '16px' }}>
-                            Configure Razorpay and UPI merchant credentials for automatic invoice settlements and AutoPay.
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', maxWidth: '720px' }}>
-                            <div>
-                                <label className="cs-label">Razorpay Key ID</label>
-                                <input
-                                    className="cs-input"
-                                    placeholder="rzp_live_... or rzp_test_..."
-                                    value={gateway.razorpayKeyId}
-                                    onChange={e => setGateway(g => ({ ...g, razorpayKeyId: e.target.value }))}
-                                />
-                            </div>
-                            <div>
-                                <label className="cs-label">Academy UPI ID (VPA)</label>
-                                <input
-                                    className="cs-input"
-                                    placeholder="academy@upi"
-                                    value={gateway.upiId}
-                                    onChange={e => setGateway(g => ({ ...g, upiId: e.target.value }))}
-                                />
-                            </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', marginTop: '14px', marginBottom: '14px' }}>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
-                                <input type="checkbox" checked={gateway.razorpayEnabled} onChange={e => setGateway(g => ({ ...g, razorpayEnabled: e.target.checked }))} />
-                                <span>Enable Razorpay Online Checkout</span>
-                            </label>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
-                                <input type="checkbox" checked={gateway.autopayEnabled} onChange={e => setGateway(g => ({ ...g, autopayEnabled: e.target.checked }))} />
-                                <span>Enable Razorpay AutoPay for Installments</span>
-                            </label>
-                        </div>
-                        <SaveButton status={status} label="Save Gateway Settings" onClick={() => save({ settings: { ...org.settings, paymentGateway: gateway } })} />
-                    </div>
                 </div>
             )}
 
-            {activeTab === 'security' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    <div className="cs-card" style={{ padding: '24px' }}>
-                        <div className="section-title" style={{ marginBottom: '4px' }}>Security & Session Policy</div>
-                        <div className="section-subtitle" style={{ marginBottom: '16px' }}>
-                            Configure session timeout, multi-factor verification policy, and audit retention for your academy.
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', maxWidth: '640px' }}>
-                            <div>
-                                <label className="cs-label">Session Timeout (hours)</label>
-                                <input
-                                    className="cs-input"
-                                    type="number"
-                                    min="1"
-                                    max="168"
-                                    value={security.sessionTimeoutHours}
-                                    onChange={e => setSecurity(s => ({ ...s, sessionTimeoutHours: Number(e.target.value) || 12 }))}
-                                />
-                            </div>
-                            <div>
-                                <label className="cs-label">Audit Log Retention (days)</label>
-                                <input
-                                    className="cs-input"
-                                    type="number"
-                                    min="30"
-                                    max="3650"
-                                    value={security.auditRetentionDays}
-                                    onChange={e => setSecurity(s => ({ ...s, auditRetentionDays: Number(e.target.value) || 365 }))}
-                                />
-                            </div>
-                        </div>
-                        <div style={{ marginTop: '14px', marginBottom: '14px' }}>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
-                                <input type="checkbox" checked={security.requireMfa} onChange={e => setSecurity(s => ({ ...s, requireMfa: e.target.checked }))} />
-                                <span>Require MFA for Admin & Finance Accounts</span>
-                            </label>
-                        </div>
-                        <SaveButton status={status} label="Save Security Policy" onClick={() => save({ settings: { ...org.settings, security } })} />
-                    </div>
-
-                    <div className="cs-card" style={{ padding: '24px' }}>
-                        <div className="section-title" style={{ marginBottom: '4px' }}>Recent Security & Audit Activity</div>
-                        <div className="section-subtitle" style={{ marginBottom: '14px' }}>Latest sign-ins and sensitive actions recorded in your academy</div>
-                        <div style={{ overflowX: 'auto' }}>
-                            <table className="cs-table" style={{ width: '100%' }}>
-                                <thead>
-                                    <tr>
-                                        <th>Action</th>
-                                        <th>Actor</th>
-                                        <th>Module</th>
-                                        <th>Timestamp</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {!auditData?.logs?.length ? (
-                                        <tr><td colSpan={4} style={{ textAlign: 'center', padding: '20px', color: 'var(--cs-text-muted)' }}>No recent audit events.</td></tr>
-                                    ) : auditData.logs.map(log => (
-                                        <tr key={log.logId}>
-                                            <td><code>{log.action}</code></td>
-                                            <td>{log.actorName || 'System'}</td>
-                                            <td>{log.entityType}</td>
-                                            <td>{new Date(log.createdAt).toLocaleString()}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            )}
         </>
     );
 }

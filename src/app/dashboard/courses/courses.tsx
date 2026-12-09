@@ -11,6 +11,7 @@ import { can, selectBranch, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import CategorySelect from '@/components/CategorySelect';
 import { COURSE_CATALOGUE, getDomainKey, getRecommendedCategories } from '@/lib/academy';
+import { useLabels } from '@/academy-categories/labels';
 
 export interface CourseCompletionPolicy {
     enabled: boolean;
@@ -190,20 +191,23 @@ export default function CoursesPage() {
         }
     };
 
+    const L = useLabels();
     const catalogue = COURSE_CATALOGUE[getDomainKey(workspace?.organization.academyType ?? 'Other')] ?? COURSE_CATALOGUE.Other;
     // Categories of this type of academy, then those its courses already use
     const categories = [...new Set([
         ...getRecommendedCategories(workspace?.organization.academyType ?? 'Other'),
         ...(courses ?? []).map(c => c.category?.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b)),
     ])];
-    const suggestions = (catalogue[form.category] ?? []).filter(s => !form.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
-    const editSuggestions = (catalogue[editForm.category] ?? []).filter(s => !editForm.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
+    const baseSuggestions = L.subjectOptions ?? (catalogue[form.category] ?? []);
+    const baseEditSuggestions = L.subjectOptions ?? (catalogue[editForm.category] ?? []);
+    const suggestions = baseSuggestions.filter(s => !form.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
+    const editSuggestions = baseEditSuggestions.filter(s => !editForm.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
 
     const addSubject = (name: string) => {
         const value = name.trim();
         if (!value) return;
         if (form.subjects.some(s => s.name.toLowerCase() === value.toLowerCase())) {
-            setMessage(`Subject "${value}" is already added to this course.`);
+            setMessage(`${L.subject} "${value}" is already added to this ${L.courseLower}.`);
             return;
         }
         setMessage(null);
@@ -431,7 +435,7 @@ export default function CoursesPage() {
 
     return (
         <>
-            <Topbar title="Courses" subtitle="Course catalogue with subjects, tuition and enrollment" />
+            <Topbar title={L.coursesPageTitle} subtitle={L.coursesPageSubtitle} />
             <div className="page-body" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {/* Courses Toolbar */}
                 <div className="cs-card" style={{
@@ -453,7 +457,7 @@ export default function CoursesPage() {
                         }}>
                             <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                             <input
-                                placeholder="Search courses..."
+                                placeholder={L.coursesSearchPlaceholder}
                                 style={{
                                     background: 'none', border: 'none', outline: 'none',
                                     padding: 0, height: '100%', fontSize: '13px', width: '100%',
@@ -546,7 +550,7 @@ export default function CoursesPage() {
                                             cursor: 'pointer',
                                             padding: '0 4px 0 0'
                                         }}
-                                        aria-label="Filter courses by branch"
+                                        aria-label={`Filter ${L.coursesLower} by branch`}
                                     >
                                         <option value="all">All Branches</option>
                                         {branches.map(b => (
@@ -655,7 +659,7 @@ export default function CoursesPage() {
                                     cursor: 'pointer'
                                 }}
                             >
-                                <Plus size={16} /> Create Course
+                                <Plus size={16} /> {L.coursesCreateButton}
                             </button>
                         )}
                     </div>
@@ -663,21 +667,21 @@ export default function CoursesPage() {
 
                 {!courses ? <PageState error={error} /> : viewMode === 'table' ? (
                     <div className="cs-card" style={{ width: '100%', overflow: 'hidden' }}>
-                        <div style={{ overflowX: 'auto', width: '100%' }}>
-                            <table className="cs-table" style={{ width: '100%' }}>
+                        <div style={{ width: '100%' }}>
+                            <table className="cs-table" style={{ width: '100%', tableLayout: 'fixed' }}>
                                 <thead>
                                     <tr>
-                                        <th style={{ padding: '8px 12px' }}>Course</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Code</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Category</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Level</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Branch</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Fee</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Billing</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Duration</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Batches</th>
-                                        <th style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>Status</th>
-                                        <th style={{ width: '76px', textAlign: 'center', padding: '8px 10px', whiteSpace: 'nowrap' }}>Action</th>
+                                        <th style={{ width: '16%', padding: '10px 6px 10px 12px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColCourse}</th>
+                                        <th style={{ width: '10%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Code</th>
+                                        <th style={{ width: '10%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColCategory}</th>
+                                        <th style={{ width: '9%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColLevel}</th>
+                                        <th style={{ width: '9%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Branch</th>
+                                        <th style={{ width: '8%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColFee}</th>
+                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Billing</th>
+                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Duration</th>
+                                        <th style={{ width: '13%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColBatches}</th>
+                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Status</th>
+                                        <th style={{ width: '7%', padding: '10px 10px 10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -686,7 +690,7 @@ export default function CoursesPage() {
                                             <td colSpan={11} style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--cs-text-muted)' }}>
                                                 <div style={{ fontSize: '13.5px', marginBottom: '12px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                                     {courses.length === 0
-                                                        ? 'No courses created yet.'
+                                                        ? L.coursesEmptyState
                                                         : branchFilter !== 'all'
                                                             ? `No courses found for ${branches.find(b => b.branchId === branchFilter)?.name || 'the selected branch'}.`
                                                             : 'No courses match your search or filter.'}
@@ -698,7 +702,7 @@ export default function CoursesPage() {
                                                         onClick={openCreateCourse}
                                                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                                     >
-                                                        <Plus size={14} /> {courses.length === 0 ? 'Create First Course' : 'Create Course'}
+                                                        <Plus size={14} /> {courses.length === 0 ? L.coursesCreateFirstButton : L.coursesCreateButton}
                                                     </button>
                                                 )}
                                             </td>
@@ -706,13 +710,13 @@ export default function CoursesPage() {
                                     ) : (
                                         paginatedCourses.map(c => (
                                             <tr key={c.courseId}>
-                                                <td style={{ padding: '8px 12px' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <td style={{ padding: '10px 8px 10px 12px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                                                         <div style={{ width: 28, height: 28, borderRadius: '7px', background: 'rgba(108,99,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                                                             <BookOpen size={14} color="#6C63FF" />
                                                         </div>
-                                                        <div style={{ minWidth: 0 }}>
-                                                            <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '240px' }} title={c.title}>{c.title}</div>
+                                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                                            <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.title}>{c.title}</div>
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '1px' }}>
                                                                 {c.startDate && (
                                                                     <span style={{ fontSize: '10.5px', color: 'var(--cs-primary)', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
@@ -727,32 +731,32 @@ export default function CoursesPage() {
                                                         </div>
                                                     </div>
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                     <code style={{ fontSize: '11px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', padding: '2px 5px', borderRadius: '4px' }}>{c.code}</code>
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
-                                                    <span className="badge badge-secondary" style={{ fontSize: '11px' }}>
-                                                        <Tag size={10} style={{ marginRight: '4px' }} />{c.category}
+                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    <span className="badge badge-secondary" style={{ fontSize: '11px', padding: '2px 7px', display: 'inline-flex', alignItems: 'center', gap: '4px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                        <Tag size={10} style={{ flexShrink: 0 }} />{c.category}
                                                     </span>
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
+                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
                                                     {c.level || '—'}
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
-                                                    <span className="badge badge-secondary" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                        <Building2 size={10} /> {c.branchName || 'All Branches'}
+                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    <span className="badge badge-secondary" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                        <Building2 size={10} style={{ flexShrink: 0 }} /> {c.branchName || 'All Branches'}
                                                     </span>
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap', fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                                                <td style={{ padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
                                                     {formatMoney(c.tuitionAmount, currency)}
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-secondary)', textTransform: 'capitalize' }}>
+                                                <td style={{ padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-secondary)', textTransform: 'capitalize' }}>
                                                     {c.billingPeriod}
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-muted)' }}>
+                                                <td style={{ padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-muted)' }}>
                                                     {c.durationMonths ? `${c.durationMonths} mo` : '—'}
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                                                <td style={{ padding: '10px 5px', textAlign: 'center', overflow: 'hidden' }}>
                                                     <button
                                                         type="button"
                                                         onClick={() => setViewingBatchesCourse(c)}
@@ -765,20 +769,25 @@ export default function CoursesPage() {
                                                             cursor: 'pointer',
                                                             display: 'inline-flex',
                                                             alignItems: 'center',
+                                                            justifyContent: 'center',
                                                             gap: '3px',
-                                                            padding: 0
+                                                            padding: 0,
+                                                            maxWidth: '100%',
+                                                            overflow: 'hidden',
+                                                            textOverflow: 'ellipsis',
+                                                            whiteSpace: 'nowrap',
                                                         }}
-                                                        title="Click to view batches for this course"
+                                                        title={`Click to view ${L.batchesLower} for this ${L.courseLower}`}
                                                     >
-                                                        <Calendar size={11} /> {c.batchCount} {c.batchCount === 1 ? 'batch' : 'batches'}
+                                                        <Calendar size={11} style={{ flexShrink: 0 }} /> {c.batchCount} {c.batchCount === 1 ? L.batchLower : L.batchesLower}
                                                     </button>
                                                 </td>
-                                                <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                                                <td style={{ padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                                     <span className={`badge ${c.isActive ? 'badge-success' : 'badge-secondary'}`} style={{ fontSize: '11px' }}>
                                                         {c.isActive ? 'active' : 'draft'}
                                                     </span>
                                                 </td>
-                                                <td style={{ padding: '8px 10px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                                <td style={{ padding: '10px 10px 10px 6px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                                     {canManage && (
                                                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                                                             <button
@@ -851,7 +860,7 @@ export default function CoursesPage() {
                             gap: '10px'
                         }}>
                             <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
-                                Showing {filteredCourses.length === 0 ? 0 : offset + 1}–{Math.min(offset + PAGE_SIZE, filteredCourses.length)} of {filteredCourses.length} courses
+                                Showing {filteredCourses.length === 0 ? 0 : offset + 1}–{Math.min(offset + PAGE_SIZE, filteredCourses.length)} of {filteredCourses.length} {L.coursesLower}
                             </span>
                             {totalPages > 1 && (
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -946,7 +955,7 @@ export default function CoursesPage() {
                                 <div className="cs-card" style={{ padding: '40px 20px', textAlign: 'center', width: '100%', gridColumn: '1 / -1' }}>
                                     <div style={{ fontSize: '13.5px', marginBottom: '12px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                         {courses.length === 0
-                                            ? 'No courses created yet.'
+                                            ? L.coursesEmptyState
                                             : branchFilter !== 'all'
                                                 ? `No courses found for ${branches.find(b => b.branchId === branchFilter)?.name || 'the selected branch'}.`
                                                 : 'No courses match your search or filter.'}
@@ -958,7 +967,7 @@ export default function CoursesPage() {
                                             onClick={openCreateCourse}
                                             style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                         >
-                                            <Plus size={14} /> {courses.length === 0 ? 'Create First Course' : 'Create Course'}
+                                            <Plus size={14} /> {courses.length === 0 ? L.coursesCreateFirstButton : L.coursesCreateButton}
                                         </button>
                                     )}
                                 </div>
@@ -1076,9 +1085,9 @@ export default function CoursesPage() {
                                                     alignItems: 'center',
                                                     gap: '4px'
                                                 }}
-                                                title="Click to view batches for this course"
+                                                title={`Click to view ${L.batchesLower} for this ${L.courseLower}`}
                                             >
-                                                {c.batchCount} {c.batchCount === 1 ? 'batch' : 'batches'} • {c.studentCount} students
+                                                {c.batchCount} {c.batchCount === 1 ? L.batchLower : L.batchesLower} • {c.studentCount} {L.studentsLower}
                                             </button>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                                                 <Link
@@ -1116,7 +1125,7 @@ export default function CoursesPage() {
                                 gap: '10px'
                             }}>
                                 <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
-                                    Showing {offset + 1}–{Math.min(offset + PAGE_SIZE, filteredCourses.length)} of {filteredCourses.length} courses
+                                    Showing {offset + 1}–{Math.min(offset + PAGE_SIZE, filteredCourses.length)} of {filteredCourses.length} {L.coursesLower}
                                 </span>
                                 {totalPages > 1 && (
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1279,11 +1288,11 @@ export default function CoursesPage() {
 
             {/* Create Course Modal */}
             {creating && (
-                <Modal title={form.isActive ? 'Create Course' : 'Create Course (Draft)'} onClose={() => setCreating(false)} maxWidth="660px">
+                <Modal title={form.isActive ? L.coursesCreateButton : `${L.coursesCreateButton} (Draft)`} onClose={() => setCreating(false)} maxWidth="660px">
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
                             <div>
-                                <label className="cs-label">Course Title</label>
+                                <label className="cs-label">{L.course} Title</label>
                                 <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                             </div>
                             <div>
@@ -1297,7 +1306,7 @@ export default function CoursesPage() {
                                     className="cs-input"
                                     required
                                     maxLength={30}
-                                    placeholder="e.g. SCI-10 or 101"
+                                    placeholder={L.course === 'Course' ? 'e.g. SCI-10 or 101' : `e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
                                     value={form.code}
                                     onChange={e => {
                                         const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
@@ -1309,12 +1318,12 @@ export default function CoursesPage() {
                                 </div>
                             </div>
                             <div>
-                                <label className="cs-label" htmlFor="course-categories">Category</label>
+                                <label className="cs-label" htmlFor="course-categories">{L.coursesColCategory}</label>
                                 <CategorySelect id="course-categories" value={form.category} options={categories} onChange={category => setForm(f => ({ ...f, category }))} />
                             </div>
                             <div>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <label className="cs-label">Level</label>
+                                    <label className="cs-label">{L.level}</label>
                                     <span style={{ fontSize: '11px', color: form.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
                                         {form.level.length}/50
                                     </span>
@@ -1322,13 +1331,19 @@ export default function CoursesPage() {
                                 <input
                                     className="cs-input"
                                     maxLength={50}
-                                    placeholder="e.g. Class 10, Beginner"
+                                    list={L.levelOptions ? 'category-level-options' : undefined}
+                                    placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Class 10, Beginner'}
                                     value={form.level}
                                     onChange={e => {
                                         const clean = e.target.value.slice(0, 50);
                                         setForm({ ...form, level: clean });
                                     }}
                                 />
+                                {L.levelOptions && (
+                                    <datalist id="category-level-options">
+                                        {L.levelOptions.map(opt => <option key={opt} value={opt} />)}
+                                    </datalist>
+                                )}
                                 <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
                                     Max 50 characters
                                 </div>
@@ -1360,7 +1375,7 @@ export default function CoursesPage() {
                                     </select>
                                 )}
                                 <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    {branchScoped ? 'Course will be created for your assigned branch' : 'Select the branch offering this course, or leave as All Branches'}
+                                    {branchScoped ? `${L.course} will be created for your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
                                 </div>
                             </div>
                             <div>
@@ -1372,7 +1387,7 @@ export default function CoursesPage() {
                                     onChange={e => setForm({ ...form, startDate: e.target.value })}
                                 />
                                 <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Select the date when this course starts
+                                    Select the date when this {L.courseLower} starts
                                 </div>
                             </div>
                         </div>
@@ -1448,10 +1463,10 @@ export default function CoursesPage() {
                                     <Award size={18} style={{ color: '#4f46e5' }} />
                                     <div>
                                         <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary, #0f172a)' }}>
-                                            Course Completion Criteria
+                                            {L.course} Completion Criteria
                                         </div>
                                         <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #64748b)' }}>
-                                            Configure automatic eligibility requirements for students to graduate
+                                            Configure automatic eligibility requirements for {L.studentsLower} to graduate
                                         </div>
                                     </div>
                                 </div>
@@ -1504,20 +1519,26 @@ export default function CoursesPage() {
                                                     onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAssessments: e.target.checked } }))}
                                                     style={{ accentColor: '#4f46e5' }}
                                                 />
-                                                Required Tests
+                                                {L.course === 'Course' ? 'Required Tests' : `Required ${L.exams}`}
                                             </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                 <input
                                                     type="number"
                                                     min="0"
                                                     max="50"
                                                     disabled={!(form.completionPolicy?.checkAssessments ?? true)}
                                                     value={form.completionPolicy?.requiredAssessments ?? 1}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredAssessments: Math.max(0, Number(e.target.value)) } }))}
+                                                    onChange={e => setForm(f => ({
+                                                        ...f,
+                                                        completionPolicy: {
+                                                            ...f.completionPolicy,
+                                                            requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
+                                                        },
+                                                    }))}
                                                     className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
+                                                    style={{ height: '30px', fontSize: '12px', minWidth: '58px', flex: '1 1 58px', padding: '0 8px' }}
                                                 />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>tests</span>
+                                                <span style={{ fontSize: '12px', color: '#64748b' }}>{L.course === 'Course' ? 'tests' : L.exams.toLowerCase()}</span>
                                             </div>
                                         </div>
 
@@ -1530,7 +1551,7 @@ export default function CoursesPage() {
                                                     onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkMarks: e.target.checked } }))}
                                                     style={{ accentColor: '#4f46e5' }}
                                                 />
-                                                Passing Marks
+                                                {L.course === 'Course' ? 'Passing Marks' : `Passing ${L.marks}`}
                                             </label>
                                             <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
                                                 <input
@@ -1556,7 +1577,7 @@ export default function CoursesPage() {
                                                     onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkSessions: e.target.checked } }))}
                                                     style={{ accentColor: '#4f46e5' }}
                                                 />
-                                                Min Sessions
+                                                {L.course === 'Course' ? 'Min Sessions' : `Min ${L.sessions}`}
                                             </label>
                                             <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
                                                 <input
@@ -1569,7 +1590,7 @@ export default function CoursesPage() {
                                                     className="cs-input"
                                                     style={{ height: '30px', fontSize: '12px' }}
                                                 />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>classes</span>
+                                                <span style={{ fontSize: '12px', color: '#64748b' }}>{L.sessionsLower}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -1583,7 +1604,7 @@ export default function CoursesPage() {
                                                 onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkDuration: e.target.checked } }))}
                                                 style={{ accentColor: '#4f46e5' }}
                                             />
-                                            <span>Require course duration ({form.durationMonths || '12'} mo) to elapse</span>
+                                            <span>Require {L.courseLower} duration ({form.durationMonths || '12'} mo) to elapse</span>
                                         </label>
                                         <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                                             <input
@@ -1592,7 +1613,7 @@ export default function CoursesPage() {
                                                 onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requireApproval: e.target.checked } }))}
                                                 style={{ accentColor: '#4f46e5' }}
                                             />
-                                            <span>Require teacher / branch manager approval</span>
+                                            <span>Require {L.teacherLower} / branch manager approval</span>
                                         </label>
                                     </div>
                                 </div>
@@ -1601,7 +1622,7 @@ export default function CoursesPage() {
 
                         {message && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{message}</div>}
                         <button className="btn-primary" type="submit" disabled={form.subjects.length === 0} style={{ alignSelf: 'flex-end' }}>
-                            {form.isActive ? 'Create Course' : 'Save Draft Course'}
+                            {form.isActive ? L.coursesCreateButton : `Save Draft ${L.course}`}
                         </button>
                     </form>
                 </Modal>
@@ -1613,7 +1634,7 @@ export default function CoursesPage() {
                     <form onSubmit={submitEdit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
                             <div>
-                                <label className="cs-label">Course Title</label>
+                                <label className="cs-label">{L.course} Title</label>
                                 <input className="cs-input" required value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
                             </div>
                             <div>
@@ -1627,7 +1648,7 @@ export default function CoursesPage() {
                                     className="cs-input"
                                     required
                                     maxLength={30}
-                                    placeholder="e.g. SCI-10 or 101"
+                                    placeholder={L.course === 'Course' ? 'e.g. SCI-10 or 101' : `e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
                                     value={editForm.code}
                                     onChange={e => {
                                         const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
@@ -1639,12 +1660,12 @@ export default function CoursesPage() {
                                 </div>
                             </div>
                             <div>
-                                <label className="cs-label" htmlFor="edit-course-categories">Category</label>
+                                <label className="cs-label" htmlFor="edit-course-categories">{L.coursesColCategory}</label>
                                 <CategorySelect id="edit-course-categories" value={editForm.category} options={categories} onChange={category => setEditForm(f => ({ ...f, category }))} />
                             </div>
                             <div>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <label className="cs-label">Level</label>
+                                    <label className="cs-label">{L.level}</label>
                                     <span style={{ fontSize: '11px', color: editForm.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
                                         {editForm.level.length}/50
                                     </span>
@@ -1652,7 +1673,8 @@ export default function CoursesPage() {
                                 <input
                                     className="cs-input"
                                     maxLength={50}
-                                    placeholder="e.g. Class 10, Beginner"
+                                    list={L.levelOptions ? 'category-level-options' : undefined}
+                                    placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Class 10, Beginner'}
                                     value={editForm.level}
                                     onChange={e => {
                                         const clean = e.target.value.slice(0, 50);
@@ -1779,10 +1801,10 @@ export default function CoursesPage() {
                                     <Award size={18} style={{ color: '#4f46e5' }} />
                                     <div>
                                         <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary, #0f172a)' }}>
-                                            Course Completion Criteria
+                                            {L.course} Completion Criteria
                                         </div>
                                         <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #64748b)' }}>
-                                            Configure automatic eligibility requirements for students to graduate
+                                            Configure automatic eligibility requirements for {L.studentsLower} to graduate
                                         </div>
                                     </div>
                                 </div>
@@ -1835,20 +1857,26 @@ export default function CoursesPage() {
                                                     onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAssessments: e.target.checked } }))}
                                                     style={{ accentColor: '#4f46e5' }}
                                                 />
-                                                Required Tests
+                                                {L.course === 'Course' ? 'Required Tests' : `Required ${L.exams}`}
                                             </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                 <input
                                                     type="number"
                                                     min="0"
                                                     max="50"
                                                     disabled={!(editForm.completionPolicy?.checkAssessments ?? true)}
                                                     value={editForm.completionPolicy?.requiredAssessments ?? 1}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredAssessments: Math.max(0, Number(e.target.value)) } }))}
+                                                    onChange={e => setEditForm(f => ({
+                                                        ...f,
+                                                        completionPolicy: {
+                                                            ...f.completionPolicy,
+                                                            requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
+                                                        },
+                                                    }))}
                                                     className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
+                                                    style={{ height: '30px', fontSize: '12px', minWidth: '58px', flex: '1 1 58px', padding: '0 8px' }}
                                                 />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>tests</span>
+                                                <span style={{ fontSize: '12px', color: '#64748b' }}>{L.course === 'Course' ? 'tests' : L.exams.toLowerCase()}</span>
                                             </div>
                                         </div>
 
@@ -1969,7 +1997,7 @@ export default function CoursesPage() {
 
             {/* Delete Course Confirmation Modal */}
             {deletingCourse && (
-                <Modal title="Delete Course" onClose={() => { if (!deleteLoading) setDeletingCourse(null); }} maxWidth="480px">
+                <Modal title={`Delete ${L.course}`} onClose={() => { if (!deleteLoading) setDeletingCourse(null); }} maxWidth="480px">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                         <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px' }}>
                             <div style={{
@@ -1991,7 +2019,7 @@ export default function CoursesPage() {
                                     Delete {deletingCourse.title}?
                                 </h3>
                                 <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--cs-text-muted)', lineHeight: 1.5 }}>
-                                    Are you sure you want to permanently delete this {deletingCourse.isActive ? 'active' : 'draft'} course (<code>{deletingCourse.code}</code>)? This action cannot be undone.
+                                    Are you sure you want to permanently delete this {deletingCourse.isActive ? 'active' : 'draft'} {L.courseLower} (<code>{deletingCourse.code}</code>)? This action cannot be undone.
                                 </p>
                             </div>
                         </div>
@@ -2112,6 +2140,7 @@ function SubjectFeeAllocator({
     onSetAll: (rows: SubjectFeeRow[]) => void;
     suggestions: string[];
 }) {
+    const L = useLabels();
     const courseTotal = Math.round(Number(totalFee) || 0);
     const allocated = Math.round(subjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
     const remaining = courseTotal - allocated;
@@ -2176,7 +2205,7 @@ function SubjectFeeAllocator({
     return (
         <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px', background: 'var(--cs-surface-2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
-                <label className="cs-label" style={{ marginBottom: 0 }}>Subjects &amp; Fee Allocation</label>
+                <label className="cs-label" style={{ marginBottom: 0 }}>{L.subjects} &amp; Fee Allocation</label>
                 {subjects.length > 0 && courseTotal > 0 && (
                     <button type="button" className="btn-ghost" onClick={distributeEqually} style={{ fontSize: '11.5px', padding: '3px 8px', color: 'var(--cs-primary)' }}>
                         Distribute Equally
@@ -2220,16 +2249,16 @@ function SubjectFeeAllocator({
                         </div>
                     ))}
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', padding: '6px 8px', borderRadius: '6px', background: isBalanced ? 'rgba(16,185,129,0.08)' : 'rgba(245,158,11,0.08)', color: isBalanced ? '#059669' : '#B45309', fontWeight: 600, flexWrap: 'wrap', gap: '8px' }}>
-                        <span>Course Fee: {formatMoney(courseTotal, currency)}</span>
+                        <span>{L.course} Fee: {formatMoney(courseTotal, currency)}</span>
                         <span>Allocated: {formatMoney(allocated, currency)}</span>
-                        <span>{remaining === 0 ? 'Balanced' : remaining > 0 ? `Unallocated: ${formatMoney(remaining, currency)}` : `Course fee lowered — reduce subject fees by ${formatMoney(Math.abs(remaining), currency)}`}</span>
+                        <span>{remaining === 0 ? 'Balanced' : remaining > 0 ? `Unallocated: ${formatMoney(remaining, currency)}` : `${L.course} fee lowered — reduce ${L.subjectLower} fees by ${formatMoney(Math.abs(remaining), currency)}`}</span>
                     </div>
                 </div>
             )}
 
             <div style={{ display: 'flex', gap: '8px' }}>
                 <input className="cs-input"
-                    placeholder={isFullyAllocated ? 'Course fee fully allocated' : 'Type a subject and press Enter'}
+                    placeholder={isFullyAllocated ? `${L.course} fee fully allocated` : `Type a ${L.subjectLower} and press Enter`}
                     value={input}
                     disabled={isFullyAllocated}
                     onChange={e => onInputChange(e.target.value)}
@@ -2247,8 +2276,8 @@ function SubjectFeeAllocator({
             {isFullyAllocated && (
                 <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '6px' }}>
                     {remaining === 0
-                        ? 'The full course fee is already allocated. Lower a subject’s fee or raise the course fee to add another subject.'
-                        : 'Allocated fees exceed the course fee. Lower a subject’s fee or raise the course fee before adding another subject.'}
+                        ? `The full ${L.courseLower} fee is already allocated. Lower a ${L.subjectLower}’s fee or raise the ${L.courseLower} fee to add another ${L.subjectLower}.`
+                        : `Allocated fees exceed the ${L.courseLower} fee. Lower a ${L.subjectLower}’s fee or raise the ${L.courseLower} fee before adding another ${L.subjectLower}.`}
                 </div>
             )}
             {!isFullyAllocated && suggestions.length > 0 && (

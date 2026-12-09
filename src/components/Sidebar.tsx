@@ -14,6 +14,7 @@ import { can, clearSession, homePath, saveSession, useSession, type SessionState
 import { useWorkspace } from '@/lib/workspace';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+import { useLabels } from '@/academy-categories/labels';
 
 const navGroups = [
     {
@@ -42,6 +43,12 @@ const navGroups = [
             { href: '/dashboard/tests', icon: FileCheck, label: 'Tests & Results', permission: 'academics.read' },
             { href: '/dashboard/notices', icon: Bell, label: 'Notices & Events', permission: 'academics.read' },
             { href: '/dashboard/achievements', icon: Trophy, label: 'Achievements', permission: 'academics.read' },
+        ]
+    },
+    {
+        label: 'Inventory',
+        items: [
+            { href: '/dashboard/welcome-kits', icon: Package, label: 'Welcome Kits', permission: 'students.read' },
         ]
     },
     {
@@ -76,6 +83,26 @@ export default function Sidebar() {
     const session = useSession();
     const { workspace } = useWorkspace();
     const { category, config } = useAcademyCategory();
+    const L = useLabels();
+    const navLabelMap: Record<string, string> = {
+        '/dashboard': L.navDashboard,
+        '/dashboard/branches': L.navBranches,
+        '/dashboard/courses': L.navCourses,
+        '/dashboard/batches': L.navBatches,
+        '/dashboard/students': L.navStudents,
+        '/dashboard/id-cards': L.navIdCards,
+        '/dashboard/guardians': L.navGuardians,
+        '/dashboard/fees': L.navFees,
+        '/dashboard/invoices': L.navInvoices,
+        '/dashboard/payments': L.navPayments,
+        '/dashboard/attendance': L.navAttendance,
+        '/dashboard/tests': L.navTests,
+        '/dashboard/notices': L.navNotices,
+        '/dashboard/achievements': L.navAchievements,
+        '/dashboard/staff': L.navStaff,
+        '/dashboard/reports': L.navReports,
+        '/dashboard/settings': L.navSettings,
+    };
     const logoUrl = workspace?.organization.branding.logoUrl;
     const branchScoped = !!session?.session.branchId;
     const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -139,7 +166,7 @@ export default function Sidebar() {
                                 {session?.session.tenantName ?? <>Class<span className="gradient-text">Sphere</span></>}
                             </div>
                             <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>
-                                {category !== 'academic'
+                                {category !== 'tuition'
                                     ? config.subtitle
                                     : (workspace?.organization.academyType ? `${workspace.organization.academyType} Academy` : 'Management Platform')}
                             </div>
@@ -173,37 +200,7 @@ export default function Sidebar() {
 
                 {/* Nav */}
                 <nav className="no-scrollbar" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 10px' }}>
-                    {category !== 'academic' ? (
-                        config.sidebar.map(group => (
-                            <div key={group.label} style={{ marginBottom: '8px' }}>
-                                {!collapsed && (
-                                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--cs-text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', padding: '6px 8px', marginTop: '8px' }}>
-                                        {group.label}
-                                    </div>
-                                )}
-                                {group.items.map(item => {
-                                    const CAT_ICONS: Record<string, React.ElementType> = {
-                                        LayoutDashboard, Building2, BookOpen, Calendar, GraduationCap, Users, UserCog,
-                                        ShieldCheck, Trophy, MapPin, QrCode, Star, Award, Package, CreditCard, Receipt,
-                                        BarChart3, Settings, Shield, ClipboardList, FileCheck, Sparkles, Video, Clock, Image: ImageIcon,
-                                    };
-                                    const Icon = CAT_ICONS[item.icon] ?? LayoutDashboard;
-                                    const active = pathname === item.route;
-                                    return (
-                                        <Link key={item.route} href={item.route} onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
-                                            <div
-                                                className={`sidebar-link${active ? ' active' : ''}`}
-                                                style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}
-                                            >
-                                                <Icon size={18} style={{ flexShrink: 0 }} />
-                                                {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</span>}
-                                            </div>
-                                        </Link>
-                                    );
-                                })}
-                            </div>
-                        ))
-                    ) : navGroups.map(group => {
+                    {navGroups.map(group => {
                         const items = group.items.filter(item => can(session, item.permission));
                         if (items.length === 0) return null;
                         return (
@@ -215,11 +212,12 @@ export default function Sidebar() {
                                 )}
                                 {items.map(item => {
                                     const active = pathname === item.href;
+                                    const label = navLabelMap[item.href] ?? item.label;
                                     return (
                                         <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
                                             <div className={`sidebar-link${active ? ' active' : ''}`} style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>
                                                 <item.icon size={18} style={{ flexShrink: 0 }} />
-                                                {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</span>}
+                                                {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>}
                                             </div>
                                         </Link>
                                     );

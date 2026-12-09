@@ -4,6 +4,7 @@ import { ClipboardCheck } from 'lucide-react';
 import Modal from '@/components/Modal';
 import { Metric } from '@/components/TransferFinance';
 import { api, formatDate, formatMoney, useApi } from '@/lib/api';
+import { useLabels } from '@/academy-categories/labels';
 
 export type VerificationStatus = 'verified' | 'pending_verification' | 'attendance_missing' | 'finance_review_required';
 interface SessionEntry { date: string; scheduled: boolean; extra: boolean; state: string; attendance: string | null; note: string | null }
@@ -47,6 +48,13 @@ const keepForm = (e: React.KeyboardEvent) => { if (e.key === 'Enter') e.preventD
 export default function ConsumptionReview({ enrollmentId, until, currency, onView, showManual }: {
     enrollmentId: string; until?: string; currency: string; onView?: (view: ConsumptionView | null) => void; showManual?: boolean;
 }) {
+    const L = useLabels();
+    const stateLabel: Record<string, string> = {
+        missing: `${L.session} held, attendance not marked`,
+        unconfirmed: `Nothing recorded: was the ${L.sessionLower} held?`,
+        conflict: 'Cancelled, but attendance exists',
+        unscheduled: `Attendance exists, but no ${L.sessionLower} is scheduled`,
+    };
     const { data, error, reload } = useApi<ConsumptionView>(`/billing/consumption?enrollmentId=${enrollmentId}${until ? `&until=${until}` : ''}`);
     const [reason, setReason] = useState('');
     const [manual, setManual] = useState({ amount: '', reason: '' });
@@ -122,7 +130,7 @@ export default function ConsumptionReview({ enrollmentId, until, currency, onVie
                                             {a.sessions.map(x => (
                                                 <tr key={x.date}>
                                                     <td style={{ whiteSpace: 'nowrap' }}>{formatDate(x.date)}</td>
-                                                    <td>{x.extra ? 'Extra class' : x.scheduled ? 'Scheduled' : 'Not scheduled'}</td>
+                                                    <td>{x.extra ? `Extra ${L.sessionLower}` : x.scheduled ? 'Scheduled' : 'Not scheduled'}</td>
                                                     <td style={{ fontWeight: 600, color: SESSION[x.state]?.color }}>{SESSION[x.state]?.label ?? x.state}{x.attendance && !['present', 'absent', 'excused'].includes(x.state) ? ` (marked ${x.attendance})` : x.attendance === 'late' ? ' (late)' : ''}</td>
                                                     <td style={{ color: 'var(--cs-text-secondary)' }}>{x.note ?? ''}</td>
                                                 </tr>
@@ -151,7 +159,7 @@ export default function ConsumptionReview({ enrollmentId, until, currency, onVie
                                 {a.unresolved.map(x => (
                                     <div key={x.date} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', background: 'var(--cs-surface)', border: '1px solid var(--cs-border)', borderRadius: '8px', padding: '6px 10px', fontSize: '12px' }}>
                                         <b style={{ minWidth: '86px' }}>{formatDate(x.date)}</b>
-                                        <span style={{ flex: 1, minWidth: '150px', color: 'var(--cs-text-secondary)' }}>{STATE[x.state] ?? x.state}{x.state === 'unscheduled' && x.note ? ` (${x.note.toLowerCase()})` : ''}</span>
+                                        <span style={{ flex: 1, minWidth: '150px', color: 'var(--cs-text-secondary)' }}>{stateLabel[x.state] ?? STATE[x.state] ?? x.state}{x.state === 'unscheduled' && x.note ? ` (${x.note.toLowerCase()})` : ''}</span>
                                         {x.state !== 'missing' && p.canConfirm && (
                                             <button type="button" className="btn-secondary" style={small} disabled={!ready} onClick={() => run({ action: 'confirm_session', date: x.date, status: 'conducted', reason })}>{x.state === 'unscheduled' ? 'Extra class held' : 'Class held'}</button>
                                         )}
@@ -247,6 +255,7 @@ const newPolicy: PolicyForm = { courseId: null, method: 'session', absentCounts:
 
 /** Academy rule for consumed fees, with optional rules per course. */
 export function ConsumptionPolicyCard({ canEdit }: { canEdit: boolean }) {
+    const L = useLabels();
     const { data, error, reload } = useApi<Policy[]>('/billing/consumption?view=policy');
     const { data: courses } = useApi<Array<{ courseId: string; title: string }>>('/courses');
     const [form, setForm] = useState<PolicyForm | null>(null);
@@ -290,7 +299,7 @@ export function ConsumptionPolicyCard({ canEdit }: { canEdit: boolean }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <div>
                     <div style={{ fontSize: '14px', fontWeight: 700 }}>Fee consumption policy</div>
-                    <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>How much of the old course fee is used when a student changes course.</div>
+                    <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>How much of the old {L.courseLower} fee is used when a {L.studentLower} changes {L.courseLower}.</div>
                 </div>
                 {canEdit && <button type="button" className="btn-secondary" style={{ ...small, padding: '5px 12px' }} disabled={!data} onClick={() => edit(null)}>{isDefault ? 'Edit policy' : 'Set policy'}</button>}
             </div>
@@ -298,7 +307,7 @@ export function ConsumptionPolicyCard({ canEdit }: { canEdit: boolean }) {
             {data && !isDefault && <div style={{ ...warn, marginTop: '10px' }}>No academy policy is set. Finance must review every transfer with payments by hand.</div>}
             {(data ?? []).map(x => (
                 <div key={x.courseId ?? 'default'} style={{ fontSize: '12.5px', marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <b>{x.courseTitle ?? 'All courses'}:</b> <span style={{ color: 'var(--cs-text-secondary)' }}>{describe(x)}</span>
+                    <b>{x.courseTitle ?? `All ${L.coursesLower}`}:</b> <span style={{ color: 'var(--cs-text-secondary)' }}>{describe(x)}</span>
                     {canEdit && x.courseId && <button type="button" className="btn-ghost" style={{ ...small, color: 'var(--cs-primary)' }} onClick={() => edit(x.courseId)}>Edit</button>}
                 </div>
             ))}
@@ -308,15 +317,15 @@ export function ConsumptionPolicyCard({ canEdit }: { canEdit: boolean }) {
                         <div>
                             <label className="cs-label" htmlFor="cp-course">Applies to</label>
                             <select id="cp-course" className="cs-input" value={form.courseId ?? ''} onChange={e => edit(e.target.value || null)}>
-                                <option value="">All courses (academy default)</option>
+                                <option value="">All {L.coursesLower} (academy default)</option>
                                 {(courses ?? []).map(c => <option key={c.courseId} value={c.courseId}>{c.title}</option>)}
                             </select>
                         </div>
                         <div>
                             <label className="cs-label" htmlFor="cp-method">Method</label>
                             <select id="cp-method" className="cs-input" value={form.method} onChange={e => setForm(f => f && ({ ...f, method: e.target.value as Policy['method'] }))}>
-                                <option value="session">Per session: fee ÷ all sessions of the course</option>
-                                <option value="monthly">Monthly: fee ÷ course months, completed months only</option>
+                                <option value="session">Per session: fee ÷ all sessions of the {L.courseLower}</option>
+                                <option value="monthly">Monthly: fee ÷ {L.courseLower} months, completed months only</option>
                                 <option value="manual">Manual Finance review</option>
                             </select>
                         </div>
@@ -324,7 +333,7 @@ export function ConsumptionPolicyCard({ canEdit }: { canEdit: boolean }) {
                             <>
                                 {check('absentCounts', 'An absence counts as consumed')}
                                 {check('excusedCounts', 'An excused absence counts as consumed')}
-                                {check('cancelledCounts', 'A cancelled class counts as consumed')}
+                                {check('cancelledCounts', `A cancelled ${L.sessionLower} counts as consumed`)}
                             </>
                         )}
                         {form.method === 'monthly' && (

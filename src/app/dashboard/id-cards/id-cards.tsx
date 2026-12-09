@@ -1,22 +1,26 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
     CreditCard, Search, Plus, Layers, RefreshCw, ShieldAlert,
     ShieldOff, ShieldCheck, Eye, Download, History, CheckCircle2,
-    AlertTriangle, FileText,
+    AlertTriangle, FileText, ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import Topbar from '@/components/Topbar';
 import Modal from '@/components/Modal';
 import StudentIdCard, {
     CARD_STATUS_META,
     downloadBulkIdCardsPdf,
+    downloadIdCardPdf,
+    downloadIdCardPng,
+    printIdCard,
     type StudentIdCardData,
     type IdCardStatus,
 } from '@/components/StudentIdCard';
 import { api, useApi } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
+import { useLabels } from '@/academy-categories/labels';
 
 interface StudentOption {
     studentId: string;
@@ -28,6 +32,7 @@ interface StudentOption {
 }
 
 export default function IdCardsPage() {
+    const L = useLabels();
     const session = useSession();
     const { workspace } = useWorkspace();
     const canWrite = can(session, 'students.write');
@@ -68,6 +73,7 @@ export default function IdCardsPage() {
 
     const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     const [busyId, setBusyId] = useState<string | null>(null);
+    const [currentPage, setCurrentPage] = useState(1);
 
     const queryParams = new URLSearchParams();
     if (search.trim()) queryParams.set('q', search.trim());
@@ -84,6 +90,21 @@ export default function IdCardsPage() {
     const { data: studentsData } = useApi<{ students: StudentOption[] }>(showGenerateModal ? '/students?limit=200' : null);
 
     const cards = useMemo(() => data?.cards ?? [], [data]);
+    const PAGE_SIZE = 7;
+    const totalPages = Math.max(1, Math.ceil(cards.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const pagedCards = useMemo(() => {
+        const start = (safePage - 1) * PAGE_SIZE;
+        return cards.slice(start, start + PAGE_SIZE);
+    }, [cards, safePage]);
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [search, branchFilter, courseFilter, batchFilter, sessionFilter, statusFilter]);
+
+    useEffect(() => {
+        if (currentPage > totalPages) setCurrentPage(totalPages);
+    }, [currentPage, totalPages]);
     const branches = branchesApi && branchesApi.length > 0 ? branchesApi : (workspace?.branches ?? []);
 
     const sessions = useMemo(() => {
@@ -237,12 +258,12 @@ export default function IdCardsPage() {
     return (
         <>
             <Topbar
-                title="Student ID Cards"
-                subtitle="Issue, verify, export, and manage digital CR80 student identity cards"
+                title={L.idCardsPageTitle}
+                subtitle={L.idCardsPageSubtitle}
                 action={canWrite ? {
                     label: '+ Generate Card',
                     onClick: () => setShowGenerateModal(true),
-                    hint: 'Generate or update an individual student ID card',
+                    hint: `Generate or update an individual ${L.studentLower} ID card`,
                 } : undefined}
             />
 
@@ -285,7 +306,7 @@ export default function IdCardsPage() {
                             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                             <input
                                 className="cs-input pl-9"
-                                placeholder="Search by student name, Student ID, Admission No., or Card No…"
+                                placeholder={`Search by ${L.studentLower} name, ${L.student} ID, Admission No., or Card No…`}
                                 value={search}
                                 onChange={e => setSearch(e.target.value)}
                             />
@@ -318,11 +339,11 @@ export default function IdCardsPage() {
                             {branches.map(b => <option key={b.branchId} value={b.branchId}>{b.name}</option>)}
                         </select>
                         <select className="cs-input text-xs" value={courseFilter} onChange={e => setCourseFilter(e.target.value)}>
-                            <option value="all">All Courses</option>
+                            <option value="all">All {L.courses}</option>
                             {(courses ?? []).map(c => <option key={c.courseId} value={c.courseId}>{c.title}</option>)}
                         </select>
                         <select className="cs-input text-xs" value={batchFilter} onChange={e => setBatchFilter(e.target.value)}>
-                            <option value="all">All Batches</option>
+                            <option value="all">All {L.batches}</option>
                             {(batches ?? [])
                                 .filter(b => courseFilter === 'all' || b.courseId === courseFilter)
                                 .map(b => <option key={b.batchId} value={b.batchId}>{b.name}</option>)}
@@ -345,15 +366,15 @@ export default function IdCardsPage() {
                 {/* Cards Table */}
                 <div className="cs-card overflow-hidden">
                     {loading ? (
-                        <div className="p-8 text-center text-sm text-slate-500">Loading student ID cards…</div>
+                        <div className="p-8 text-center text-sm text-slate-500">Loading {L.studentLower} ID cards…</div>
                     ) : error ? (
                         <div className="p-8 text-center text-sm text-red-600">{error}</div>
                     ) : cards.length === 0 ? (
                         <div className="p-10 text-center space-y-2">
                             <CreditCard className="w-9 h-9 text-slate-300 mx-auto" />
-                            <div className="text-sm font-semibold text-slate-700">No student ID cards found</div>
+                            <div className="text-sm font-semibold text-slate-700">No {L.studentLower} ID cards found</div>
                             <div className="text-xs text-slate-500">
-                                ID cards are generated automatically when a student enrollment is approved, or you can use Generate / Bulk Generate above.
+                                ID cards are generated automatically when a {L.studentLower} enrollment is approved, or you can use Generate / Bulk Generate above.
                             </div>
                         </div>
                     ) : (
@@ -361,16 +382,16 @@ export default function IdCardsPage() {
                             <table className="w-full text-left text-sm">
                                 <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
                                     <tr>
-                                        <th className="px-4 py-3">Student</th>
+                                        <th className="px-4 py-3">{L.student}</th>
                                         <th className="px-4 py-3">Card Ref / ID</th>
-                                        <th className="px-4 py-3">Branch / Course / Batch</th>
+                                        <th className="px-4 py-3">Branch / {L.course} / {L.batch}</th>
                                         <th className="px-4 py-3">Validity</th>
                                         <th className="px-4 py-3">Status</th>
                                         <th className="px-4 py-3 text-right">Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
-                                    {cards.map(card => {
+                                    {pagedCards.map(card => {
                                         const meta = CARD_STATUS_META[card.effectiveStatus as IdCardStatus] ?? CARD_STATUS_META.pending;
                                         return (
                                             <tr key={card.cardId} className="hover:bg-slate-50/70">
@@ -401,7 +422,7 @@ export default function IdCardsPage() {
                                                 <td className="px-4 py-3 text-xs">
                                                     <div className="font-semibold text-slate-800">{card.student.courseName || 'Unassigned'}</div>
                                                     <div className="text-slate-500">
-                                                        {card.student.batchName || 'No batch'} · {card.student.branchName || 'Main Campus'}
+                                                        {card.student.batchName || `No ${L.batchLower}`} · {card.student.branchName || 'Main Campus'}
                                                     </div>
                                                 </td>
                                                 <td className="px-4 py-3 text-xs text-slate-600">
@@ -433,15 +454,6 @@ export default function IdCardsPage() {
                                                         </button>
                                                         {canWrite && (
                                                             <>
-                                                                <button
-                                                                    type="button"
-                                                                    disabled={busyId === card.cardId}
-                                                                    onClick={() => handleRegenerate(card)}
-                                                                    className="btn-ghost px-2 py-1.5 text-xs"
-                                                                    title="Regenerate / Sync Student Details"
-                                                                >
-                                                                    <RefreshCw size={13} />
-                                                                </button>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setReplaceTarget(card)}
@@ -489,6 +501,43 @@ export default function IdCardsPage() {
                                     })}
                                 </tbody>
                             </table>
+                            {cards.length > 0 && (
+                                <div className="px-4 py-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                                    <span>
+                                        Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, cards.length)} of {cards.length} cards
+                                    </span>
+                                    {totalPages > 1 && (
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                disabled={safePage <= 1}
+                                                onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                            >
+                                                <ChevronLeft size={13} /> Previous
+                                            </button>
+                                            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+                                                <button
+                                                    key={p}
+                                                    type="button"
+                                                    onClick={() => setCurrentPage(p)}
+                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${p === safePage ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                                >
+                                                    {p}
+                                                </button>
+                                            ))}
+                                            <button
+                                                type="button"
+                                                disabled={safePage >= totalPages}
+                                                onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                            >
+                                                Next <ChevronRight size={13} />
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
@@ -497,37 +546,107 @@ export default function IdCardsPage() {
             {/* Preview & History Modal */}
             {selectedCard && (
                 <Modal
-                    title={`Student ID Card — ${selectedCard.student.fullName}`}
+                    title={`${L.student} ID Card — ${selectedCard.student.fullName}`}
                     onClose={() => setSelectedCard(null)}
-                    maxWidth="620px"
+                    maxWidth="840px"
                 >
-                    <div className="space-y-5">
-                        <div className="flex justify-center">
-                            <StudentIdCard card={selectedCard} />
+                    <div className="grid grid-cols-1 md:grid-cols-[310px_1fr] gap-5 items-stretch">
+                        {/* Left: ID Card Stage */}
+                        <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-3.5 flex items-center justify-center">
+                            <StudentIdCard card={selectedCard} showActions={false} compact />
                         </div>
 
-                        <div className="border-t border-slate-200 pt-4">
-                            <div className="flex items-center gap-2 text-xs font-bold uppercase text-slate-500 mb-2">
-                                <History size={14} /> Card Version History
-                            </div>
-                            {loadingHistory ? (
-                                <div className="text-xs text-slate-500">Loading history…</div>
-                            ) : (
-                                <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                                    {historyCards.map(h => (
-                                        <div key={h.cardId} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
-                                            <div>
-                                                <span className="font-mono font-bold text-slate-800">{h.cardNumber}</span>
-                                                <span className="ml-2 text-slate-500">v{h.version} · Issued {h.issueDate}</span>
-                                                {h.statusReason && <span className="ml-2 text-slate-500">({h.statusReason})</span>}
-                                            </div>
-                                            <span className="font-bold uppercase text-[11px]" style={{ color: CARD_STATUS_META[h.effectiveStatus]?.color }}>
-                                                {h.effectiveStatus}
-                                            </span>
+                        {/* Right: Card Details, Actions & Version History */}
+                        <div className="flex flex-col justify-between gap-4">
+                            <div className="space-y-4">
+                                {/* Card Metadata Summary */}
+                                <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Card Details</span>
+                                        <span
+                                            className="rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase"
+                                            style={{
+                                                backgroundColor: CARD_STATUS_META[selectedCard.effectiveStatus]?.bg,
+                                                color: CARD_STATUS_META[selectedCard.effectiveStatus]?.color,
+                                            }}
+                                        >
+                                            {CARD_STATUS_META[selectedCard.effectiveStatus]?.label ?? selectedCard.effectiveStatus}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2 text-xs">
+                                        <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                                            <div className="text-[10px] font-semibold uppercase text-slate-400">Card Number</div>
+                                            <div className="font-mono font-bold text-slate-800 mt-0.5 truncate">{selectedCard.cardNumber}</div>
                                         </div>
-                                    ))}
+                                        <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                                            <div className="text-[10px] font-semibold uppercase text-slate-400">{L.student} ID</div>
+                                            <div className="font-bold text-slate-800 mt-0.5">{selectedCard.student.enrollmentNumber}</div>
+                                        </div>
+                                        <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                                            <div className="text-[10px] font-semibold uppercase text-slate-400">Issued</div>
+                                            <div className="font-semibold text-slate-700 mt-0.5">{selectedCard.issueDate}</div>
+                                        </div>
+                                        <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                                            <div className="text-[10px] font-semibold uppercase text-slate-400">Valid Until</div>
+                                            <div className="font-semibold text-slate-700 mt-0.5">{selectedCard.expiryDate}</div>
+                                        </div>
+                                    </div>
                                 </div>
-                            )}
+
+                                {/* Export & Print Actions */}
+                                <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2.5">Export &amp; Print</div>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => downloadIdCardPng(selectedCard, 'both')}
+                                            className="btn-secondary text-xs justify-center py-2"
+                                        >
+                                            <Download size={14} /> PNG
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => downloadIdCardPdf(selectedCard)}
+                                            className="btn-secondary text-xs justify-center py-2"
+                                        >
+                                            <FileText size={14} /> PDF
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => printIdCard(selectedCard)}
+                                            className="btn-primary text-xs justify-center py-2"
+                                        >
+                                            Print
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* Version History */}
+                                <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+                                    <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                                        <History size={13} /> Card Version History
+                                    </div>
+                                    {loadingHistory ? (
+                                        <div className="text-xs text-slate-500">Loading history…</div>
+                                    ) : (
+                                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                                            {historyCards.map(h => (
+                                                <div key={h.cardId} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                                                    <div className="min-w-0">
+                                                        <div className="font-mono font-bold text-slate-800 truncate">{h.cardNumber}</div>
+                                                        <div className="text-[11px] text-slate-500">
+                                                            v{h.version} · Issued {h.issueDate}{h.statusReason ? ` · ${h.statusReason}` : ''}
+                                                        </div>
+                                                    </div>
+                                                    <span className="font-bold uppercase text-[10.5px] shrink-0" style={{ color: CARD_STATUS_META[h.effectiveStatus]?.color }}>
+                                                        {h.effectiveStatus}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </Modal>
@@ -535,17 +654,17 @@ export default function IdCardsPage() {
 
             {/* Generate Single Card Modal */}
             {showGenerateModal && (
-                <Modal title="Generate Student ID Card" onClose={() => setShowGenerateModal(false)} maxWidth="480px">
+                <Modal title={`Generate ${L.student} ID Card`} onClose={() => setShowGenerateModal(false)} maxWidth="480px">
                     <form onSubmit={handleGenerateSingle} className="space-y-4">
                         <div>
-                            <label className="cs-label">Select Student</label>
+                            <label className="cs-label">Select {L.student}</label>
                             <select
                                 className="cs-input"
                                 required
                                 value={genStudentId}
                                 onChange={e => setGenStudentId(e.target.value)}
                             >
-                                <option value="">— Choose a student —</option>
+                                <option value="">— Choose a {L.studentLower} —</option>
                                 {(studentsData?.students ?? []).map(s => (
                                     <option key={s.studentId} value={s.studentId}>
                                         {s.firstName} {s.lastName} ({s.enrollmentNumber}) {s.batches ? `— ${s.batches}` : ''}
@@ -574,7 +693,7 @@ export default function IdCardsPage() {
 
             {/* Bulk Generate Modal */}
             {showBulkModal && (
-                <Modal title="Bulk Generate Student ID Cards" onClose={() => setShowBulkModal(false)} maxWidth="560px">
+                <Modal title={`Bulk Generate ${L.student} ID Cards`} onClose={() => setShowBulkModal(false)} maxWidth="560px">
                     <form onSubmit={handleBulkGenerate} className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
@@ -585,16 +704,16 @@ export default function IdCardsPage() {
                                 </select>
                             </div>
                             <div>
-                                <label className="cs-label">Course</label>
+                                <label className="cs-label">{L.course}</label>
                                 <select className="cs-input" value={bulkCourse} onChange={e => setBulkCourse(e.target.value)}>
-                                    <option value="all">All Courses</option>
+                                    <option value="all">All {L.courses}</option>
                                     {(courses ?? []).map(c => <option key={c.courseId} value={c.courseId}>{c.title}</option>)}
                                 </select>
                             </div>
                             <div>
-                                <label className="cs-label">Batch</label>
+                                <label className="cs-label">{L.batch}</label>
                                 <select className="cs-input" value={bulkBatch} onChange={e => setBulkBatch(e.target.value)}>
-                                    <option value="all">All Batches</option>
+                                    <option value="all">All {L.batches}</option>
                                     {(batches ?? [])
                                         .filter(b => bulkCourse === 'all' || b.courseId === bulkCourse)
                                         .map(b => <option key={b.batchId} value={b.batchId}>{b.name}</option>)}

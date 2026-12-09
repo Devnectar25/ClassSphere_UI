@@ -111,6 +111,7 @@ interface Ward {
     standing: string; branchName: string | null; enrolledUnits: string; enrolledSubjects: string;
     practiceHours: number; practiceCohortDiff: string; practiceStreakDays: number; practiceSuite: { room: string; schedule: string };
     weeklyPractice: Array<{ day: string; shortDay: string; hours: number }>;
+    practiceLogs?: Array<{ logId: string; date: string; hours: number; piece: string | null; notes: string | null }>;
     balance: number; nextDraftAmount: number; nextDraftDate: string; paymentMethod: string;
     attendanceRate: number; sessionsCompleted: number; sessionsTotal: number; excusedAbsences: number; absenceNote: string; nextClassTime: string;
     primaryMentor: { name: string; title: string; office: string; distinction: string; email: string | null } | null;
@@ -123,6 +124,16 @@ interface Ward {
     creditBalance?: number;
     attendanceHistory: Array<{ date: string; batch: string; status: string; remarks: string | null }>;
     testResults: TestResult[];
+    scheduledTests?: Array<{
+        testId: string;
+        title: string;
+        testType: string;
+        testDate: string;
+        batchName: string;
+        courseTitle: string;
+        subjects: Array<{ name: string; maxMarks: number }>;
+        state: 'upcoming' | 'awaiting_results';
+    }>;
     idCard?: StudentIdCardData | null;
 }
 interface Household {
@@ -265,6 +276,9 @@ export default function ParentPortalPage() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [wardId, setWardId] = useState<string | null>(null);
     const [page, setPage] = useState<Page>('overview');
+    const [attendancePage, setAttendancePage] = useState(1);
+    const [timetablePage, setTimetablePage] = useState(1);
+    const [practicePage, setPracticePage] = useState(1);
     const [noticeFilter, setNoticeFilter] = useState<string>('all');
     const [modal, setModal] = useState<ModalKind>(null);
 
@@ -1063,25 +1077,68 @@ export default function ParentPortalPage() {
                         </>
                     )}
 
-                    {page === 'attendance' && (
-                        <section className={card}>
-                            <div className={eyebrow}>Attendance History</div>
-                            <table className="w-full mt-2 text-[13px]">
-                                <thead><tr className={th}><th className="py-1.5">Date</th><th>Batch</th><th>Status</th><th>Remarks</th></tr></thead>
-                                <tbody className="divide-y divide-slate-100">
-                                    {ward.attendanceHistory.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-slate-500 text-xs">No records available yet.</td></tr>}
-                                    {ward.attendanceHistory.map((att, idx) => (
-                                        <tr key={idx}>
-                                            <td className="py-2 whitespace-nowrap">{formatDate(att.date)}</td>
-                                            <td>{att.batch}</td>
-                                            <td><span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${ATTENDANCE_STYLE[att.status] || 'bg-slate-100 text-slate-700'}`}>{att.status}</span></td>
-                                            <td className="text-slate-500">{att.remarks || '—'}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </section>
-                    )}
+                    {page === 'attendance' && (() => {
+                        const pageSize = 7;
+                        const total = ward.attendanceHistory.length;
+                        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+                        const safePage = Math.min(attendancePage, totalPages);
+                        const start = (safePage - 1) * pageSize;
+                        const rows = ward.attendanceHistory.slice(start, start + pageSize);
+                        return (
+                            <section className={card}>
+                                <div className={eyebrow}>Attendance History</div>
+                                <table className="w-full mt-2 text-[13px]">
+                                    <thead><tr className={th}><th className="py-1.5">Date</th><th>Batch</th><th>Status</th><th>Remarks</th></tr></thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {total === 0 && <tr><td colSpan={4} className="py-4 text-center text-slate-500 text-xs">No records available yet.</td></tr>}
+                                        {rows.map((att, idx) => (
+                                            <tr key={`${att.date}-${start + idx}`}>
+                                                <td className="py-2 whitespace-nowrap">{formatDate(att.date)}</td>
+                                                <td>{att.batch}</td>
+                                                <td><span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${ATTENDANCE_STYLE[att.status] || 'bg-slate-100 text-slate-700'}`}>{att.status}</span></td>
+                                                <td className="text-slate-500">{att.remarks || '—'}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                                {total > 0 && (
+                                    <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                                        <span>Showing {start + 1}–{Math.min(start + pageSize, total)} of {total} records</span>
+                                        {totalPages > 1 && (
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    disabled={safePage <= 1}
+                                                    onClick={() => setAttendancePage(Math.max(1, safePage - 1))}
+                                                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                                >
+                                                    Previous
+                                                </button>
+                                                {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+                                                    <button
+                                                        key={p}
+                                                        type="button"
+                                                        onClick={() => setAttendancePage(p)}
+                                                        className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${p === safePage ? 'bg-[#1e3a8a] text-white border-[#1e3a8a]' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                                    >
+                                                        {p}
+                                                    </button>
+                                                ))}
+                                                <button
+                                                    type="button"
+                                                    disabled={safePage >= totalPages}
+                                                    onClick={() => setAttendancePage(Math.min(totalPages, safePage + 1))}
+                                                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                                >
+                                                    Next
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </section>
+                        );
+                    })()}
 
                     {/* Fees & Payments Section (Full Multi-Course & Installment Schedule System) */}
                     {page === 'fees' && (
@@ -1154,11 +1211,10 @@ export default function ParentPortalPage() {
                                                             {course.subjects.map(sub => (
                                                                 <span
                                                                     key={sub.enrollmentSubjectId}
-                                                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
-                                                                        sub.status === 'withdrawn'
+                                                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${sub.status === 'withdrawn'
                                                                             ? 'bg-red-50 text-red-700 border-red-200 line-through'
                                                                             : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                                                    }`}
+                                                                        }`}
                                                                 >
                                                                     {sub.subjectName}
                                                                     {sub.subjectFee > 0 && <span className="font-bold">· {money(sub.subjectFee)}</span>}
@@ -1415,7 +1471,38 @@ export default function ParentPortalPage() {
 
                     {page === 'results' && (
                         <>
-                            {ward.testResults.length === 0 && <section className={`${card} text-center text-slate-500 text-xs py-8`}>No published test results yet.</section>}
+                            {(ward.scheduledTests ?? []).length > 0 && (
+                                <section className={card}>
+                                    <div className={eyebrow}>Scheduled &amp; Upcoming Tests</div>
+                                    <div className="mt-3 space-y-2.5">
+                                        {(ward.scheduledTests ?? []).map(t => (
+                                            <div key={t.testId} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                                                <div>
+                                                    <div className="text-[11px] font-semibold text-slate-500">
+                                                        {t.testType} • {formatDate(t.testDate)} • {t.courseTitle} ({t.batchName})
+                                                    </div>
+                                                    <div className="font-semibold text-slate-900 mt-0.5">{t.title}</div>
+                                                    {t.subjects && t.subjects.length > 0 && (
+                                                        <div className="flex flex-wrap gap-1.5 mt-2">
+                                                            {t.subjects.map((sub, idx) => (
+                                                                <span key={`${t.testId}-${sub.name}-${idx}`} className="inline-flex items-center rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                                                    {sub.name} (Max: {sub.maxMarks})
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                <span className={`badge ${t.state === 'upcoming' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                                                    {t.state === 'upcoming' ? 'Upcoming' : 'Awaiting Results'}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </section>
+                            )}
+                            {ward.testResults.length === 0 && (ward.scheduledTests ?? []).length === 0 && (
+                                <section className={`${card} text-center text-slate-500 text-xs py-8`}>No scheduled tests or published results yet.</section>
+                            )}
                             {ward.testResults.map(r => (
                                 <section key={r.test.testId} className={card}>
                                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1455,55 +1542,202 @@ export default function ParentPortalPage() {
                     )}
 
                     {page === 'timetable' && (
-                        <section className={card}>
-                            <div className={eyebrow}>{ward.preferredName}&apos;s weekly class schedule</div>
-                            <div className="mt-2 divide-y divide-slate-100">
-                                {ward.timetable.length === 0 && <p className="py-4 text-center text-slate-500 text-xs">No scheduled sessions this week.</p>}
-                                {ward.timetable.map(t => (
-                                    <div key={t.id} className="py-2.5 flex items-center justify-between gap-3 flex-wrap">
-                                        <div className="flex items-center gap-3">
-                                            <div className="w-12 text-center py-1 rounded-lg bg-blue-50 text-[#1e3a8a] font-bold text-xs">
-                                                <div>{t.day}</div>
-                                                <div className="text-base leading-none">{t.dateNum}</div>
+                        <>
+                            {(ward.scheduledTests ?? []).length > 0 && (
+                                <section className={card}>
+                                    <div className={eyebrow}>Scheduled Tests &amp; Assessments</div>
+                                    <div className="mt-2 divide-y divide-slate-100">
+                                        {(ward.scheduledTests ?? []).map(t => (
+                                            <div key={t.testId} className="py-2.5 flex items-center justify-between gap-3">
+                                                <div>
+                                                    <div className="font-medium text-sm text-slate-900">{t.title}</div>
+                                                    <div className="text-xs text-slate-500">{t.testType} • {t.courseTitle} ({t.batchName})</div>
+                                                </div>
+                                                <div className="text-right shrink-0">
+                                                    <div className="text-xs font-semibold text-slate-800">{formatDate(t.testDate)}</div>
+                                                    <span className={`badge ${t.state === 'upcoming' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                                                        {t.state === 'upcoming' ? 'Upcoming' : 'Awaiting Results'}
+                                                    </span>
+                                                </div>
                                             </div>
-                                            <div>
-                                                <div className="font-semibold text-[13px]">{t.subject}</div>
-                                                <div className="text-xs text-slate-500">{t.time} • {t.studio}</div>
-                                            </div>
-                                        </div>
-                                        <div className="text-xs text-slate-500 font-medium">{t.faculty}</div>
+                                        ))}
                                     </div>
-                                ))}
-                            </div>
-                        </section>
+                                </section>
+                            )}
+                            <section className={card}>
+                                <div className={eyebrow}>{ward.preferredName}&apos;s weekly class schedule</div>
+                                {(() => {
+                                    const pageSize = 6;
+                                    const total = ward.timetable.length;
+                                    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+                                    const safePage = Math.min(timetablePage, totalPages);
+                                    const start = (safePage - 1) * pageSize;
+                                    const rows = ward.timetable.slice(start, start + pageSize);
+                                    return (
+                                        <>
+                                            <div className="mt-2 divide-y divide-slate-100">
+                                                {total === 0 && <p className="py-4 text-center text-slate-500 text-xs">No scheduled sessions this week.</p>}
+                                                {rows.map(t => (
+                                                    <div key={t.id} className="py-2.5 flex items-center justify-between gap-3 flex-wrap">
+                                                        <div className="flex items-center gap-3">
+                                                            <div className="w-12 text-center py-1 rounded-lg bg-blue-50 text-[#1e3a8a] font-bold text-xs">
+                                                                <div>{t.day}</div>
+                                                                <div className="text-base leading-none">{t.dateNum}</div>
+                                                            </div>
+                                                            <div>
+                                                                <div className="font-semibold text-[13px]">{t.subject}</div>
+                                                                <div className="text-xs text-slate-500">{t.time} • {t.studio}</div>
+                                                            </div>
+                                                        </div>
+                                                        <div className="text-xs text-slate-500 font-medium">{t.faculty}</div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                            {total > 0 && (
+                                                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                                                    <span>Showing {start + 1}–{Math.min(start + pageSize, total)} of {total} sessions</span>
+                                                    {totalPages > 1 && (
+                                                        <div className="flex items-center gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                disabled={safePage <= 1}
+                                                                onClick={() => setTimetablePage(Math.max(1, safePage - 1))}
+                                                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                                            >
+                                                                Previous
+                                                            </button>
+                                                            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+                                                                <button
+                                                                    key={p}
+                                                                    type="button"
+                                                                    onClick={() => setTimetablePage(p)}
+                                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${p === safePage ? 'bg-[#1e3a8a] text-white border-[#1e3a8a]' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                                                >
+                                                                    {p}
+                                                                </button>
+                                                            ))}
+                                                            <button
+                                                                type="button"
+                                                                disabled={safePage >= totalPages}
+                                                                onClick={() => setTimetablePage(Math.min(totalPages, safePage + 1))}
+                                                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                                            >
+                                                                Next
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </>
+                                    );
+                                })()}
+                            </section>
+                        </>
                     )}
 
-                    {page === 'practice' && (
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                            <section className={card}>
-                                <div className={eyebrow}>Weekly practice log</div>
-                                <div className="mt-4 grid grid-cols-7 gap-2 text-center">
-                                    {ward.weeklyPractice.map((d, idx) => (
-                                        <div key={idx} className="flex flex-col items-center">
-                                            <div className="h-20 w-full bg-slate-100 rounded-lg flex items-end justify-center p-1">
-                                                <div className="w-full bg-[#1e3a8a] rounded-sm transition-all" style={{ height: `${Math.min(100, (d.hours / 4) * 100)}%` }} />
-                                            </div>
-                                            <div className="text-xs font-semibold mt-1">{d.shortDay}</div>
-                                            <div className="text-[10px] text-slate-500">{d.hours}h</div>
+                    {page === 'practice' && (() => {
+                        const logs = ward.practiceLogs ?? [];
+                        const pageSize = 7;
+                        const total = logs.length;
+                        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+                        const safePage = Math.min(practicePage, totalPages);
+                        const start = (safePage - 1) * pageSize;
+                        const pagedLogs = logs.slice(start, start + pageSize);
+                        return (
+                            <div className="space-y-4">
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                    <section className={card}>
+                                        <div className={eyebrow}>Weekly practice log</div>
+                                        <div className="mt-4 grid grid-cols-7 gap-2 text-center">
+                                            {ward.weeklyPractice.map((d, idx) => (
+                                                <div key={idx} className="flex flex-col items-center">
+                                                    <div className="h-20 w-full bg-slate-100 rounded-lg flex items-end justify-center p-1">
+                                                        <div className="w-full bg-[#1e3a8a] rounded-sm transition-all" style={{ height: `${Math.min(100, (d.hours / 4) * 100)}%` }} />
+                                                    </div>
+                                                    <div className="text-xs font-semibold mt-1">{d.shortDay}</div>
+                                                    <div className="text-[10px] text-slate-500">{d.hours}h</div>
+                                                </div>
+                                            ))}
                                         </div>
-                                    ))}
+                                    </section>
+                                    <section className={card}>
+                                        <div className={eyebrow}>Cohort comparison</div>
+                                        <div className="mt-4 flex flex-col gap-3">
+                                            <div className="text-2xl font-bold text-[#1e3a8a]">{ward.practiceHours} hours logged</div>
+                                            <p className="text-xs text-slate-600">{ward.practiceCohortDiff}</p>
+                                            <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold self-start cursor-pointer flex items-center gap-1.5"><Flame size={14} /> Add Practice Entry</button>
+                                        </div>
+                                    </section>
                                 </div>
-                            </section>
-                            <section className={card}>
-                                <div className={eyebrow}>Cohort comparison</div>
-                                <div className="mt-4 flex flex-col gap-3">
-                                    <div className="text-2xl font-bold text-[#1e3a8a]">{ward.practiceHours} hours logged</div>
-                                    <p className="text-xs text-slate-600">{ward.practiceCohortDiff}</p>
-                                    <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold self-start cursor-pointer flex items-center gap-1.5"><Flame size={14} /> Add Practice Entry</button>
-                                </div>
-                            </section>
-                        </div>
-                    )}
+
+                                <section className={card}>
+                                    <div className={eyebrow}>Practice Log Details</div>
+                                    <table className="w-full mt-2 text-[13px]">
+                                        <thead>
+                                            <tr className={th}>
+                                                <th className="py-1.5">Date</th>
+                                                <th>Hours</th>
+                                                <th>Drill / Topic</th>
+                                                <th>Notes</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {total === 0 && (
+                                                <tr>
+                                                    <td colSpan={4} className="py-6 text-center text-slate-500 text-xs">
+                                                        No practice entries logged yet.
+                                                    </td>
+                                                </tr>
+                                            )}
+                                            {pagedLogs.map(log => (
+                                                <tr key={log.logId}>
+                                                    <td className="py-2 whitespace-nowrap">{formatDate(log.date)}</td>
+                                                    <td className="font-semibold text-[#1e3a8a]">{log.hours} hrs</td>
+                                                    <td>{log.piece || '—'}</td>
+                                                    <td className="text-slate-500">{log.notes || '—'}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                    {total > 0 && (
+                                        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                                            <span>Showing {start + 1}–{Math.min(start + pageSize, total)} of {total} entries</span>
+                                            {totalPages > 1 && (
+                                                <div className="flex items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        disabled={safePage <= 1}
+                                                        onClick={() => setPracticePage(Math.max(1, safePage - 1))}
+                                                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                                    >
+                                                        Previous
+                                                    </button>
+                                                    {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+                                                        <button
+                                                            key={p}
+                                                            type="button"
+                                                            onClick={() => setPracticePage(p)}
+                                                            className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${p === safePage ? 'bg-[#1e3a8a] text-white border-[#1e3a8a]' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                                        >
+                                                            {p}
+                                                        </button>
+                                                    ))}
+                                                    <button
+                                                        type="button"
+                                                        disabled={safePage >= totalPages}
+                                                        onClick={() => setPracticePage(Math.min(totalPages, safePage + 1))}
+                                                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                                    >
+                                                        Next
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </section>
+                            </div>
+                        );
+                    })()}
 
                     {page === 'notices' && (
                         <section className={card}>
@@ -1519,8 +1753,7 @@ export default function ParentPortalPage() {
                                         const Icon = t?.icon;
                                         return (
                                             <button key={type} onClick={() => setNoticeFilter(type)}
-                                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition ${
-                                                    active ? (t ? t.pill : 'bg-[#1e3a8a] text-white border-[#1e3a8a]') : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+                                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition ${active ? (t ? t.pill : 'bg-[#1e3a8a] text-white border-[#1e3a8a]') : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
                                                 {Icon && <Icon size={12} />} {t ? t.label : 'All'} <span className="opacity-70">{count}</span>
                                             </button>
                                         );
@@ -1537,34 +1770,66 @@ export default function ParentPortalPage() {
                         </section>
                     )}
 
-                    {page === 'achievements' && (
-                        <div className="grid grid-cols-1 gap-4">
-                            <section className={card}>
-                                <div className={eyebrow}>{ward.preferredName}&apos;s achievements</div>
-                                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    {ward.distinctions.length === 0 && <p className="col-span-full py-4 text-center text-slate-500 text-xs">No achievements yet.</p>}
-                                    {ward.distinctions.map(d => (
-                                        <div key={d.id} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-amber-50/85 via-white to-white border border-amber-200/80 border-l-4 border-l-amber-400 shadow-xs">
-                                            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                                                <Award size={19} />
-                                            </div>
-                                            <div className="min-w-0 flex-1">
-                                                <div className="font-bold text-[13.5px] text-slate-900 truncate">{d.title}</div>
-                                                <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
-                                                    {d.issuer && <span className="font-medium text-slate-600">{d.issuer}</span>}
-                                                    {d.grade && (
-                                                        <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">
-                                                            {d.grade}
-                                                        </span>
-                                                    )}
+                    {page === 'achievements' && (() => {
+                        const ownIds = new Set(ward.distinctions.map(d => d.id));
+                        const boardOthers = (household.achievementBoard ?? []).filter(a => !ownIds.has(a.achievementId));
+                        return (
+                            <div className="grid grid-cols-1 gap-4">
+                                <section className={card}>
+                                    <div className={eyebrow}>{ward.preferredName}&apos;s achievements</div>
+                                    <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        {ward.distinctions.length === 0 && <p className="col-span-full py-4 text-center text-slate-500 text-xs">No personal achievements yet.</p>}
+                                        {ward.distinctions.map(d => (
+                                            <div key={d.id} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-amber-50/85 via-white to-white border border-amber-200/80 border-l-4 border-l-amber-400 shadow-xs">
+                                                <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                                                    <Award size={19} />
+                                                </div>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="font-bold text-[13.5px] text-slate-900 truncate">{d.title}</div>
+                                                    <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                                        {d.issuer && <span className="font-medium text-slate-600">{d.issuer}</span>}
+                                                        {d.grade && (
+                                                            <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">
+                                                                {d.grade}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
                                             </div>
+                                        ))}
+                                    </div>
+                                </section>
+
+                                {boardOthers.length > 0 && (
+                                    <section className={card}>
+                                        <div className={eyebrow}>Academy Achievement Board</div>
+                                        <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            {boardOthers.map(a => (
+                                                <div key={a.achievementId} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/60 via-white to-white border border-slate-200 border-l-4 border-l-[#1e3a8a] shadow-xs">
+                                                    <div className="h-10 w-10 rounded-xl bg-[#1e3a8a] text-white flex items-center justify-center shrink-0 shadow-xs">
+                                                        <Award size={19} />
+                                                    </div>
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="font-bold text-[13.5px] text-slate-900 truncate">{a.title}</div>
+                                                        <div className="text-[11.5px] font-semibold text-[#1e3a8a] mt-0.5">{a.studentName}</div>
+                                                        <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                                            {a.level && (
+                                                                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold text-[10px] border border-indigo-200/70">
+                                                                    {a.level}
+                                                                </span>
+                                                            )}
+                                                            {a.issuer && <span>{a.issuer}</span>}
+                                                            {a.awardDate && <span>• {formatDate(a.awardDate)}</span>}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
-                                    ))}
-                                </div>
-                            </section>
-                        </div>
-                    )}
+                                    </section>
+                                )}
+                            </div>
+                        );
+                    })()}
 
                     {page === 'id-card' && (
                         <div className="space-y-4">
@@ -1583,7 +1848,7 @@ export default function ParentPortalPage() {
 
                                 {ward.idCard ? (
                                     <div className="flex justify-center py-2">
-                                        <StudentIdCard card={ward.idCard} />
+                                        <StudentIdCard card={ward.idCard} compact />
                                     </div>
                                 ) : (
                                     <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center">
@@ -1605,8 +1870,9 @@ export default function ParentPortalPage() {
             {/* Other Portals Modals (Practice, Absence, Advisory) */}
             {modal === 'practice' && (
                 <PortalModal title={`Log practice for ${ward.preferredName}`} onClose={() => setModal(null)}>
-                    <SimpleForm fields={[{ name: 'hours', label: 'Hours', type: 'number', defaultValue: '1' }, { name: 'piece', label: 'Piece / topic' }, { name: 'notes', label: 'Notes' }]}
-                        submitLabel="Save practice" onSubmit={v => action({ action: 'submit_practice_log', wardId: ward.id, date: new Date().toISOString().split('T')[0], ...v })} />
+                    <PracticeLogForm
+                        onSubmit={payload => action({ action: 'submit_practice_log', wardId: ward.id, ...payload })}
+                    />
                 </PortalModal>
             )}
             {modal === 'absence' && (
@@ -1705,10 +1971,6 @@ export default function ParentPortalPage() {
                                     <div className="text-[11px] text-slate-600 mt-0.5">UPI, cards, net banking and wallets</div>
                                 </div>
                                 <CheckCircle size={16} className="text-[#1e3a8a] shrink-0" />
-                            </div>
-                            <div className="mt-2 flex items-start gap-1.5 text-[11px] text-slate-500 leading-relaxed">
-                                <ShieldCheck size={13} className="shrink-0 mt-0.5 text-emerald-600" />
-                                <span>The secure Razorpay checkout opens when you continue. As soon as the payment succeeds it is verified and recorded automatically, this installment is marked <b>Paid</b> and your receipt is generated.</span>
                             </div>
                         </div>
 
@@ -2011,6 +2273,155 @@ function PortalModal({ title, onClose, children, width = 'max-w-md' }: { title: 
 }
 
 interface Field { name: string; label: string; type?: string; defaultValue?: string; options?: string[] }
+
+function PracticeLogForm({ onSubmit }: { onSubmit: (payload: Record<string, unknown>) => Promise<void> }) {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const [mode, setMode] = useState<'single' | 'week'>('week');
+    const [singleDate, setSingleDate] = useState(todayStr);
+    const [singleHours, setSingleHours] = useState('1');
+    const [piece, setPiece] = useState('');
+    const [notes, setNotes] = useState('');
+    const [busy, setBusy] = useState(false);
+
+    const getMonday = (iso: string) => {
+        const d = new Date(`${iso}T00:00:00`);
+        const day = d.getDay();
+        const diff = day === 0 ? -6 : 1 - day;
+        d.setDate(d.getDate() + diff);
+        return d.toISOString().split('T')[0];
+    };
+    const [weekStart, setWeekStart] = useState(() => getMonday(todayStr));
+
+    const weekDays = Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(`${weekStart}T00:00:00`);
+        d.setDate(d.getDate() + i);
+        const iso = d.toISOString().split('T')[0];
+        const label = d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' });
+        return { iso, label };
+    });
+
+    const [weekHours, setWeekHours] = useState<Record<number, string>>({
+        0: '1', 1: '1', 2: '1', 3: '1', 4: '1', 5: '1', 6: '0',
+    });
+
+    const totalWeekHours = Object.values(weekHours).reduce((s, v) => s + Math.max(0, Number(v) || 0), 0);
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+            if (mode === 'single') {
+                await onSubmit({ date: singleDate, hours: Number(singleHours) || 0, piece, notes });
+            } else {
+                const entries = weekDays
+                    .map((wd, i) => ({
+                        date: wd.iso,
+                        hours: Math.max(0, Number(weekHours[i]) || 0),
+                        piece,
+                        notes,
+                    }))
+                    .filter(en => en.hours > 0);
+                await onSubmit({ entries, piece, notes });
+            }
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <form onSubmit={handleSubmit} className="space-y-3">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold">
+                <button
+                    type="button"
+                    onClick={() => setMode('week')}
+                    className={`px-3 py-1 rounded-md cursor-pointer transition ${mode === 'week' ? 'bg-white text-[#1e3a8a] shadow-xs' : 'text-slate-600'}`}
+                >
+                    Whole Week (Mon–Sun)
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setMode('single')}
+                    className={`px-3 py-1 rounded-md cursor-pointer transition ${mode === 'single' ? 'bg-white text-[#1e3a8a] shadow-xs' : 'text-slate-600'}`}
+                >
+                    Single Day
+                </button>
+            </div>
+
+            {mode === 'single' ? (
+                <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">Date</label>
+                        <input type="date" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" value={singleDate} onChange={e => setSingleDate(e.target.value)} required />
+                    </div>
+                    <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">Hours</label>
+                        <input type="number" min="0.5" step="0.5" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" value={singleHours} onChange={e => setSingleHours(e.target.value)} required />
+                    </div>
+                </div>
+            ) : (
+                <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-medium text-slate-600">Week Starting</label>
+                        <input
+                            type="date"
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                            value={weekStart}
+                            onChange={e => setWeekStart(e.target.value)}
+                        />
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+                        {weekDays.map((wd, idx) => (
+                            <div key={wd.iso} className="flex items-center justify-between gap-2 bg-white rounded-lg border border-slate-200/80 px-2.5 py-1.5">
+                                <span className="text-xs font-semibold text-slate-700">{wd.label}</span>
+                                <div className="flex items-center gap-1.5">
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max="12"
+                                        step="0.5"
+                                        className="w-16 rounded-md border border-slate-200 px-2 py-1 text-xs text-right font-semibold"
+                                        value={weekHours[idx] ?? '0'}
+                                        onChange={e => setWeekHours(prev => ({ ...prev, [idx]: e.target.value }))}
+                                    />
+                                    <span className="text-[11px] text-slate-500">hrs</span>
+                                </div>
+                            </div>
+                        ))}
+                        <div className="flex items-center justify-between pt-1 text-xs font-semibold text-[#1e3a8a]">
+                            <span>Total Weekly Hours</span>
+                            <span>{totalWeekHours} hrs</span>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Drill / Piece / Topic</label>
+                <input
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    placeholder="e.g. Footwork, Batting nets, Stamina"
+                    value={piece}
+                    onChange={e => setPiece(e.target.value)}
+                />
+            </div>
+            <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Notes</label>
+                <input
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    placeholder="Optional notes"
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                />
+            </div>
+            <button
+                disabled={busy || (mode === 'week' && totalWeekHours <= 0)}
+                className="w-full rounded-lg bg-[#1e3a8a] text-white py-2 text-sm font-semibold hover:bg-[#1e3a8a]/90 disabled:opacity-50 cursor-pointer"
+            >
+                {busy ? 'Saving…' : mode === 'week' ? `Save Weekly Practice (${totalWeekHours} hrs)` : 'Save practice'}
+            </button>
+        </form>
+    );
+}
 
 function SimpleForm({ fields, submitLabel, onSubmit }: { fields: Field[]; submitLabel: string; onSubmit: (values: Record<string, unknown>) => void }) {
     const [values, setValues] = useState<Record<string, unknown>>(() => {

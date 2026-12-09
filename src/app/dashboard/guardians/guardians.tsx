@@ -4,6 +4,7 @@ import React, { useState, useMemo, useCallback, Suspense } from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import Topbar from '@/components/Topbar';
 import Modal from '@/components/Modal';
+import { useLabels } from '@/academy-categories/labels';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import {
     Plus,
@@ -55,6 +56,7 @@ export default function GuardiansPage() {
 }
 
 function GuardiansContent() {
+    const L = useLabels();
     const router = useRouter();
     const pathname = usePathname();
     const searchParams = useSearchParams();
@@ -75,6 +77,7 @@ function GuardiansContent() {
     const [resettingGuardian, setResettingGuardian] = useState<UIGuardian | null>(null);
     const [credentials, setCredentials] = useState<GuardianCredentials | null>(null);
     const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+    const [bulkBusy, setBulkBusy] = useState<'reminder' | 'invite' | null>(null);
 
     // Initial selected state (empty by default)
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -182,18 +185,77 @@ function GuardiansContent() {
     };
 
     // Bulk actions
-    const handleBulkReminder = () => {
-        setActionBanner({
-            type: 'success',
-            text: `Fee reminder dispatched to ${selectedIds.size} selected parent(s).`,
-        });
+    const handleBulkReminder = async () => {
+        if (selectedIds.size === 0 || bulkBusy) return;
+        const selectedGuardians = guardians.filter(g => selectedIds.has(g.guardianId));
+        const targetStudentIds = Array.from(new Set(selectedGuardians.flatMap(g => g.students.map(s => s.studentId))));
+        if (targetStudentIds.length === 0) {
+            setActionBanner({ type: 'error', text: `No linked ${L.studentsLower} found for the selected parent(s).` });
+            return;
+        }
+        setBulkBusy('reminder');
+        try {
+            await api('/notices', {
+                method: 'POST',
+                body: JSON.stringify({
+                    title: 'Fee Payment Reminder',
+                    content: 'This is a gentle reminder to review and pay any pending or upcoming fee installments from your parent portal.',
+                    noticeType: 'notice',
+                    priority: 'high',
+                    targetAudience: 'individual',
+                    targetStudentIds,
+                    channels: ['in-app', 'email'],
+                    status: 'published',
+                }),
+            });
+            const count = selectedIds.size;
+            setSelectedIds(new Set());
+            setActionBanner({
+                type: 'success',
+                text: `Fee reminder sent to ${count} selected parent(s).`,
+            });
+        } catch (err) {
+            setActionBanner({ type: 'error', text: (err as Error).message });
+        } finally {
+            setBulkBusy(null);
+        }
     };
 
-    const handleBulkInvite = () => {
-        setActionBanner({
-            type: 'info',
-            text: `Portal invitation dispatched to ${selectedIds.size} selected parent(s).`,
-        });
+    const handleBulkInvite = async () => {
+        if (selectedIds.size === 0 || bulkBusy) return;
+        const ids = Array.from(selectedIds);
+        setBulkBusy('invite');
+        try {
+            const results = await Promise.allSettled(
+                ids.map(guardianId =>
+                    api<{ credentials: GuardianCredentials }>('/guardians/portal-access', {
+                        method: 'POST',
+                        body: JSON.stringify({ guardianId }),
+                    })
+                )
+            );
+            const succeeded = results.filter((r): r is PromiseFulfilledResult<{ credentials: GuardianCredentials }> => r.status === 'fulfilled');
+            const failedCount = results.length - succeeded.length;
+            reload();
+            setSelectedIds(new Set());
+            if (succeeded.length === 1 && failedCount === 0) {
+                setCredentials(succeeded[0].value.credentials);
+                setActionBanner({
+                    type: 'success',
+                    text: `Portal invite generated for ${succeeded[0].value.credentials.email}.`,
+                });
+            } else if (succeeded.length > 0) {
+                setActionBanner({
+                    type: failedCount > 0 ? 'info' : 'success',
+                    text: `Portal invites generated for ${succeeded.length} parent(s)${failedCount > 0 ? ` (${failedCount} failed)` : ''}.`,
+                });
+            } else {
+                const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+                setActionBanner({ type: 'error', text: (firstErr?.reason as Error)?.message || 'Failed to send portal invites.' });
+            }
+        } finally {
+            setBulkBusy(null);
+        }
     };
 
     // Row actions
@@ -205,11 +267,21 @@ function GuardiansContent() {
         setResettingGuardian(g);
     };
 
-    const handleResendInvite = (g: UIGuardian) => {
-        setActionBanner({
-            type: 'info',
-            text: `Invitation link resent to ${g.email || g.phone} for ${g.fullName}.`,
-        });
+    const handleResendInvite = async (g: UIGuardian) => {
+        try {
+            const res = await api<{ credentials: GuardianCredentials }>('/guardians/portal-access', {
+                method: 'POST',
+                body: JSON.stringify({ guardianId: g.guardianId }),
+            });
+            reload();
+            setCredentials(res.credentials);
+            setActionBanner({
+                type: 'success',
+                text: `Portal invite & credentials generated for ${g.fullName}.`,
+            });
+        } catch (err) {
+            setActionBanner({ type: 'error', text: (err as Error).message });
+        }
     };
 
     const handleDisableLogin = (g: UIGuardian) => {
@@ -253,7 +325,7 @@ function GuardiansContent() {
 
     return (
         <>
-            <Topbar title="Parents & Guardians" subtitle="Contacts, linked children and portal access" />
+            <Topbar title={L.guardiansPageTitle} subtitle={L.guardiansPageSubtitle} />
 
             <div className="page-body" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 {/* Action Feedback Banner */}
@@ -517,17 +589,19 @@ function GuardiansContent() {
                                     type="button"
                                     className="btn-secondary"
                                     style={{ height: '28px', fontSize: '12px', padding: '0 10px', borderRadius: '6px' }}
+                                    disabled={bulkBusy !== null}
                                     onClick={handleBulkReminder}
                                 >
-                                    <Bell size={12} /> Send fee reminder
+                                    <Bell size={12} /> {bulkBusy === 'reminder' ? 'Sending…' : 'Send fee reminder'}
                                 </button>
                                 <button
                                     type="button"
                                     className="btn-primary"
                                     style={{ height: '28px', fontSize: '12px', padding: '0 10px', borderRadius: '6px' }}
+                                    disabled={bulkBusy !== null}
                                     onClick={handleBulkInvite}
                                 >
-                                    <Send size={12} /> Send invite
+                                    <Send size={12} /> {bulkBusy === 'invite' ? 'Sending…' : 'Send invite'}
                                 </button>
                             </div>
                         </div>
@@ -686,6 +760,7 @@ function AddParent({
     onClose: () => void;
     onCreated: (credentials: GuardianCredentials | null) => void;
 }) {
+    const L = useLabels();
     const { data: students } = useApi<{
         students: Array<{ studentId: string; firstName: string; lastName: string; enrollmentNumber: string }>;
     }>('/students?limit=200');
@@ -815,7 +890,7 @@ function AddParent({
                     <label className="cs-label">Linked Children ({form.studentIds.length} selected) <span style={{ color: '#EF4444' }}>*</span></label>
                     <input
                         className="cs-input"
-                        placeholder="Search student by name or enrollment number…"
+                        placeholder={`Search ${L.studentLower} by name or enrollment number…`}
                         value={filter}
                         onChange={e => setFilter(e.target.value)}
                         style={{ marginBottom: '6px' }}
@@ -831,7 +906,7 @@ function AddParent({
                     >
                         {visible.length === 0 ? (
                             <div style={{ padding: '8px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                No students match your search.
+                                No {L.studentsLower} match your search.
                             </div>
                         ) : (
                             visible.map(s => (

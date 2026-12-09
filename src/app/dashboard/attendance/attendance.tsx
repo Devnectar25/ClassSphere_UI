@@ -1,6 +1,7 @@
 'use client';
 import Topbar from '@/components/Topbar';
 import { useState, useEffect, useMemo } from 'react';
+import { useLabels } from '@/academy-categories/labels';
 import Link from 'next/link';
 import {
     Calendar,
@@ -189,6 +190,7 @@ function windowStart(offsetWeeks: number) {
 }
 
 export default function AttendancePage() {
+    const L = useLabels();
     const session = useSession();
     const { workspace, currency } = useWorkspace();
     const canMark = can(session, 'attendance.write');
@@ -581,13 +583,13 @@ export default function AttendancePage() {
             };
         });
         setDailyEdits(next);
-        setMessage(`All students marked as ${statusConfig[status].label} for ${formatFriendlyDate(dailyDate)}.`);
+        setMessage(`All ${L.studentsLower} marked as ${statusConfig[status].label} for ${formatFriendlyDate(dailyDate)}.`);
         setMessageType('success');
     };
 
     const clearDailyMarks = () => {
         setDailyEdits({});
-        setMessage('Student attendance cleared for this date.');
+        setMessage(`${L.student} attendance cleared for this date.`);
         setMessageType('success');
     };
 
@@ -610,7 +612,7 @@ export default function AttendancePage() {
                 })
             });
 
-            setMessage(`Attendance saved for ${formatFriendlyDate(dailyDate)} (${records.length} students recorded).`);
+            setMessage(`Attendance saved for ${formatFriendlyDate(dailyDate)} (${records.length} ${L.studentsLower} recorded).`);
             setMessageType('success');
             reloadDaily();
             reloadRegister();
@@ -700,7 +702,7 @@ export default function AttendancePage() {
     // Handlers for Particular Student Attendance Management
     const saveStudentRecord = async () => {
         if (!selectedStudentId) {
-            showPopup('Please select a student first.', 'error');
+            showPopup(`Please select a ${L.studentLower} first.`, 'error');
             return;
         }
 
@@ -709,7 +711,7 @@ export default function AttendancePage() {
         const targetBatchId = studentRecordBatchId || studentEnrolledBatch || activeBatchId || batches?.[0]?.batchId;
 
         if (!targetBatchId) {
-            showPopup('No batches found. Please create a batch before recording attendance.', 'error');
+            showPopup(`No ${L.batchesLower} found. Please create a ${L.batchLower} before recording attendance.`, 'error');
             return;
         }
 
@@ -936,12 +938,12 @@ export default function AttendancePage() {
                                 color: selectedCourseId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
                                 cursor: 'pointer'
                             }}
-                            aria-label="Filter attendance by course"
+                            aria-label={`Filter attendance by ${L.courseLower}`}
                         >
                             <option value="all">
                                 {selectedBranchId !== 'all'
-                                    ? `All Courses (${dynamicCourses.length} in Branch)`
-                                    : `All Courses (${dynamicCourses.length})`}
+                                    ? `All ${L.courses} (${dynamicCourses.length} in Branch)`
+                                    : `All ${L.courses} (${dynamicCourses.length})`}
                             </option>
                             {dynamicCourses.map(c => (
                                 <option key={c.courseId} value={c.courseId}>
@@ -976,10 +978,10 @@ export default function AttendancePage() {
                                 color: selectedBatchId ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
                                 cursor: 'pointer'
                             }}
-                            aria-label="Select active batch for attendance"
+                            aria-label={`Select active ${L.batchLower} for attendance`}
                         >
                             {filteredBatches.length === 0 ? (
-                                <option value="" disabled>No batches matching filters</option>
+                                <option value="" disabled>No {L.batchesLower} matching filters</option>
                             ) : (
                                 filteredBatches.map(b => (
                                     <option key={b.batchId} value={b.batchId}>
@@ -1011,8 +1013,8 @@ export default function AttendancePage() {
         <>
 
             <Topbar
-                title="Attendance & Register"
-                subtitle={isInstructor ? "Daily roll call, student attendance tracking, and batch schedules" : "Daily roll call, student & staff attendance tracking, and batch schedules"}
+                title={L.attendancePageTitle}
+                subtitle={isInstructor ? `Daily roll call, ${L.studentLower} attendance tracking, and ${L.batchLower} schedules` : `Daily roll call, ${L.studentLower} & staff attendance tracking, and ${L.batchLower} schedules`}
                 action={canMark ? {
                     label: viewMode === 'staff' ? 'Mark Staff Today' : 'Mark Today',
                     onClick: () => {
@@ -1025,7 +1027,7 @@ export default function AttendancePage() {
                             markAllDaily('P');
                         }
                     },
-                    hint: viewMode === 'staff' ? 'Quick mark all staff present for today' : 'Quick mark all students present for today'
+                    hint: viewMode === 'staff' ? 'Quick mark all staff present for today' : `Quick mark all ${L.studentsLower} present for today`
                 } : undefined}
             />
 
@@ -1108,7 +1110,7 @@ export default function AttendancePage() {
                             }}
                         >
                             <UserCheck size={15} />
-                            Student Attendance
+                            {L.student} Attendance
                         </button>
                         <button
                             onClick={() => setViewMode('matrix')}
@@ -1123,15 +1125,15 @@ export default function AttendancePage() {
                             }}
                         >
                             <TableIcon size={15} />
-                            Batch Matrix Register
+                            {L.batch} Matrix Register
                         </button>
                     </div>
 
                     {/* Quick Mode Indicator / Context */}
                     <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                        {viewMode === 'daily' && `Student roll call for: ${formatFriendlyDate(dailyDate)}`}
+                        {viewMode === 'daily' && `${L.student} roll call for: ${formatFriendlyDate(dailyDate)}`}
                         {viewMode === 'staff' && `Staff roll call for: ${formatFriendlyDate(staffDate)}`}
-                        {viewMode === 'student' && `Individual student attendance (${studentTimeframeLabel})`}
+                        {viewMode === 'student' && `Individual ${L.studentLower} attendance (${studentTimeframeLabel})`}
                         {viewMode === 'matrix' && `2-week session overview: ${rangeLabel}`}
                     </div>
                 </div>
@@ -1155,7 +1157,7 @@ export default function AttendancePage() {
                                         <div className="progress-fill" style={{ width: `${pct}%`, background: cfg.color }} />
                                     </div>
                                     <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                        {pct}% of {viewMode === 'staff' ? "today's staff" : viewMode === 'daily' ? "today's roll call" : viewMode === 'student' ? 'student sessions' : 'marks'}
+                                        {pct}% of {viewMode === 'staff' ? "today's staff" : viewMode === 'daily' ? "today's roll call" : viewMode === 'student' ? `${L.studentLower} ${L.sessionsLower}` : 'marks'}
                                     </div>
                                 </div>
                             </div>
@@ -1287,7 +1289,7 @@ export default function AttendancePage() {
                                 <Search size={14} style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--cs-text-muted)' }} />
                                 <input
                                     type="text"
-                                    placeholder="Search student in batch..."
+                                    placeholder={`Search ${L.studentLower} in ${L.batchLower}...`}
                                     value={dailySearch}
                                     onChange={e => setDailySearch(e.target.value)}
                                     style={{
@@ -1300,7 +1302,7 @@ export default function AttendancePage() {
                                 />
                             </div>
                             <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                Click a student&apos;s name to manage their full daily attendance history.
+                                Click a {L.studentLower}&apos;s name to manage their full daily attendance history.
                             </span>
                         </div>
 
@@ -1317,9 +1319,9 @@ export default function AttendancePage() {
                         ) : !dailyData || dailyData.students.length === 0 ? (
                             <div style={{ padding: '56px 24px', textAlign: 'center' }}>
                                 <Users size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '15px', fontWeight: 600 }}>No students enrolled in {activeBatchName || 'this batch'}</div>
+                                <div style={{ fontSize: '15px', fontWeight: 600 }}>No {L.studentsLower} enrolled in {activeBatchName || `this ${L.batchLower}`}</div>
                                 <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    Enroll students in this batch from the Students page to record daily attendance.
+                                    Enroll {L.studentsLower} in this {L.batchLower} from the {L.students} page to record daily attendance.
                                 </div>
                             </div>
                         ) : (
@@ -1327,7 +1329,7 @@ export default function AttendancePage() {
                                 <table className="cs-table">
                                     <thead>
                                         <tr>
-                                            <th style={{ minWidth: '220px' }}>Student</th>
+                                            <th style={{ minWidth: '220px' }}>{L.student}</th>
                                             <th style={{ minWidth: '280px' }}>Status ({formatFriendlyDate(dailyDate)})</th>
                                             <th style={{ minWidth: '260px' }}>Remarks / Reason</th>
                                             <th style={{ textAlign: 'center', width: '120px' }}>Overall Rate</th>
@@ -1348,7 +1350,7 @@ export default function AttendancePage() {
                                                             <div
                                                                 onClick={() => openStudentAttendance(s.studentId)}
                                                                 style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}
-                                                                title="Manage attendance for this student"
+                                                                title={`Manage attendance for this ${L.studentLower}`}
                                                             >
                                                                 <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: '11px' }}>
                                                                     {initials(s.name)}
@@ -1440,7 +1442,7 @@ export default function AttendancePage() {
                                                                 onClick={() => openStudentAttendance(s.studentId)}
                                                                 className="btn-ghost"
                                                                 style={{ padding: '6px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                                                title="Manage this student's attendance"
+                                                                title={`Manage this ${L.studentLower}'s attendance`}
                                                             >
                                                                 <User size={13} />
                                                                 History
@@ -1457,7 +1459,7 @@ export default function AttendancePage() {
                         {/* Footer / Save Bar */}
                         <div style={{ padding: '16px 24px', borderTop: '1px solid var(--cs-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                             <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>
-                                {activeBatchName} • {dailyData?.students.length ?? 0} students enrolled • {Object.keys(dailyEdits).length} marked for {formatFriendlyDate(dailyDate)}
+                                {activeBatchName} • {dailyData?.students.length ?? 0} {L.studentsLower} enrolled • {Object.keys(dailyEdits).length} marked for {formatFriendlyDate(dailyDate)}
                             </div>
                             <button
                                 className="btn-primary"
@@ -1638,7 +1640,7 @@ export default function AttendancePage() {
                                         <tr>
                                             <th style={{ minWidth: '220px' }}>Staff Member</th>
                                             <th style={{ minWidth: '150px' }}>Role & Branch</th>
-                                            <th style={{ minWidth: '160px' }}>Assigned Batches</th>
+                                            <th style={{ minWidth: '160px' }}>Assigned {L.batches}</th>
                                             <th style={{ minWidth: '280px' }}>Status ({formatFriendlyDate(staffDate)})</th>
                                             <th style={{ minWidth: '240px' }}>Remarks / Reason</th>
                                             <th style={{ textAlign: 'center', width: '120px' }}>Overall Rate</th>
@@ -1820,7 +1822,7 @@ export default function AttendancePage() {
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                         <User size={16} color="var(--cs-primary)" />
-                                        <span style={{ fontSize: '13px', fontWeight: 700 }}>Select Student:</span>
+                                        <span style={{ fontSize: '13px', fontWeight: 700 }}>Select {L.student}:</span>
                                     </div>
                                     <select
                                         value={selectedStudentId ?? ''}
@@ -1836,9 +1838,9 @@ export default function AttendancePage() {
                                             background: 'var(--cs-surface)'
                                         }}
                                     >
-                                        <option value="" disabled>Choose a student to manage…</option>
+                                        <option value="" disabled>Choose a {L.studentLower} to manage…</option>
                                         {dynamicStudents.length === 0 ? (
-                                            <option value="" disabled>No students found for selected Branch/Batch filters</option>
+                                            <option value="" disabled>No {L.studentsLower} found for selected Branch/{L.batch} filters</option>
                                         ) : (
                                             dynamicStudents.map(st => (
                                                 <option key={st.studentId} value={st.studentId}>
@@ -2227,7 +2229,7 @@ export default function AttendancePage() {
                                                                 <option key={eb.batchId} value={eb.batchId}>{eb.name}</option>
                                                             ))
                                                         ) : (
-                                                            <option value="">No Batches Available</option>
+                                                            <option value="">No {L.batches} Available</option>
                                                         )}
                                                     </select>
                                                 </div>
@@ -2407,7 +2409,7 @@ export default function AttendancePage() {
                                                 <thead>
                                                     <tr>
                                                         <th style={{ minWidth: '160px' }}>Date</th>
-                                                        <th style={{ minWidth: '140px' }}>Batch</th>
+                                                        <th style={{ minWidth: '140px' }}>{L.batch}</th>
                                                         <th style={{ minWidth: '120px', textAlign: 'center' }}>Status</th>
                                                         <th style={{ minWidth: '240px' }}>Remarks</th>
                                                         <th style={{ width: '80px', textAlign: 'center' }}>Action</th>
@@ -2523,18 +2525,18 @@ export default function AttendancePage() {
                         {batchError ? (
                             <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-danger)', fontSize: '14px' }}>
                                 <AlertCircle size={28} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.8 }} />
-                                Unable to load batches: {batchError}
+                                Unable to load {L.batchesLower}: {batchError}
                             </div>
                         ) : batchesLoading ? (
                             <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '14px' }}>
-                                Loading batches…
+                                Loading {L.batchesLower}…
                             </div>
                         ) : !batches || batches.length === 0 ? (
                             <div style={{ padding: '64px 24px', textAlign: 'center' }}>
                                 <Inbox size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No Batches Available</div>
+                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No {L.batches} Available</div>
                                 <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    Create a batch first to start recording attendance.
+                                    Create a {L.batchLower} first to start recording attendance.
                                 </div>
                             </div>
                         ) : registerError ? (
@@ -2549,9 +2551,9 @@ export default function AttendancePage() {
                         ) : register.students.length === 0 ? (
                             <div style={{ padding: '64px 24px', textAlign: 'center' }}>
                                 <Users size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No Students Enrolled</div>
+                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No {L.students} Enrolled</div>
                                 <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    There are no students enrolled in <strong>{activeBatchName}</strong> yet. Enroll students to track attendance.
+                                    There are no {L.studentsLower} enrolled in <strong>{activeBatchName}</strong> yet. Enroll {L.studentsLower} to track attendance.
                                 </div>
                             </div>
                         ) : register.sessions.length === 0 ? (
@@ -2567,7 +2569,7 @@ export default function AttendancePage() {
                                 <table className="cs-table">
                                     <thead>
                                         <tr>
-                                            <th style={{ minWidth: '180px' }}>Student</th>
+                                            <th style={{ minWidth: '180px' }}>{L.student}</th>
                                             {register.sessions.map(d => {
                                                 const label = new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
                                                 return <th key={d} style={{ textAlign: 'center', minWidth: '56px' }}>{label}</th>;
@@ -2587,7 +2589,7 @@ export default function AttendancePage() {
                                                         <div
                                                             onClick={() => openStudentAttendance(s.studentId)}
                                                             style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
-                                                            title="Click to manage attendance for this student"
+                                                            title={`Click to manage attendance for this ${L.studentLower}`}
                                                         >
                                                             <div className="avatar-placeholder" style={{ width: 30, height: 30, fontSize: '10px' }}>
                                                                 {initials(s.name)}
@@ -2640,7 +2642,7 @@ export default function AttendancePage() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                 <Users size={14} color="var(--cs-text-muted)" />
                                 <span style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>
-                                    Batch: {activeBatchName} • {register?.students.length ?? 0} students • {register?.sessions.length ?? 0} sessions shown
+                                    {L.batch}: {activeBatchName} • {register?.students.length ?? 0} {L.studentsLower} • {register?.sessions.length ?? 0} {L.sessionsLower} shown
                                 </span>
                             </div>
                             <button

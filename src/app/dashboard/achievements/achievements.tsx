@@ -6,6 +6,8 @@ import { Trophy, Star, Award, Medal, Camera, Eye, Lock, Globe, Users, Plus } fro
 import React, { useState } from 'react';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
+import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface Achievement {
     achievementId: string;
@@ -66,6 +68,8 @@ const emptyForm = {
 };
 
 export default function AchievementsPage() {
+    const L = useLabels();
+    const { category } = useAcademyCategory();
     const session = useSession();
     const { data: achievements, error, reload } = useApi<Achievement[]>('/achievements');
     const { data: studentData } = useApi<StudentSearch>('/students?limit=200');
@@ -89,7 +93,7 @@ export default function AchievementsPage() {
     const handleCreateAchievement = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!form.studentId) {
-            setFormError('Please select a student.');
+            setFormError(`Please select a ${L.studentLower}.`);
             return;
         }
         setSaving(true);
@@ -111,7 +115,7 @@ export default function AchievementsPage() {
 
     return (
         <>
-            <Topbar title="Achievements" subtitle="Celebrate and showcase student accomplishments" />
+            <Topbar title={L.achievementsPageTitle} subtitle={L.achievementsPageSubtitle} />
             <div className="page-body">
 
                 {/* Header stats */}
@@ -217,17 +221,17 @@ export default function AchievementsPage() {
 
             {/* Modal: New Achievement */}
             {showModal && (
-                <Modal title="New Student Achievement" onClose={() => setShowModal(false)} maxWidth="660px">
+                <Modal title={`New ${L.student} Achievement`} onClose={() => setShowModal(false)} maxWidth="660px">
                     <form onSubmit={handleCreateAchievement} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
-                            <label className="cs-label">Student <span style={{ color: '#EF4444' }}>*</span></label>
+                            <label className="cs-label">{L.student} <span style={{ color: '#EF4444' }}>*</span></label>
                             <select
                                 className="cs-input"
                                 required
                                 value={form.studentId}
                                 onChange={e => setForm({ ...form, studentId: e.target.value })}
                             >
-                                <option value="">— Select Student —</option>
+                                <option value="">— Select {L.student} —</option>
                                 {students.map(s => (
                                     <option key={s.studentId} value={s.studentId}>
                                         {s.firstName} {s.lastName} ({s.enrollmentNumber})
@@ -241,7 +245,7 @@ export default function AchievementsPage() {
                             <input
                                 className="cs-input"
                                 required
-                                placeholder="e.g. Regional Theory Olympiad — Finalist"
+                                placeholder={category === 'sports' ? 'e.g. State U-16 Football Championship — Gold' : 'e.g. Regional Theory Olympiad — Finalist'}
                                 value={form.title}
                                 onChange={e => setForm({ ...form, title: e.target.value })}
                             />
@@ -296,8 +300,8 @@ export default function AchievementsPage() {
                                     onChange={e => setForm({ ...form, visibility: e.target.value })}
                                 >
                                     <option value="public">Public (Showcase)</option>
-                                    <option value="batch">Batch Only</option>
-                                    <option value="guardian">Guardian & Student</option>
+                                    <option value="batch">{L.batch} Only</option>
+                                    <option value="guardian">Guardian & {L.student}</option>
                                     <option value="private">Private</option>
                                 </select>
                             </div>
@@ -309,7 +313,7 @@ export default function AchievementsPage() {
                                 <input
                                     className="cs-input"
                                     required
-                                    placeholder="e.g. Apex Conservatory Faculty"
+                                    placeholder={category === 'sports' ? 'e.g. District Sports Association' : 'e.g. Apex Conservatory Faculty'}
                                     value={form.issuer}
                                     onChange={e => setForm({ ...form, issuer: e.target.value })}
                                 />
@@ -318,7 +322,7 @@ export default function AchievementsPage() {
                                 <label className="cs-label">Grade / Distinction (optional)</label>
                                 <input
                                     className="cs-input"
-                                    placeholder="e.g. Grade VII, 1st Place"
+                                    placeholder={category === 'sports' ? 'e.g. Gold Medal, 1st Place' : 'e.g. Grade VII, 1st Place'}
                                     value={form.grade}
                                     onChange={e => setForm({ ...form, grade: e.target.value })}
                                 />
