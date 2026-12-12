@@ -13,7 +13,7 @@ import { useWorkspace } from '@/lib/workspace';
 import { can, useSession } from '@/lib/session';
 import { promptDialog } from '@/lib/dialogs';
 import { dateInDays } from '@/lib/installments';
-import { useLabels } from '@/academy-categories/labels';
+import { useLabels, formatFeeDesignation } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { courseInvoiceHtml, installmentInvoiceHtml, printDocument, receiptHtml, type DocContext } from '@/lib/fee-documents';
 import { CourseInvoicePreview, InstallmentInvoicePreview } from '@/components/InvoicePreview';
@@ -109,7 +109,7 @@ export default function FeesPage() {
     const { data, error, reload } = useApi<FeeStructure>('/fees');
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string }>>('/courses');
 
-    const [activeTab, setActiveTab] = useState<'collection' | 'transfers' | 'plans' | 'overdue'>('collection');
+    const [activeTab, setActiveTab] = useState<'overdue' | 'collection' | 'transfers' | 'plans'>('overdue');
     const [creditVersion, setCreditVersion] = useState(0);
     const [scheduleFor, setScheduleFor] = useState<string | null>(null);
     const [planFor, setPlanFor] = useState<string | null>(null);
@@ -709,6 +709,19 @@ export default function FeesPage() {
                 <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
                     <button
                         type="button"
+                        className={`tab-trigger${activeTab === 'overdue' ? ' active' : ''}`}
+                        onClick={() => setActiveTab('overdue')}
+                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                        <AlertCircle size={14} color="#EF4444" /> Overdue Fees
+                        {overdueData?.items && overdueData.items.length > 0 && (
+                            <span className="badge badge-danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>
+                                {overdueData.items.length}
+                            </span>
+                        )}
+                    </button>
+                    <button
+                        type="button"
                         className={`tab-trigger${activeTab === 'collection' ? ' active' : ''}`}
                         onClick={() => setActiveTab('collection')}
                         style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
@@ -730,19 +743,6 @@ export default function FeesPage() {
                         style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                         <Layers size={14} /> Fee Heads & Plans
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'overdue' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('overdue')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <AlertCircle size={14} color="#EF4444" /> Overdue Fees
-                        {overdueData?.items && overdueData.items.length > 0 && (
-                            <span className="badge badge-danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>
-                                {overdueData.items.length}
-                            </span>
-                        )}
                     </button>
                 </div>
 
@@ -1014,7 +1014,7 @@ export default function FeesPage() {
                                                                     <tr key={inst.invoiceId || idx}>
                                                                         <td style={{ fontFamily: 'monospace', color: '#64748B' }}>{inst.installmentNumber || idx + 1}</td>
                                                                         <td>
-                                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{inst.designation}</div>
+                                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{formatFeeDesignation(inst.designation, category, L.tuitionFee)}</div>
                                                                             <div style={{ fontSize: '11px', color: '#64748B', fontFamily: 'monospace' }}>{inst.invoiceNumber}</div>
                                                                             {!c.enrollmentId && canEdit && (studentBreakdown.courses || []).some((x: any) => x.enrollmentId) && (
                                                                                 <select className="cs-input" aria-label={`Link ${inst.invoiceNumber} to a ${L.courseLower}`} style={{ height: '28px', padding: '0 8px', fontSize: '11.5px', marginTop: '4px', width: 'auto' }} value="" onChange={e => handleLinkInvoice(inst.invoiceId, e.target.value)}>

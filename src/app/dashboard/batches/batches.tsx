@@ -54,7 +54,7 @@ function to24h(timeStr: string | undefined): string {
     if (/^\d{2}:\d{2}$/.test(timeStr)) return timeStr;
     const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
     if (!match) return '10:00';
-    const [ , h, m, ampm ] = match;
+    const [, h, m, ampm] = match;
     let hour = parseInt(h, 10);
     if (ampm) {
         const p = ampm.toUpperCase();
@@ -104,7 +104,7 @@ function BatchesContent() {
     const [activeTab, setActiveTab] = useState('batches');
     const { data: batches, error, reload } = useApi<Batch[]>('/batches?branchId=all');
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; branchId?: string | null; branchName?: string }>>('/courses?branchId=all');
-    const { data: staffList } = useApi<Array<{ userId: string; fullName: string; role: string }>>('/staff');
+    const { data: staffList } = useApi<Array<{ userId: string; fullName: string; role: string; branchId?: string | null; branchName?: string | null }>>('/staff');
     const [selectedCourse, setSelectedCourse] = useState<string>('all');
     const [branchFilter, setBranchFilter] = useState<string>(() => {
         if (branchParam && branchParam !== 'all') return branchParam;
@@ -262,7 +262,8 @@ function BatchesContent() {
     const viewBranchId = session?.session.branchId ?? session?.selectedBranchId ?? null;
     const viewBranch = viewBranchId ? workspace?.branches.find(b => b.branchId === viewBranchId) : undefined;
     const branchOf = (courseId: string) => courses?.find(c => c.courseId === courseId)?.branchId ?? null;
-    const courseChoices = (courses ?? []).filter(c => !branchScoped || !c.branchId || c.branchId === session?.session.branchId || c.courseId === batchForm.courseId);
+    const targetBranchId = batchForm.branchId || (branchScoped ? session?.session.branchId : null);
+    const courseChoices = (courses ?? []).filter(c => !targetBranchId || !c.branchId || c.branchId === targetBranchId);
     // A course of one branch has its batches there; the stored branch of an older batch stays visible
     const courseBranchId = branchOf(batchForm.courseId);
     const branchChoices = workspace?.branches ?? [];
@@ -402,8 +403,9 @@ function BatchesContent() {
     const activeCourseObj = courseOptions.find(c => c.id === selectedCourse || c.title.toLowerCase() === selectedCourse.toLowerCase());
     const activeCourseTitle = activeCourseObj?.title || courseTitleParam || (selectedCourse !== 'all' ? selectedCourse : null);
 
-    // Filter staff for instructors
-    const instructors = staffList?.filter(s => s.role === 'Instructor' || s.role === 'TenantAdmin') || staffList || [];
+    // Filter staff for instructors of the selected branch (teachers assigned to another branch cannot be assigned)
+    const instructors = (staffList?.filter(s => s.role === 'Instructor' || s.role === 'TenantAdmin') || staffList || [])
+        .filter(s => !targetBranchId || !s.branchId || s.branchId === targetBranchId);
 
     return (
         <div className="page-body" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
@@ -1231,39 +1233,7 @@ function BatchesContent() {
             {showAddBatch && (
                 <Modal title={batchForm.batchId ? `Edit ${L.batch}: ${batchForm.name}` : `Add New ${L.batch}`} onClose={() => setShowAddBatch(false)} maxWidth="700px">
                     <form onSubmit={submitBatch} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                        <div>
-                            <label className="cs-label">{L.batch} Name <span style={{ color: '#EF4444' }}>*</span></label>
-                            <input
-                                className="cs-input"
-                                required
-                                placeholder="e.g. Piano Solo Intensive — Studio 4B"
-                                value={batchForm.name}
-                                onChange={e => setBatchForm({ ...batchForm, name: e.target.value })}
-                            />
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                            <div>
-                                <label className="cs-label">{L.course} <span style={{ color: '#EF4444' }}>*</span></label>
-                                <select
-                                    className="cs-input"
-                                    required
-                                    value={batchForm.courseId}
-                                    onChange={e => {
-                                        const newCourseId = e.target.value;
-                                        setBatchForm({
-                                            ...batchForm,
-                                            courseId: newCourseId,
-                                            branchId: branchOf(newCourseId) ?? (batchForm.branchId || viewBranchId || workspace?.branches?.[0]?.branchId || ''),
-                                        });
-                                    }}
-                                >
-                                    <option value="">— Select {L.course} —</option>
-                                    {courseChoices.map(c => (
-                                        <option key={c.courseId} value={c.courseId}>{c.title} ({c.code})</option>
-                                    ))}
-                                </select>
-                            </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', alignItems: 'start' }}>
                             <div>
                                 <label className="cs-label">Branch <span style={{ color: '#EF4444' }}>*</span></label>
                                 <select
@@ -1281,7 +1251,14 @@ function BatchesContent() {
                                             : (courses?.find(c => c.branchId === newBranchId)?.courseId
                                                 ?? courses?.find(c => !c.branchId)?.courseId
                                                 ?? '');
-                                        setBatchForm({ ...batchForm, branchId: newBranchId, courseId: nextCourseId });
+                                        const currentTeacher = staffList?.find(s => s.userId === batchForm.instructorUserId);
+                                        const keepTeacher = !currentTeacher?.branchId || currentTeacher.branchId === newBranchId;
+                                        setBatchForm({
+                                            ...batchForm,
+                                            branchId: newBranchId,
+                                            courseId: nextCourseId,
+                                            instructorUserId: keepTeacher ? batchForm.instructorUserId : '',
+                                        });
                                     }}
                                 >
                                     {branchChoices.map(b => (
@@ -1294,6 +1271,42 @@ function BatchesContent() {
                                     </div>
                                 )}
                             </div>
+                            <div>
+                                <label className="cs-label">{L.course} <span style={{ color: '#EF4444' }}>*</span></label>
+                                <select
+                                    className="cs-input"
+                                    required
+                                    value={batchForm.courseId}
+                                    onChange={e => {
+                                        const newCourseId = e.target.value;
+                                        const nextBranchId = branchOf(newCourseId) ?? (batchForm.branchId || viewBranchId || workspace?.branches?.[0]?.branchId || '');
+                                        const currentTeacher = staffList?.find(s => s.userId === batchForm.instructorUserId);
+                                        const keepTeacher = !nextBranchId || !currentTeacher?.branchId || currentTeacher.branchId === nextBranchId;
+                                        setBatchForm({
+                                            ...batchForm,
+                                            courseId: newCourseId,
+                                            branchId: nextBranchId,
+                                            instructorUserId: keepTeacher ? batchForm.instructorUserId : '',
+                                        });
+                                    }}
+                                >
+                                    <option value="">— Select {L.course} —</option>
+                                    {courseChoices.map(c => (
+                                        <option key={c.courseId} value={c.courseId}>{c.title} ({c.code})</option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="cs-label">{L.batch} Name <span style={{ color: '#EF4444' }}>*</span></label>
+                            <input
+                                className="cs-input"
+                                required
+                                placeholder="e.g. Piano Solo Intensive — Studio 4B"
+                                value={batchForm.name}
+                                onChange={e => setBatchForm({ ...batchForm, name: e.target.value })}
+                            />
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -1423,18 +1436,44 @@ function BatchesContent() {
                                             />
                                         </div>
                                         <div>
-                                            <select
-                                                className="cs-input"
-                                                style={{ height: '32px', fontSize: '12px', padding: '0 6px' }}
-                                                value={sch.sessionType}
-                                                onChange={e => updateScheduleRow(idx, 'sessionType', e.target.value)}
-                                            >
-                                                <option value="Class">{L.session}</option>
-                                                <option value="Intensive">Intensive</option>
-                                                <option value="Seminar">Seminar</option>
-                                                <option value="Ensemble">Ensemble</option>
-                                                <option value="Rehearsal">Rehearsal</option>
-                                            </select>
+                                            {(() => {
+                                                const presetTypes = ['Class', 'Intensive', 'Seminar', 'Ensemble', 'Rehearsal'];
+                                                const isOther = !presetTypes.includes(sch.sessionType);
+                                                return (
+                                                    <>
+                                                        <select
+                                                            className="cs-input"
+                                                            style={{ height: '32px', fontSize: '12px', padding: '0 6px' }}
+                                                            value={isOther ? '__other__' : sch.sessionType}
+                                                            onChange={e => {
+                                                                if (e.target.value === '__other__') {
+                                                                    updateScheduleRow(idx, 'sessionType', '');
+                                                                } else {
+                                                                    updateScheduleRow(idx, 'sessionType', e.target.value);
+                                                                }
+                                                            }}
+                                                        >
+                                                            <option value="Class">{L.session}</option>
+                                                            <option value="Intensive">Intensive</option>
+                                                            <option value="Seminar">Seminar</option>
+                                                            <option value="Ensemble">Ensemble</option>
+                                                            <option value="Rehearsal">Rehearsal</option>
+                                                            <option value="__other__">Other…</option>
+                                                        </select>
+                                                        {isOther && (
+                                                            <input
+                                                                className="cs-input"
+                                                                required
+                                                                autoFocus
+                                                                placeholder="Enter type"
+                                                                style={{ height: '30px', fontSize: '12px', padding: '0 6px', marginTop: '4px' }}
+                                                                value={sch.sessionType}
+                                                                onChange={e => updateScheduleRow(idx, 'sessionType', e.target.value)}
+                                                            />
+                                                        )}
+                                                    </>
+                                                );
+                                            })()}
                                         </div>
                                         <div>
                                             {batchForm.schedules.length > 1 && (

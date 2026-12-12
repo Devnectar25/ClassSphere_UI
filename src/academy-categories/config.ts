@@ -107,8 +107,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
         accentSoft: '#EEF2FF',
         icon: 'Trophy',
         terminology: {
-            student: 'Athlete',
-            studentPlural: 'Athletes',
+            student: 'Student',
+            studentPlural: 'Students',
             program: 'Program / Plan',
             programPlural: 'Programs & Plans',
             batch: 'Training Session',
@@ -126,7 +126,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                     { label: 'Branches', icon: 'Building2', route: '/dashboard/branches', section: 'branches' },
                     { label: 'Programs & Plans', icon: 'BookOpen', route: '/dashboard/courses', section: 'programs' },
                     { label: 'Training Sessions', icon: 'Calendar', route: '/dashboard/batches', section: 'sessions' },
-                    { label: 'Athletes', icon: 'GraduationCap', route: '/dashboard/students', section: 'students' },
+                    { label: 'Students', icon: 'GraduationCap', route: '/dashboard/students', section: 'students' },
                     { label: 'Guardians', icon: 'Users', route: '/dashboard/guardians', section: 'guardians' },
                     { label: 'Coaches', icon: 'UserCog', route: '/dashboard/staff', section: 'instructors' },
                 ],
@@ -146,8 +146,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -155,7 +155,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
         ],
         dashboard: {
             heroText: '6 memberships expire this week',
-            heroSub: 'Review expiring athlete plans and today’s turf/court bookings',
+            heroSub: 'Review expiring student plans and today’s turf/court bookings',
             heroStats: ['142 Active Members', '8 Sessions Today'],
             chart1Title: 'Fee Collection Trend (6 Months)',
             chart2Title: 'Members by Sport',
@@ -172,7 +172,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             { name: 'equipmentProvided', label: 'Equipment Provided', type: 'boolean' },
         ],
         studentColumns: [
-            { key: 'name', label: 'Athlete', type: 'text' },
+            { key: 'name', label: 'Student', type: 'text' },
             { key: 'sport', label: 'Sport', type: 'badge' },
             { key: 'team', label: 'Team / Squad', type: 'text' },
             { key: 'membershipStatus', label: 'Membership', type: 'badge' },
@@ -227,8 +227,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -306,8 +306,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -386,7 +386,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                 label: 'FINANCE',
                 items: [
                     { label: 'Fees & Lesson Packs', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -464,8 +464,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],

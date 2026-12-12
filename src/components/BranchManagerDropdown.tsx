@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
     ChevronDown, Check, UserX, Search, User, X
 } from 'lucide-react';
@@ -47,25 +48,43 @@ export default function BranchManagerDropdown({
     placeholder = 'No Manager Assigned'
 }: BranchManagerDropdownProps) {
     const [isOpen, setIsOpen] = useState(false);
-    const [openUpward, setOpenUpward] = useState(false);
+    const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
 
+    const updateMenuPosition = () => {
+        if (!dropdownRef.current) return;
+        const rect = dropdownRef.current.getBoundingClientRect();
+        const modalEl = dropdownRef.current.closest('.modal-content');
+        const bottomLimit = modalEl
+            ? modalEl.getBoundingClientRect().bottom - 12
+            : window.innerHeight - 16;
+        const availableBelow = bottomLimit - (rect.bottom + 6);
+        setMenuPos({
+            top: rect.bottom + 6,
+            left: rect.left,
+            width: rect.width,
+            maxHeight: Math.min(280, Math.max(96, availableBelow)),
+        });
+    };
+
     const toggleOpen = () => {
-        if (!isOpen && dropdownRef.current) {
-            const rect = dropdownRef.current.getBoundingClientRect();
-            const spaceBelow = window.innerHeight - rect.bottom;
-            const spaceAbove = rect.top;
-            setOpenUpward(spaceBelow < 280 && spaceAbove > spaceBelow);
+        if (!isOpen) {
+            updateMenuPosition();
         }
         setIsOpen(prev => !prev);
     };
 
-    // Close on click outside
+    // Close on click outside and keep position synced on scroll/resize
     useEffect(() => {
         function handleClickOutside(e: MouseEvent) {
-            if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+            const target = e.target as Node;
+            if (
+                dropdownRef.current && !dropdownRef.current.contains(target) &&
+                (!menuRef.current || !menuRef.current.contains(target))
+            ) {
                 setIsOpen(false);
                 setSearchQuery('');
             }
@@ -73,6 +92,17 @@ export default function BranchManagerDropdown({
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleReposition = () => updateMenuPosition();
+        window.addEventListener('resize', handleReposition);
+        window.addEventListener('scroll', handleReposition, true);
+        return () => {
+            window.removeEventListener('resize', handleReposition);
+            window.removeEventListener('scroll', handleReposition, true);
+        };
+    }, [isOpen]);
 
     // Focus search on open
     useEffect(() => {
@@ -327,24 +357,26 @@ export default function BranchManagerDropdown({
                 />
             </button>
 
-            {/* Custom Popover Dropdown Menu */}
-            {isOpen && (
-                <div style={{
-                    position: 'absolute',
-                    ...(openUpward
-                        ? { bottom: 'calc(100% + 6px)' }
-                        : { top: 'calc(100% + 6px)' }),
-                    left: 0,
-                    right: 0,
-                    background: '#FFFFFF',
-                    border: '1px solid #E2E8F0',
-                    borderRadius: '12px',
-                    boxShadow: '0 16px 36px -6px rgba(15, 23, 42, 0.16), 0 6px 14px -4px rgba(15, 23, 42, 0.08)',
-                    zIndex: 9999,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    overflow: 'hidden',
-                }}>
+            {/* Custom Popover Dropdown Menu (always opens below via portal) */}
+            {isOpen && menuPos && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={menuRef}
+                    style={{
+                        position: 'fixed',
+                        top: menuPos.top,
+                        left: menuPos.left,
+                        width: menuPos.width,
+                        maxHeight: menuPos.maxHeight,
+                        background: '#FFFFFF',
+                        border: '1px solid #E2E8F0',
+                        borderRadius: '12px',
+                        boxShadow: '0 16px 36px -6px rgba(15, 23, 42, 0.16), 0 6px 14px -4px rgba(15, 23, 42, 0.08)',
+                        zIndex: 10050,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        overflow: 'hidden',
+                    }}
+                >
                     {/* Search Input (Shown if staff list has multiple members) */}
                     {(staffList && staffList.length > 2) && (
                         <div style={{
@@ -395,7 +427,7 @@ export default function BranchManagerDropdown({
                     )}
 
                     {/* Scrollable Options List */}
-                    <div style={{ maxHeight: '216px', overflowY: 'auto', padding: '6px' }}>
+                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '6px' }}>
                         {/* Option 1: No Manager Assigned */}
                         <div
                             onClick={() => {
@@ -561,7 +593,8 @@ export default function BranchManagerDropdown({
                             })
                         )}
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

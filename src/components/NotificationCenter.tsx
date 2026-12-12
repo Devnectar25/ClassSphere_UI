@@ -3,76 +3,58 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-    Bell, CheckCheck, CheckCircle2, AlertTriangle, AlertCircle,
+    Bell, CheckCheck, CheckCircle2, AlertTriangle,
     Megaphone, Info, Calendar, CreditCard, GraduationCap,
-    ClipboardList, ExternalLink, X, Clock, RefreshCw, FileText, ChevronRight
+    ClipboardList, ExternalLink, Clock, RefreshCw,
+    Building2, BookOpen, Layers, IdCard, Package, FileCheck2, AlertCircle
 } from 'lucide-react';
-import { api, formatMoney } from '@/lib/api';
+import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import Modal from '@/components/Modal';
 
-export interface AcademicNotification {
-    id: string;
-    type: 'alert' | 'notice' | 'announcement' | 'event' | 'payment' | 'student' | 'attendance' | 'system';
+export interface NotificationItem {
+    notificationId: string;
+    module: string;
+    eventType: string;
     title: string;
     message: string;
-    timestamp: string;
-    priority?: 'urgent' | 'high' | 'normal' | 'low';
+    priority: 'urgent' | 'high' | 'normal' | 'low';
+    entityType: string | null;
+    entityId: string | null;
+    link: string | null;
+    metadata: Record<string, unknown>;
+    branchId: string | null;
+    branchName: string | null;
     isRead: boolean;
-    link?: string;
-    category: 'notices' | 'activity' | 'system';
-    author?: string | null;
-    branch?: string | null;
-    rawNotice?: {
-        noticeId: string;
-        title: string;
-        content: string;
-        noticeType: string;
-        status: string;
-        priority: string;
-        targetAudience: string;
-        publishedAt: string;
-        authorName: string | null;
-        branchName: string | null;
-    };
+    readAt: string | null;
+    createdAt: string;
 }
 
-interface NoticeApiItem {
-    noticeId: string;
-    title: string;
-    content: string;
-    noticeType: string;
-    status: string;
-    priority: string;
-    targetAudience: string;
-    channels?: string[];
-    branchName?: string;
-    authorName?: string | null;
-    publishedAt: string;
-    expiresAt?: string | null;
-    isPinned?: boolean;
+interface NotificationsApiResponse {
+    items: NotificationItem[];
+    total: number;
+    unreadCount: number;
+    page: number;
+    limit: number;
+    totalPages: number;
 }
 
-interface DashboardReportData {
-    stats?: {
-        revenueThisMonth?: number;
-        overdueCount?: number;
-        activeStudents?: number;
-        classesToday?: number;
-    };
-    recentActivity?: Array<{
-        action: string;
-        entityType: string;
-        details: Record<string, string | number> | null;
-        createdAt: string;
-    }>;
-    upcoming?: Array<{
-        eventId: string;
-        title: string;
-        eventType: string;
-        startsAt: string;
-    }>;
-}
+const MODULE_LABELS: Record<string, string> = {
+    branches: 'Branches',
+    courses: 'Courses',
+    batches: 'Batches',
+    students: 'Students',
+    guardians: 'Guardians',
+    id_cards: 'ID Cards',
+    fees: 'Fees',
+    invoices: 'Invoices',
+    payments: 'Payments',
+    attendance: 'Attendance',
+    tests: 'Tests & Results',
+    notices: 'Notice & Events',
+    welcome_kits: 'Welcome Kit',
+    advisory: 'Advisory Meetings',
+    system: 'System',
+};
 
 function timeAgo(dateString: string): string {
     try {
@@ -95,211 +77,104 @@ function timeAgo(dateString: string): string {
     }
 }
 
+function getNotificationStyle(moduleName: string, priority: string) {
+    if (priority === 'urgent') {
+        return { icon: AlertTriangle, bg: '#FEE2E2', color: '#DC2626', border: '#FCA5A5' };
+    }
+    switch (moduleName) {
+        case 'branches':
+            return { icon: Building2, bg: '#E0F2FE', color: '#0284C7', border: '#BAE6FD' };
+        case 'courses':
+            return { icon: BookOpen, bg: '#EDE9FE', color: '#7C3AED', border: '#DDD6FE' };
+        case 'batches':
+            return { icon: Layers, bg: '#E0E7FF', color: '#4F46E5', border: '#C7D2FE' };
+        case 'students':
+        case 'guardians':
+            return { icon: GraduationCap, bg: '#EDE9FE', color: '#7C3AED', border: '#DDD6FE' };
+        case 'id_cards':
+            return { icon: IdCard, bg: '#CCFBF1', color: '#0D9488', border: '#99F6E4' };
+        case 'fees':
+        case 'invoices':
+        case 'payments':
+            return { icon: CreditCard, bg: priority === 'high' ? '#FEF3C7' : '#DCFCE7', color: priority === 'high' ? '#D97706' : '#059669', border: priority === 'high' ? '#FDE68A' : '#86EFAC' };
+        case 'attendance':
+            return { icon: ClipboardList, bg: '#E0E7FF', color: '#4F46E5', border: '#C7D2FE' };
+        case 'tests':
+            return { icon: FileCheck2, bg: '#F3E8FF', color: '#9333EA', border: '#E9D5FF' };
+        case 'notices':
+            return { icon: Megaphone, bg: 'rgba(108, 99, 255, 0.12)', color: '#6C63FF', border: 'rgba(108, 99, 255, 0.25)' };
+        case 'advisory':
+            return { icon: Calendar, bg: '#E0E7FF', color: '#4338CA', border: '#C7D2FE' };
+        case 'welcome_kits':
+            return { icon: Package, bg: '#FFEDD5', color: '#EA580C', border: '#FED7AA' };
+        default:
+            return { icon: Info, bg: '#F1F5F9', color: '#475569', border: '#E2E8F0' };
+    }
+}
+
 export default function NotificationCenter() {
     const router = useRouter();
     const session = useSession();
+
     const [isOpen, setIsOpen] = useState(false);
-    const [activeTab, setActiveTab] = useState<'all' | 'notices' | 'activity'>('all');
-    const [notifications, setNotifications] = useState<AcademicNotification[]>([]);
-    const [readIds, setReadIds] = useState<Set<string>>(new Set());
+    const [activeTab, setActiveTab] = useState<'all' | 'unread' | 'notices' | 'finance'>('all');
+    const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+    const [unreadCount, setUnreadCount] = useState(0);
     const [loading, setLoading] = useState(false);
-    const [selectedNotice, setSelectedNotice] = useState<AcademicNotification | null>(null);
+    const [error, setError] = useState<string | null>(null);
 
     const containerRef = useRef<HTMLDivElement>(null);
-    const userId = session?.user?.userId || 'default_user';
-    const storageKey = `cs_academic_read_notifications_${userId}`;
 
-    // Load read IDs from localStorage
-    useEffect(() => {
-        try {
-            const stored = localStorage.getItem(storageKey);
-            if (stored) {
-                const parsed = JSON.parse(stored);
-                if (Array.isArray(parsed)) {
-                    setReadIds(new Set(parsed));
-                }
-            }
-        } catch {}
-    }, [storageKey]);
-
-    // Save read IDs to localStorage
-    const saveReadIds = useCallback((newSet: Set<string>) => {
-        setReadIds(newSet);
-        try {
-            localStorage.setItem(storageKey, JSON.stringify(Array.from(newSet)));
-        } catch {}
-    }, [storageKey]);
-
-    // Fetch notices & activity
-    const fetchNotifications = useCallback(async () => {
+    const fetchNotifications = useCallback(async (forceSync = false) => {
+        if (!session?.user) return;
         setLoading(true);
-        const items: AcademicNotification[] = [];
-
+        setError(null);
         try {
-            // 1. Fetch official notices
-            const notices = await api<NoticeApiItem[]>('/notices').catch(() => [] as NoticeApiItem[]);
-            if (Array.isArray(notices)) {
-                notices.forEach(n => {
-                    if (n.status === 'draft') return; // Do not show drafts
-                    let type: AcademicNotification['type'] = 'notice';
-                    if (n.noticeType === 'alert' || n.priority === 'urgent') type = 'alert';
-                    else if (n.noticeType === 'announcement') type = 'announcement';
-                    else if (n.noticeType === 'event') type = 'event';
-
-                    items.push({
-                        id: `notice-${n.noticeId}`,
-                        type,
-                        title: n.title,
-                        message: n.content,
-                        timestamp: n.publishedAt || new Date().toISOString(),
-                        priority: (n.priority as AcademicNotification['priority']) || 'normal',
-                        isRead: false,
-                        link: '/dashboard/notices',
-                        category: 'notices',
-                        author: n.authorName,
-                        branch: n.branchName,
-                        rawNotice: {
-                            noticeId: n.noticeId,
-                            title: n.title,
-                            content: n.content,
-                            noticeType: n.noticeType,
-                            status: n.status,
-                            priority: n.priority,
-                            targetAudience: n.targetAudience,
-                            publishedAt: n.publishedAt,
-                            authorName: n.authorName || null,
-                            branchName: n.branchName || null,
-                        }
-                    });
-                });
-            }
-        } catch {}
-
-        try {
-            // 2. Fetch recent activity from dashboard
-            const dashboardData = await api<DashboardReportData>('/reports?type=dashboard').catch(() => null);
-            if (dashboardData?.recentActivity && Array.isArray(dashboardData.recentActivity)) {
-                dashboardData.recentActivity.slice(0, 15).forEach((act, idx) => {
-                    const d = act.details || {};
-                    let type: AcademicNotification['type'] = 'system';
-                    let title = 'Activity logged';
-                    let message = `${act.action} on ${act.entityType}`;
-                    let link = '/dashboard';
-                    let priority: AcademicNotification['priority'] = 'normal';
-
-                    if (act.action.startsWith('billing.payment')) {
-                        type = 'payment';
-                        const amountStr = d.amount ? formatMoney(Number(d.amount)) : 'Fee payment';
-                        title = 'Payment Received';
-                        message = `Payment of ${amountStr} received${d.method ? ` via ${d.method}` : ''}.`;
-                        link = '/dashboard/payments';
-                    } else if (act.action.startsWith('billing.invoice')) {
-                        type = 'payment';
-                        title = 'Fee Invoice Cycle';
-                        message = `Invoice cycle generated: ${d.invoices ?? 0} invoices.`;
-                        link = '/dashboard/invoices';
-                    } else if (act.action.startsWith('student.')) {
-                        type = 'student';
-                        title = 'New Student Enrolled';
-                        message = `${d.name ?? 'Student'} enrolled successfully (${d.enrollmentNo ?? 'Admitted'}).`;
-                        link = '/dashboard/students';
-                    } else if (act.action.startsWith('attendance.')) {
-                        type = 'attendance';
-                        title = 'Attendance Recorded';
-                        message = `Daily attendance roll call saved (${d.count ? `${d.count} records` : (d.date ?? 'Today')}).`;
-                        link = '/dashboard/attendance';
-                    } else if (act.action.startsWith('notice.')) {
-                        type = 'announcement';
-                        title = 'Notice Circular';
-                        message = `Notice "${d.title ?? 'Circular'}" was ${act.action.split('.')[1] || 'published'}.`;
-                        link = '/dashboard/notices';
-                    }
-
-                    items.push({
-                        id: `act-${act.createdAt}-${idx}`,
-                        type,
-                        title,
-                        message,
-                        timestamp: act.createdAt || new Date().toISOString(),
-                        priority,
-                        isRead: false,
-                        link,
-                        category: 'activity'
-                    });
-                });
-            }
-
-            // 3. If there are overdue invoices alert
-            if (dashboardData?.stats?.overdueCount && dashboardData.stats.overdueCount > 0) {
-                items.push({
-                    id: 'alert-overdue-invoices',
-                    type: 'alert',
-                    title: 'Overdue Fee Collections',
-                    message: `${dashboardData.stats.overdueCount} student invoices require attention or payment collection.`,
-                    timestamp: new Date().toISOString(),
-                    priority: 'high',
-                    isRead: false,
-                    link: '/dashboard/invoices',
-                    category: 'activity'
-                });
-            }
-        } catch {}
-
-        // 4. Default starter notifications if system has no items yet
-        if (items.length === 0) {
-            items.push(
-                {
-                    id: 'sys-welcome',
-                    type: 'system',
-                    title: 'Welcome to ClassSphere Academy Panel',
-                    message: 'Your academy management workspace is active. Manage branches, courses, batches, and student records with ease.',
-                    timestamp: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-                    priority: 'normal',
-                    isRead: false,
-                    link: '/dashboard',
-                    category: 'system'
-                },
-                {
-                    id: 'sys-academic-calendar',
-                    type: 'announcement',
-                    title: 'Academic Session Active',
-                    message: 'Attendance register and class schedule tracking are ready for daily operation.',
-                    timestamp: new Date(Date.now() - 1000 * 60 * 120).toISOString(),
-                    priority: 'normal',
-                    isRead: false,
-                    link: '/dashboard/batches',
-                    category: 'notices'
-                },
-                {
-                    id: 'sys-fee-rules',
-                    type: 'notice',
-                    title: 'Fee Plans & Invoicing Ready',
-                    message: 'Create and assign fee structures to student batches to streamline automatic fee dues.',
-                    timestamp: new Date(Date.now() - 1000 * 60 * 360).toISOString(),
-                    priority: 'normal',
-                    isRead: false,
-                    link: '/dashboard/fees',
-                    category: 'notices'
-                }
-            );
+            const qs = new URLSearchParams({
+                page: '1',
+                limit: '15',
+                ...(forceSync ? { sync: '1' } : {}),
+            });
+            const res = await api<NotificationsApiResponse>(`/notifications?${qs.toString()}`);
+            setNotifications(Array.isArray(res?.items) ? res.items : []);
+            setUnreadCount(typeof res?.unreadCount === 'number' ? res.unreadCount : 0);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to load notifications');
+        } finally {
+            setLoading(false);
         }
+    }, [session?.user]);
 
-        // Sort items by priority (urgent/high first) and timestamp desc
-        items.sort((a, b) => {
-            const prioWeight: Record<string, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
-            const pDiff = (prioWeight[b.priority || 'normal'] || 0) - (prioWeight[a.priority || 'normal'] || 0);
-            if (pDiff !== 0) return pDiff;
-            return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-        });
-
-        setNotifications(items);
-        setLoading(false);
-    }, []);
-
-    // Initial load and periodic refresh
+    // Initial load + efficient visibility-aware polling (every 30s)
     useEffect(() => {
-        fetchNotifications();
-    }, [fetchNotifications]);
+        if (!session?.user) return;
+        fetchNotifications(false);
+
+        const interval = setInterval(() => {
+            if (document.visibilityState === 'visible') {
+                fetchNotifications(false);
+            }
+        }, 30_000);
+
+        const onFocus = () => {
+            if (document.visibilityState === 'visible') {
+                fetchNotifications(false);
+            }
+        };
+        window.addEventListener('focus', onFocus);
+
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener('focus', onFocus);
+        };
+    }, [session?.user, fetchNotifications]);
+
+    // Refresh when opening dropdown
+    useEffect(() => {
+        if (isOpen) {
+            fetchNotifications(false);
+        }
+    }, [isOpen, fetchNotifications]);
 
     // Close on outside click or Escape
     useEffect(() => {
@@ -324,90 +199,62 @@ export default function NotificationCenter() {
         };
     }, [isOpen]);
 
-    // Computed notifications with isRead resolved
-    const enrichedNotifications = useMemo(() => {
-        return notifications.map(item => ({
-            ...item,
-            isRead: readIds.has(item.id)
-        }));
-    }, [notifications, readIds]);
-
-    const unreadCount = useMemo(() => {
-        return enrichedNotifications.filter(n => !n.isRead).length;
-    }, [enrichedNotifications]);
-
     const filteredNotifications = useMemo(() => {
-        if (activeTab === 'all') return enrichedNotifications;
-        if (activeTab === 'notices') return enrichedNotifications.filter(n => n.category === 'notices' || n.type === 'alert' || n.type === 'announcement' || n.type === 'notice' || n.type === 'event');
-        if (activeTab === 'activity') return enrichedNotifications.filter(n => n.category === 'activity' || n.type === 'payment' || n.type === 'student' || n.type === 'attendance');
-        return enrichedNotifications;
-    }, [enrichedNotifications, activeTab]);
+        if (activeTab === 'unread') return notifications.filter(n => !n.isRead);
+        if (activeTab === 'notices') return notifications.filter(n => n.module === 'notices');
+        if (activeTab === 'finance') return notifications.filter(n => ['fees', 'invoices', 'payments'].includes(n.module));
+        return notifications;
+    }, [notifications, activeTab]);
 
-    // Actions
-    const markAllAsRead = useCallback(() => {
-        const newSet = new Set(readIds);
-        notifications.forEach(n => newSet.add(n.id));
-        saveReadIds(newSet);
-    }, [notifications, readIds, saveReadIds]);
-
-    const handleNotificationClick = useCallback((notif: AcademicNotification) => {
-        // Mark as read
-        const newSet = new Set(readIds);
-        newSet.add(notif.id);
-        saveReadIds(newSet);
-
-        // If it is a full notice, open the details modal
-        if (notif.rawNotice) {
-            setSelectedNotice(notif);
-            setIsOpen(false);
-            return;
+    const markSingleAsRead = useCallback(async (notificationId: string) => {
+        setNotifications(prev => prev.map(n => n.notificationId === notificationId ? { ...n, isRead: true } : n));
+        setUnreadCount(prev => Math.max(0, prev - 1));
+        try {
+            const res = await api<{ unreadCount: number }>('/notifications', {
+                method: 'PATCH',
+                body: JSON.stringify({ action: 'mark_read', notificationId }),
+            });
+            if (typeof res?.unreadCount === 'number') {
+                setUnreadCount(res.unreadCount);
+            }
+        } catch {
+            // Silently ignore; next poll reconciles
         }
+    }, []);
 
-        // Navigate to link if provided
-        if (notif.link) {
-            setIsOpen(false);
-            router.push(notif.link);
+    const markAllAsRead = useCallback(async () => {
+        setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+        setUnreadCount(0);
+        try {
+            await api('/notifications', {
+                method: 'PATCH',
+                body: JSON.stringify({ action: 'mark_all_read' }),
+            });
+        } catch {
+            fetchNotifications(false);
         }
-    }, [readIds, saveReadIds, router]);
+    }, [fetchNotifications]);
 
-    const markSingleAsRead = useCallback((e: React.MouseEvent, id: string) => {
-        e.stopPropagation();
-        const newSet = new Set(readIds);
-        newSet.add(id);
-        saveReadIds(newSet);
-    }, [readIds, saveReadIds]);
-
-    // Get Icon for notification type
-    const getNotificationIcon = (type: AcademicNotification['type'], priority?: string) => {
-        if (priority === 'urgent' || type === 'alert') {
-            return {
-                icon: AlertTriangle,
-                bg: '#FEE2E2',
-                color: '#DC2626',
-                border: '#FCA5A5'
-            };
+    const handleNotificationClick = useCallback((item: NotificationItem) => {
+        if (!item.isRead) {
+            markSingleAsRead(item.notificationId);
         }
-        switch (type) {
-            case 'announcement':
-                return { icon: Megaphone, bg: 'rgba(108, 99, 255, 0.12)', color: '#6C63FF', border: 'rgba(108, 99, 255, 0.25)' };
-            case 'notice':
-                return { icon: Info, bg: '#E0F2FE', color: '#0284C7', border: '#BAE6FD' };
-            case 'event':
-                return { icon: Calendar, bg: '#DCFCE7', color: '#16A34A', border: '#86EFAC' };
-            case 'payment':
-                return { icon: CreditCard, bg: '#DCFCE7', color: '#059669', border: '#86EFAC' };
-            case 'student':
-                return { icon: GraduationCap, bg: '#EDE9FE', color: '#7C3AED', border: '#DDD6FE' };
-            case 'attendance':
-                return { icon: ClipboardList, bg: '#E0E7FF', color: '#4F46E5', border: '#C7D2FE' };
-            default:
-                return { icon: Bell, bg: '#F1F5F9', color: '#475569', border: '#E2E8F0' };
+        setIsOpen(false);
+        if (item.entityType === 'absence_request' || item.eventType.startsWith('absence.')) {
+            const requestId = item.entityId || String(item.metadata.requestId ?? '');
+            const studentId = String(item.metadata.studentId ?? '');
+            window.dispatchEvent(new CustomEvent('portal-absence-request', {
+                detail: { requestId, studentId },
+            }));
         }
-    };
+        if (item.link) {
+            router.push(item.link);
+        }
+    }, [markSingleAsRead, router]);
 
     return (
         <div ref={containerRef} style={{ position: 'relative' }}>
-            {/* The Bell Icon Button */}
+            {/* Bell Icon Button */}
             <button
                 type="button"
                 className="cs-topbar-bell"
@@ -428,12 +275,11 @@ export default function NotificationCenter() {
                     justifyContent: 'center',
                     color: isOpen ? '#6C63FF' : 'var(--cs-text-secondary)',
                     transition: 'all 0.2s ease',
-                    boxShadow: isOpen ? '0 0 0 3px rgba(108, 99, 255, 0.15)' : 'none'
+                    boxShadow: isOpen ? '0 0 0 3px rgba(108, 99, 255, 0.15)' : 'none',
                 }}
             >
                 <Bell size={18} />
 
-                {/* Unread notification count badge */}
                 {unreadCount > 0 && (
                     <span
                         style={{
@@ -454,23 +300,23 @@ export default function NotificationCenter() {
                             border: '2px solid #FFFFFF',
                             lineHeight: 1,
                             boxShadow: '0 2px 4px rgba(239, 68, 68, 0.35)',
-                            pointerEvents: 'none'
+                            pointerEvents: 'none',
                         }}
                     >
-                        {unreadCount > 9 ? '9+' : unreadCount}
+                        {unreadCount > 99 ? '99+' : unreadCount}
                     </span>
                 )}
             </button>
 
-            {/* Notification Popover Dropdown */}
+            {/* Dropdown */}
             {isOpen && (
                 <div
                     style={{
                         position: 'absolute',
                         top: 'calc(100% + 10px)',
                         right: 0,
-                        width: '390px',
-                        maxWidth: '92vw',
+                        width: '410px',
+                        maxWidth: '94vw',
                         background: '#FFFFFF',
                         border: '1px solid var(--cs-border)',
                         borderRadius: '14px',
@@ -479,10 +325,9 @@ export default function NotificationCenter() {
                         display: 'flex',
                         flexDirection: 'column',
                         overflow: 'hidden',
-                        animation: 'csDropdownFadeIn 0.15s ease-out'
                     }}
                 >
-                    {/* Popover Header */}
+                    {/* Header */}
                     <div
                         style={{
                             padding: '14px 16px',
@@ -490,7 +335,7 @@ export default function NotificationCenter() {
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            background: 'var(--cs-surface-2, #F8FAFC)'
+                            background: 'var(--cs-surface-2, #F8FAFC)',
                         }}
                     >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -506,10 +351,10 @@ export default function NotificationCenter() {
                                         background: 'rgba(239, 68, 68, 0.1)',
                                         color: '#EF4444',
                                         padding: '2px 8px',
-                                        borderRadius: '999px'
+                                        borderRadius: '999px',
                                     }}
                                 >
-                                    {unreadCount} new
+                                    {unreadCount} unread
                                 </span>
                             ) : (
                                 <span
@@ -519,7 +364,7 @@ export default function NotificationCenter() {
                                         background: 'rgba(16, 185, 129, 0.1)',
                                         color: '#10B981',
                                         padding: '2px 8px',
-                                        borderRadius: '999px'
+                                        borderRadius: '999px',
                                     }}
                                 >
                                     All read
@@ -545,10 +390,7 @@ export default function NotificationCenter() {
                                         gap: '4px',
                                         padding: '4px 8px',
                                         borderRadius: '6px',
-                                        transition: 'background 0.15s'
                                     }}
-                                    onMouseEnter={e => (e.currentTarget.style.background = 'rgba(108, 99, 255, 0.08)')}
-                                    onMouseLeave={e => (e.currentTarget.style.background = 'none')}
                                 >
                                     <CheckCheck size={14} />
                                     <span>Mark all read</span>
@@ -556,7 +398,7 @@ export default function NotificationCenter() {
                             )}
                             <button
                                 type="button"
-                                onClick={fetchNotifications}
+                                onClick={() => fetchNotifications(true)}
                                 title="Refresh notifications"
                                 aria-label="Refresh notifications"
                                 style={{
@@ -568,7 +410,7 @@ export default function NotificationCenter() {
                                     borderRadius: '6px',
                                     display: 'flex',
                                     alignItems: 'center',
-                                    justifyContent: 'center'
+                                    justifyContent: 'center',
                                 }}
                             >
                                 <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
@@ -583,20 +425,24 @@ export default function NotificationCenter() {
                             gap: '4px',
                             padding: '8px 12px',
                             background: '#FFFFFF',
-                            borderBottom: '1px solid var(--cs-border)'
+                            borderBottom: '1px solid var(--cs-border)',
                         }}
                     >
-                        {(['all', 'notices', 'activity'] as const).map(tabKey => {
-                            const isActive = activeTab === tabKey;
-                            const label = tabKey === 'all' ? 'All' : tabKey === 'notices' ? 'Notices' : 'Activity';
+                        {([
+                            { key: 'all', label: 'All' },
+                            { key: 'unread', label: 'Unread' },
+                            { key: 'notices', label: 'Notices' },
+                            { key: 'finance', label: 'Finance' },
+                        ] as const).map(tab => {
+                            const isActive = activeTab === tab.key;
                             return (
                                 <button
-                                    key={tabKey}
+                                    key={tab.key}
                                     type="button"
-                                    onClick={() => setActiveTab(tabKey)}
+                                    onClick={() => setActiveTab(tab.key)}
                                     style={{
                                         flex: 1,
-                                        padding: '6px 10px',
+                                        padding: '6px 8px',
                                         fontSize: '12px',
                                         fontWeight: isActive ? 700 : 500,
                                         color: isActive ? '#6C63FF' : 'var(--cs-text-muted)',
@@ -604,34 +450,34 @@ export default function NotificationCenter() {
                                         border: 'none',
                                         borderRadius: '8px',
                                         cursor: 'pointer',
-                                        transition: 'all 0.15s'
+                                        transition: 'all 0.15s',
                                     }}
                                 >
-                                    {label}
+                                    {tab.label}
                                 </button>
                             );
                         })}
                     </div>
 
-                    {/* Notification Items List */}
-                    <div
-                        style={{
-                            maxHeight: '380px',
-                            overflowY: 'auto',
-                            padding: '4px 0'
-                        }}
-                    >
-                        {filteredNotifications.length === 0 ? (
-                            <div
-                                style={{
-                                    padding: '36px 20px',
-                                    textAlign: 'center',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    alignItems: 'center',
-                                    gap: '8px'
-                                }}
-                            >
+                    {/* Body */}
+                    <div style={{ maxHeight: '390px', overflowY: 'auto', padding: '4px 0' }}>
+                        {loading && notifications.length === 0 ? (
+                            <div style={{ padding: '36px 20px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '13px' }}>
+                                Loading notifications...
+                            </div>
+                        ) : error ? (
+                            <div style={{ padding: '28px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+                                <AlertCircle size={22} color="#EF4444" />
+                                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
+                                    Unable to load notifications
+                                </div>
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>{error}</div>
+                                <button type="button" className="btn-secondary" onClick={() => fetchNotifications(true)} style={{ fontSize: '12px', padding: '6px 12px' }}>
+                                    Retry
+                                </button>
+                            </div>
+                        ) : filteredNotifications.length === 0 ? (
+                            <div style={{ padding: '36px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
                                 <div
                                     style={{
                                         width: '44px',
@@ -641,7 +487,7 @@ export default function NotificationCenter() {
                                         display: 'flex',
                                         alignItems: 'center',
                                         justifyContent: 'center',
-                                        color: '#6C63FF'
+                                        color: '#6C63FF',
                                     }}
                                 >
                                     <CheckCircle2 size={22} />
@@ -649,16 +495,17 @@ export default function NotificationCenter() {
                                 <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
                                     All caught up!
                                 </div>
-                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', maxWidth: '240px' }}>
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', maxWidth: '250px' }}>
                                     No {activeTab !== 'all' ? activeTab : ''} notifications to show right now.
                                 </div>
                             </div>
                         ) : (
                             filteredNotifications.map(item => {
-                                const { icon: ItemIcon, bg, color, border } = getNotificationIcon(item.type, item.priority);
+                                const { icon: ItemIcon, bg, color, border } = getNotificationStyle(item.module, item.priority);
+                                const moduleLabel = MODULE_LABELS[item.module] || item.module;
                                 return (
                                     <div
-                                        key={item.id}
+                                        key={item.notificationId}
                                         onClick={() => handleNotificationClick(item)}
                                         style={{
                                             padding: '12px 16px',
@@ -666,23 +513,21 @@ export default function NotificationCenter() {
                                             alignItems: 'flex-start',
                                             gap: '12px',
                                             borderBottom: '1px solid rgba(0,0,0,0.04)',
-                                            background: item.isRead ? '#FFFFFF' : 'rgba(108, 99, 255, 0.03)',
+                                            background: item.isRead ? '#FFFFFF' : 'rgba(108, 99, 255, 0.04)',
                                             cursor: 'pointer',
                                             transition: 'background 0.15s',
-                                            position: 'relative'
                                         }}
                                         onMouseEnter={e => {
                                             e.currentTarget.style.background = item.isRead
                                                 ? 'var(--cs-surface-2, #F8FAFC)'
-                                                : 'rgba(108, 99, 255, 0.07)';
+                                                : 'rgba(108, 99, 255, 0.08)';
                                         }}
                                         onMouseLeave={e => {
                                             e.currentTarget.style.background = item.isRead
                                                 ? '#FFFFFF'
-                                                : 'rgba(108, 99, 255, 0.03)';
+                                                : 'rgba(108, 99, 255, 0.04)';
                                         }}
                                     >
-                                        {/* Icon Badge */}
                                         <div
                                             style={{
                                                 width: '34px',
@@ -695,13 +540,12 @@ export default function NotificationCenter() {
                                                 alignItems: 'center',
                                                 justifyContent: 'center',
                                                 flexShrink: 0,
-                                                marginTop: '2px'
+                                                marginTop: '2px',
                                             }}
                                         >
                                             <ItemIcon size={16} />
                                         </div>
 
-                                        {/* Content */}
                                         <div style={{ flex: 1, minWidth: 0 }}>
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                                 <div
@@ -712,13 +556,11 @@ export default function NotificationCenter() {
                                                         lineHeight: 1.3,
                                                         overflow: 'hidden',
                                                         textOverflow: 'ellipsis',
-                                                        whiteSpace: 'nowrap'
+                                                        whiteSpace: 'nowrap',
                                                     }}
                                                 >
                                                     {item.title}
                                                 </div>
-
-                                                {/* Unread indicator dot */}
                                                 {!item.isRead && (
                                                     <span
                                                         style={{
@@ -726,13 +568,12 @@ export default function NotificationCenter() {
                                                             height: '7px',
                                                             borderRadius: '50%',
                                                             background: '#6C63FF',
-                                                            flexShrink: 0
+                                                            flexShrink: 0,
                                                         }}
                                                     />
                                                 )}
                                             </div>
 
-                                            {/* Preview text */}
                                             <div
                                                 style={{
                                                     fontSize: '12px',
@@ -742,68 +583,55 @@ export default function NotificationCenter() {
                                                     display: '-webkit-box',
                                                     WebkitLineClamp: 2,
                                                     WebkitBoxOrient: 'vertical',
-                                                    overflow: 'hidden'
+                                                    overflow: 'hidden',
                                                 }}
                                             >
                                                 {item.message}
                                             </div>
 
-                                            {/* Meta tags */}
                                             <div
                                                 style={{
                                                     display: 'flex',
                                                     alignItems: 'center',
-                                                    gap: '8px',
+                                                    flexWrap: 'wrap',
+                                                    gap: '6px',
                                                     marginTop: '6px',
                                                     fontSize: '11px',
-                                                    color: 'var(--cs-text-muted)'
+                                                    color: 'var(--cs-text-muted)',
                                                 }}
                                             >
-                                                <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
-                                                    <Clock size={11} /> {timeAgo(item.timestamp)}
+                                                <span
+                                                    style={{
+                                                        fontSize: '10px',
+                                                        fontWeight: 600,
+                                                        background: '#F1F5F9',
+                                                        color: '#475569',
+                                                        padding: '1px 6px',
+                                                        borderRadius: '4px',
+                                                    }}
+                                                >
+                                                    {moduleLabel}
                                                 </span>
-                                                {item.priority === 'urgent' && (
-                                                    <span
-                                                        style={{
-                                                            fontSize: '10px',
-                                                            fontWeight: 700,
-                                                            color: '#EF4444',
-                                                            background: 'rgba(239, 68, 68, 0.1)',
-                                                            padding: '1px 5px',
-                                                            borderRadius: '4px'
-                                                        }}
-                                                    >
-                                                        Urgent
-                                                    </span>
-                                                )}
-                                                {item.priority === 'high' && (
-                                                    <span
-                                                        style={{
-                                                            fontSize: '10px',
-                                                            fontWeight: 700,
-                                                            color: '#F59E0B',
-                                                            background: 'rgba(245, 158, 11, 0.1)',
-                                                            padding: '1px 5px',
-                                                            borderRadius: '4px'
-                                                        }}
-                                                    >
-                                                        High
-                                                    </span>
-                                                )}
-                                                {item.branch && (
+                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                    <Clock size={11} /> {timeAgo(item.createdAt)}
+                                                </span>
+                                                {item.branchName && (
                                                     <span style={{ fontSize: '10px', color: 'var(--cs-text-muted)' }}>
-                                                        • {item.branch}
+                                                        • {item.branchName}
                                                     </span>
                                                 )}
                                             </div>
                                         </div>
 
-                                        {/* Optional quick mark as read button */}
                                         {!item.isRead && (
                                             <button
                                                 type="button"
-                                                onClick={e => markSingleAsRead(e, item.id)}
+                                                onClick={e => {
+                                                    e.stopPropagation();
+                                                    markSingleAsRead(item.notificationId);
+                                                }}
                                                 title="Mark as read"
+                                                aria-label="Mark as read"
                                                 style={{
                                                     background: 'none',
                                                     border: 'none',
@@ -814,10 +642,10 @@ export default function NotificationCenter() {
                                                     display: 'flex',
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
-                                                    flexShrink: 0
+                                                    flexShrink: 0,
                                                 }}
                                             >
-                                                <CheckCheck size={13} />
+                                                <CheckCheck size={14} />
                                             </button>
                                         )}
                                     </div>
@@ -826,7 +654,7 @@ export default function NotificationCenter() {
                         )}
                     </div>
 
-                    {/* Popover Footer */}
+                    {/* Footer */}
                     <div
                         style={{
                             padding: '10px 16px',
@@ -834,14 +662,14 @@ export default function NotificationCenter() {
                             background: 'var(--cs-surface-2, #F8FAFC)',
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'space-between'
+                            justifyContent: 'space-between',
                         }}
                     >
                         <button
                             type="button"
                             onClick={() => {
                                 setIsOpen(false);
-                                router.push('/dashboard/notices');
+                                router.push('/dashboard/notifications');
                             }}
                             style={{
                                 background: 'none',
@@ -852,10 +680,10 @@ export default function NotificationCenter() {
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: '4px'
+                                gap: '4px',
                             }}
                         >
-                            View All Notices & Circulars <ExternalLink size={12} />
+                            View All Notifications <ExternalLink size={12} />
                         </button>
 
                         <button
@@ -866,126 +694,13 @@ export default function NotificationCenter() {
                                 border: 'none',
                                 color: 'var(--cs-text-muted)',
                                 fontSize: '12px',
-                                cursor: 'pointer'
+                                cursor: 'pointer',
                             }}
                         >
                             Close
                         </button>
                     </div>
                 </div>
-            )}
-
-            {/* Notice Details Modal (so users can read circulars without losing page context) */}
-            {selectedNotice && selectedNotice.rawNotice && (
-                <Modal
-                    title="Notice & Circular"
-                    onClose={() => setSelectedNotice(null)}
-                    maxWidth="550px"
-                >
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        {/* Notice Header Banner */}
-                        <div
-                            style={{
-                                padding: '14px 16px',
-                                background: 'var(--cs-surface-2, #F8FAFC)',
-                                borderRadius: '10px',
-                                border: '1px solid var(--cs-border)',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '6px'
-                            }}
-                        >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                <span
-                                    className={`badge ${
-                                        selectedNotice.priority === 'urgent'
-                                            ? 'badge-error'
-                                            : selectedNotice.priority === 'high'
-                                            ? 'badge-warning'
-                                            : 'badge-info'
-                                    }`}
-                                    style={{ fontSize: '11px', textTransform: 'capitalize' }}
-                                >
-                                    {selectedNotice.priority || 'Normal'}
-                                </span>
-                                <span className="badge badge-secondary" style={{ fontSize: '11px', textTransform: 'capitalize' }}>
-                                    {selectedNotice.rawNotice.noticeType}
-                                </span>
-                                {selectedNotice.rawNotice.branchName && (
-                                    <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                        Branch: <strong>{selectedNotice.rawNotice.branchName}</strong>
-                                    </span>
-                                )}
-                            </div>
-
-                            <h3
-                                style={{
-                                    margin: 0,
-                                    fontSize: '16px',
-                                    fontWeight: 700,
-                                    color: 'var(--cs-text-primary)'
-                                }}
-                            >
-                                {selectedNotice.title}
-                            </h3>
-
-                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <span>Published: {new Date(selectedNotice.rawNotice.publishedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-                                {selectedNotice.rawNotice.authorName && <span>By: {selectedNotice.rawNotice.authorName}</span>}
-                            </div>
-                        </div>
-
-                        {/* Notice Body */}
-                        <div
-                            style={{
-                                padding: '14px',
-                                fontSize: '13px',
-                                color: 'var(--cs-text-primary)',
-                                lineHeight: 1.6,
-                                whiteSpace: 'pre-wrap',
-                                background: '#FFFFFF',
-                                borderRadius: '8px',
-                                border: '1px solid var(--cs-border)',
-                                minHeight: '100px',
-                                maxHeight: '280px',
-                                overflowY: 'auto'
-                            }}
-                        >
-                            {selectedNotice.rawNotice.content}
-                        </div>
-
-                        {/* Modal Footer */}
-                        <div
-                            style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                paddingTop: '8px',
-                                borderTop: '1px solid var(--cs-border)'
-                            }}
-                        >
-                            <button
-                                type="button"
-                                className="btn-ghost"
-                                onClick={() => setSelectedNotice(null)}
-                            >
-                                Close
-                            </button>
-
-                            <button
-                                type="button"
-                                className="btn-primary"
-                                onClick={() => {
-                                    setSelectedNotice(null);
-                                    router.push('/dashboard/notices');
-                                }}
-                                style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                            >
-                                Go to Notices Management <ExternalLink size={14} />
-                            </button>
-                        </div>
-                    </div>
-                </Modal>
             )}
         </div>
     );

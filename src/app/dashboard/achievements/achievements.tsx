@@ -3,7 +3,7 @@ import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import { Trophy, Star, Award, Medal, Camera, Eye, Lock, Globe, Users, Plus } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
@@ -21,6 +21,25 @@ interface Achievement {
     grade: string | null;
     remarks: string | null;
     hasPhoto: boolean;
+    photoUrl?: string | null;
+}
+
+interface BranchOption {
+    branchId: string;
+    name: string;
+}
+
+interface CourseOption {
+    courseId: string;
+    title: string;
+    branchId?: string | null;
+}
+
+interface BatchOption {
+    batchId: string;
+    name: string;
+    courseId?: string;
+    branchId?: string | null;
 }
 
 interface StudentSearch {
@@ -65,6 +84,7 @@ const emptyForm = {
     issuer: '',
     grade: '',
     remarks: '',
+    photoUrl: '',
 };
 
 export default function AchievementsPage() {
@@ -72,7 +92,34 @@ export default function AchievementsPage() {
     const { category } = useAcademyCategory();
     const session = useSession();
     const { data: achievements, error, reload } = useApi<Achievement[]>('/achievements');
-    const { data: studentData } = useApi<StudentSearch>('/students?limit=200');
+    const { data: branches } = useApi<BranchOption[]>('/branches');
+    const { data: courses } = useApi<CourseOption[]>('/courses?branchId=all');
+    const { data: batches } = useApi<BatchOption[]>('/batches?branchId=all');
+    const [modalBranchId, setModalBranchId] = useState<string>('all');
+    const [modalCourseId, setModalCourseId] = useState<string>('all');
+    const [modalBatchId, setModalBatchId] = useState<string>('all');
+
+    const studentPath = useMemo(() => {
+        const qs = new URLSearchParams({ limit: '200' });
+        if (modalBranchId !== 'all') qs.set('branchId', modalBranchId);
+        if (modalCourseId !== 'all') qs.set('courseId', modalCourseId);
+        if (modalBatchId !== 'all') qs.set('batchId', modalBatchId);
+        return `/students?${qs.toString()}`;
+    }, [modalBranchId, modalCourseId, modalBatchId]);
+    const { data: studentData } = useApi<StudentSearch>(studentPath);
+
+    const modalCourseOptions = useMemo(
+        () => (courses ?? []).filter(c => modalBranchId === 'all' || !c.branchId || c.branchId === modalBranchId),
+        [courses, modalBranchId]
+    );
+    const modalBatchOptions = useMemo(
+        () => (batches ?? []).filter(b => {
+            if (modalBranchId !== 'all' && b.branchId && b.branchId !== modalBranchId) return false;
+            if (modalCourseId !== 'all' && b.courseId !== modalCourseId) return false;
+            return true;
+        }),
+        [batches, modalBranchId, modalCourseId]
+    );
     const [filter, setFilter] = useState('All');
     const [showModal, setShowModal] = useState(false);
     const [form, setForm] = useState(emptyForm);
@@ -90,6 +137,27 @@ export default function AchievementsPage() {
     const categories = ['All', ...new Set(achievements?.map(a => a.category))];
     const visible = achievements?.filter(a => filter === 'All' || a.category === filter) ?? [];
 
+    const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+            setFormError('Please select a valid image file (PNG, JPG, WebP).');
+            return;
+        }
+        if (file.size > 2 * 1024 * 1024) {
+            setFormError('Photo size must be under 2 MB.');
+            return;
+        }
+        setFormError(null);
+        const reader = new FileReader();
+        reader.onload = () => {
+            if (typeof reader.result === 'string') {
+                setForm(f => ({ ...f, photoUrl: reader.result as string }));
+            }
+        };
+        reader.readAsDataURL(file);
+    };
+
     const handleCreateAchievement = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!form.studentId) {
@@ -105,6 +173,9 @@ export default function AchievementsPage() {
             });
             setShowModal(false);
             setForm(emptyForm);
+            setModalBranchId('all');
+            setModalCourseId('all');
+            setModalBatchId('all');
             reload();
         } catch (err) {
             setFormError((err as Error).message);
@@ -202,7 +273,21 @@ export default function AchievementsPage() {
 
                                         {ach.remarks && <p style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', lineHeight: 1.5, marginBottom: '14px' }}>{ach.remarks}</p>}
 
-                                        {ach.hasPhoto && (
+                                        {ach.photoUrl ? (
+                                            <div style={{ marginTop: '4px' }}>
+                                                <img
+                                                    src={ach.photoUrl}
+                                                    alt={ach.title}
+                                                    style={{
+                                                        width: '100%',
+                                                        maxHeight: '180px',
+                                                        objectFit: 'cover',
+                                                        borderRadius: '10px',
+                                                        border: '1px solid var(--cs-border)',
+                                                    }}
+                                                />
+                                            </div>
+                                        ) : ach.hasPhoto && (
                                             <div style={{
                                                 display: 'inline-flex', alignItems: 'center', gap: '4px',
                                                 fontSize: '11px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)',
@@ -223,6 +308,60 @@ export default function AchievementsPage() {
             {showModal && (
                 <Modal title={`New ${L.student} Achievement`} onClose={() => setShowModal(false)} maxWidth="660px">
                     <form onSubmit={handleCreateAchievement} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                            <div>
+                                <label className="cs-label">Branch</label>
+                                <select
+                                    className="cs-input"
+                                    value={modalBranchId}
+                                    onChange={e => {
+                                        setModalBranchId(e.target.value);
+                                        setModalCourseId('all');
+                                        setModalBatchId('all');
+                                        setForm(f => ({ ...f, studentId: '' }));
+                                    }}
+                                >
+                                    <option value="all">All Branches</option>
+                                    {(branches ?? []).map(b => (
+                                        <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="cs-label">{L.course}</label>
+                                <select
+                                    className="cs-input"
+                                    value={modalCourseId}
+                                    onChange={e => {
+                                        setModalCourseId(e.target.value);
+                                        setModalBatchId('all');
+                                        setForm(f => ({ ...f, studentId: '' }));
+                                    }}
+                                >
+                                    <option value="all">All {L.courses}</option>
+                                    {modalCourseOptions.map(c => (
+                                        <option key={c.courseId} value={c.courseId}>{c.title}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="cs-label">{L.batch}</label>
+                                <select
+                                    className="cs-input"
+                                    value={modalBatchId}
+                                    onChange={e => {
+                                        setModalBatchId(e.target.value);
+                                        setForm(f => ({ ...f, studentId: '' }));
+                                    }}
+                                >
+                                    <option value="all">All {L.batches}</option>
+                                    {modalBatchOptions.map(b => (
+                                        <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
                         <div>
                             <label className="cs-label">{L.student} <span style={{ color: '#EF4444' }}>*</span></label>
                             <select
@@ -238,6 +377,59 @@ export default function AchievementsPage() {
                                     </option>
                                 ))}
                             </select>
+                        </div>
+
+                        <div>
+                            <label className="cs-label">Photo (optional)</label>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                                <label
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        padding: '8px 14px',
+                                        borderRadius: '8px',
+                                        border: '1px dashed var(--cs-border)',
+                                        background: 'var(--cs-surface-2)',
+                                        color: 'var(--cs-text-secondary)',
+                                        fontSize: '12.5px',
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    <Camera size={15} />
+                                    {form.photoUrl ? 'Change Photo' : 'Upload Photo'}
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={handlePhotoChange}
+                                        style={{ display: 'none' }}
+                                    />
+                                </label>
+                                {form.photoUrl && (
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <img
+                                            src={form.photoUrl}
+                                            alt="Achievement preview"
+                                            style={{
+                                                width: '48px',
+                                                height: '48px',
+                                                borderRadius: '8px',
+                                                objectFit: 'cover',
+                                                border: '1px solid var(--cs-border)',
+                                            }}
+                                        />
+                                        <button
+                                            type="button"
+                                            className="btn-ghost"
+                                            onClick={() => setForm(f => ({ ...f, photoUrl: '' }))}
+                                            style={{ fontSize: '12px', color: 'var(--cs-danger)', padding: '4px 8px' }}
+                                        >
+                                            Remove
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
                         </div>
 
                         <div>

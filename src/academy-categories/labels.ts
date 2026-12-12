@@ -196,8 +196,8 @@ export const TUITION_LABELS: CategoryLabels = {
     navStudents: 'Students',
     navIdCards: 'Student ID Cards',
     navGuardians: 'Guardians',
-    navFees: 'Fees & Plans',
-    navInvoices: 'Invoices & Dues',
+    navFees: 'Dues',
+    navInvoices: 'Invoice',
     navPayments: 'Payments',
     navAttendance: 'Attendance',
     navTests: 'Tests & Results',
@@ -262,9 +262,9 @@ export const TUITION_LABELS: CategoryLabels = {
     testsColSubjects: 'Subjects',
     testsMarksSavedToast: 'Marks saved. Totals, grades and ranks are updated.',
 
-    feesPageTitle: 'Fees & Plans',
+    feesPageTitle: 'Dues',
     feesPageSubtitle: 'Fee structures, installment plans and concessions',
-    invoicesPageTitle: 'Invoices & Dues',
+    invoicesPageTitle: 'Invoice',
     invoicesPageSubtitle: 'Track student invoices, due dates and overdue balances',
     paymentsPageTitle: 'Payments',
     paymentsPageSubtitle: 'Fee receipts, payment modes and transaction history',
@@ -337,7 +337,7 @@ function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
         batchesLower,
         studentLower,
         studentsLower,
-        studentIdPrefix: spec.student === 'Athlete' ? 'ATHLETE' : spec.student === 'Karateka' ? 'KARATE' : spec.student === 'Learner' ? (spec.course === 'Music Program' ? 'MUSIC' : 'ART') : 'DANCE',
+        studentIdPrefix: (spec.student === 'Athlete' || spec.course === 'Program') ? 'ATHLETE' : spec.student === 'Karateka' ? 'KARATE' : spec.student === 'Learner' ? (spec.course === 'Music Program' ? 'MUSIC' : 'ART') : 'DANCE',
         teacherLower,
         teachersLower,
         subjectLower,
@@ -352,8 +352,8 @@ function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
         navStudents: spec.students,
         navIdCards: `${spec.student} ID Cards`,
         navGuardians: 'Guardians',
-        navFees: 'Fees & Plans',
-        navInvoices: 'Invoices & Dues',
+        navFees: 'Dues',
+        navInvoices: 'Invoice',
         navPayments: 'Payments',
         navAttendance: 'Attendance',
         navTests: spec.exams,
@@ -418,9 +418,9 @@ function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
         testsColSubjects: spec.subjects,
         testsMarksSavedToast: `${spec.marks} saved and rankings updated.`,
 
-        feesPageTitle: 'Fees & Plans',
+        feesPageTitle: 'Dues',
         feesPageSubtitle: `${spec.tuitionFee} structures, installment plans and concessions`,
-        invoicesPageTitle: 'Invoices & Dues',
+        invoicesPageTitle: 'Invoice',
         invoicesPageSubtitle: `Track ${studentLower} invoices, due dates and overdue balances`,
         paymentsPageTitle: 'Payments',
         paymentsPageSubtitle: 'Fee receipts, payment modes and transaction history',
@@ -448,8 +448,8 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
         courses: 'Programs',
         batch: 'Training Batch',
         batches: 'Training Batches',
-        student: 'Athlete',
-        students: 'Athletes',
+        student: 'Student',
+        students: 'Students',
         teacher: 'Coach',
         teachers: 'Coaches',
         subject: 'Sport',
@@ -588,4 +588,16 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
 export function useLabels(): CategoryLabels {
     const category = useOptionalAcademyCategory()?.category ?? 'tuition';
     return useMemo(() => CATEGORY_LABELS[category] ?? TUITION_LABELS, [category]);
+}
+
+/** Formats stored invoice/fee designations so non-tuition academies (e.g. sports) show Training Fee instead of Tuition Fee. */
+export function formatFeeDesignation(designation: string | null | undefined, category?: string, fallback?: string): string {
+    const raw = (designation ?? '').trim();
+    if (!raw) return fallback || 'Tuition Fee';
+    if (category === 'sports') {
+        return raw
+            .replace(/\bTuition\s+Fee\b/gi, 'Training Fee')
+            .replace(/\bTuition\b/gi, 'Training');
+    }
+    return raw;
 }

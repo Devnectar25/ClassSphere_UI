@@ -1500,20 +1500,19 @@ html:has(.modal-overlay, .scroll-lock) main {
   position: relative;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  padding: clamp(24px, 4vh, 36px) 44px clamp(20px, 3.5vh, 30px);
+  overflow: hidden;
+  padding: clamp(22px, 3.2vh, 32px) clamp(28px, 3.5vw, 40px) clamp(18px, 2.6vh, 24px);
   background:
     radial-gradient(rgba(79, 70, 229, 0.10) 1px, transparent 1px) 0 0 / 22px 22px,
     linear-gradient(160deg, #C7D2FE 0%, #E0E7FF 30%, #EEF2FF 60%, #E0F2FE 100%);
 }
-.reg-aside::-webkit-scrollbar { display: none; }
 
 /* Left-panel text scales with screen height so it fits inside the card */
-.reg-aside-title { font-size: clamp(28px, min(3.6vw, 5.4vh), 46px); margin-bottom: clamp(14px, 2.6vh, 22px); }
-.reg-aside-intro { font-size: clamp(14px, 2vh, 16px); max-width: 420px; margin-bottom: clamp(38px, calc(3vh + 20px), 46px); }
-.reg-aside-point { padding: clamp(6px, 1.1vh, 9px) 0; }
+.reg-aside-title { font-size: clamp(26px, min(3.2vw, 4.4vh), 38px); margin-bottom: clamp(10px, 1.8vh, 16px); }
+.reg-aside-intro { font-size: clamp(13px, 1.8vh, 15px); max-width: 420px; margin-bottom: clamp(16px, 2.4vh, 24px); }
+.reg-aside-point { padding: clamp(5px, 0.9vh, 8px) 0; }
 
 @media (max-height: 640px) {
   .reg-aside-foot { display: none !important; }
@@ -1650,7 +1649,7 @@ html:has(.modal-overlay, .scroll-lock) main {
   width: 100%;
   max-width: 940px;
   height: auto;
-  min-height: min(540px, calc(100dvh - 48px));
+  min-height: min(580px, calc(100dvh - 48px));
   max-height: calc(100dvh - 48px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

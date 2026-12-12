@@ -3,7 +3,7 @@ import { useState, useRef, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
-    Bell, Plus, ChevronDown, LogOut, User, ShieldCheck, Menu,
+    Bell, Plus, ChevronDown, LogOut, User, Shield, ShieldCheck, Menu,
     CheckCircle2, XCircle, ExternalLink, Megaphone, Info, AlertTriangle, Calendar, X, BookOpen
 } from 'lucide-react';
 import { useWorkspace } from '@/lib/workspace';
@@ -26,7 +26,7 @@ interface TopbarProps {
 // Default titles of the shared real-data pages; other academy types show their own sidebar label instead
 const SHARED_PAGE_TITLES = new Set([
     'Branches', 'Courses', 'Batches & Schedule', 'Students', 'Parents & Guardians', 'Users & Roles',
-    'Attendance & Register', 'Fee Management', 'Invoices & Dues', 'Reports & Analytics', 'Settings',
+    'Attendance & Register', 'Fee Management', 'Invoice', 'Reports & Analytics', 'Settings',
 ]);
 
 const ALL_PAGES = [
@@ -36,8 +36,8 @@ const ALL_PAGES = [
     { name: 'Batches & Schedule', path: '/dashboard/batches', permission: 'academics.read', group: 'Core' },
     { name: 'Students', path: '/dashboard/students', permission: 'students.read', group: 'Core' },
     { name: 'Guardians', path: '/dashboard/guardians', permission: 'guardians.read', group: 'Core' },
-    { name: 'Fees & Plans', path: '/dashboard/fees', permission: 'billing.read', group: 'Finance' },
-    { name: 'Invoices & Dues', path: '/dashboard/invoices', permission: 'billing.read', group: 'Finance' },
+    { name: 'Dues', path: '/dashboard/fees', permission: 'billing.read', group: 'Finance' },
+    { name: 'Invoice', path: '/dashboard/invoices', permission: 'billing.read', group: 'Finance' },
     { name: 'Payments & Receipts', path: '/dashboard/payments', permission: 'billing.read', group: 'Finance' },
     { name: 'Attendance', path: '/dashboard/attendance', permission: 'academics.read', group: 'Academic' },
     { name: 'Tests & Results', path: '/dashboard/tests', permission: 'academics.read', group: 'Academic' },
@@ -50,10 +50,8 @@ const ALL_PAGES = [
 ];
 
 export default function Topbar({ title: pageTitle, subtitle, action, actions }: TopbarProps) {
-    const router = useRouter();
     const pathname = usePathname();
     const L = useLabels();
-    const { config } = useAcademyCategory();
     const navLabelMap: Record<string, string> = {
         '/dashboard': L.navDashboard,
         '/dashboard/branches': L.navBranches,
@@ -75,6 +73,71 @@ export default function Topbar({ title: pageTitle, subtitle, action, actions }: 
     };
     const navLabel = SHARED_PAGE_TITLES.has(pageTitle) && pathname ? navLabelMap[pathname] : undefined;
     const title = navLabel ?? pageTitle;
+
+    return (
+        <div
+            className="cs-page-header"
+            style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '16px',
+                flexWrap: 'wrap',
+                padding: '18px 24px 0',
+            }}
+        >
+            <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+                <h1
+                    className="cs-page-title"
+                    style={{
+                        fontFamily: "'Plus Jakarta Sans', sans-serif",
+                        fontSize: '20px',
+                        fontWeight: 800,
+                        color: 'var(--cs-text-primary)',
+                        lineHeight: 1.2,
+                        margin: 0,
+                    }}
+                >
+                    {title}
+                </h1>
+                {subtitle && (
+                    <p style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '3px', marginBottom: 0 }}>
+                        {subtitle}
+                    </p>
+                )}
+            </div>
+            {(actions || action) && (
+                <div
+                    className="cs-page-actions"
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        flexWrap: 'wrap',
+                    }}
+                >
+                    {actions}
+                    {action && (
+                        <button
+                            className="btn-primary"
+                            onClick={action.onClick}
+                            disabled={action.disabled}
+                            title={action.hint}
+                            style={{ whiteSpace: 'nowrap' }}
+                        >
+                            <Plus size={16} />
+                            <span className="cs-topbar-action-label">{action.label}</span>
+                        </button>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
+export function DashboardHeader() {
+    const router = useRouter();
+    const { category, config } = useAcademyCategory();
     const { workspace } = useWorkspace();
     const session = useSession();
     const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -187,18 +250,19 @@ export default function Topbar({ title: pageTitle, subtitle, action, actions }: 
         <>
             <style>{TOPBAR_CSS}</style>
             <header className="cs-topbar" style={{
-                height: '64px',
+                width: '100%',
+                minHeight: '89px',
+                height: '89px',
                 gap: '16px',
-                borderBottom: '1px solid var(--cs-border)',
+                position: 'relative',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '0 20px',
-                background: 'rgba(255,255,255,0.85)',
+                padding: '0 24px',
+                background: 'rgba(255,255,255,0.95)',
                 backdropFilter: 'blur(20px)',
-                position: 'sticky',
-                top: 0,
-                zIndex: 9,
+                flexShrink: 0,
+                zIndex: 20,
             }}>
                 <button
                     type="button"
@@ -208,23 +272,66 @@ export default function Topbar({ title: pageTitle, subtitle, action, actions }: 
                 >
                     <Menu size={20} />
                 </button>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                    <h1 className="cs-topbar-title" style={{ fontFamily: "'Plus Jakarta Sans', sans-serif", fontSize: '18px', fontWeight: 800, color: 'var(--cs-text-primary)', lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</h1>
-                    {subtitle && <p style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{subtitle}</p>}
+
+                {/* Academy Logo & Name */}
+                <div className="cs-dashboard-brand" style={{
+                    display: 'flex', alignItems: 'center', gap: '22px', minWidth: 0, flex: 1,
+                }}>
+                    {workspace?.organization.branding.logoUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element -- tenant logo is a data URL
+                        <img
+                            src={workspace.organization.branding.logoUrl}
+                            alt={workspace?.organization.name || 'Academy logo'}
+                            style={{
+                                height: 84,
+                                width: 'auto',
+                                maxWidth: 240,
+                                objectFit: 'contain',
+                                flexShrink: 0,
+                            }}
+                        />
+                    ) : (
+                        <div style={{
+                            width: 60,
+                            height: 60,
+                            borderRadius: '14px',
+                            flexShrink: 0,
+                            background: 'linear-gradient(135deg, #4F46E5, #06B6D4)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            boxShadow: '0 4px 14px rgba(79, 70, 229, 0.25)',
+                        }}>
+                            <Shield size={30} color="white" />
+                        </div>
+                    )}
+                    <div style={{ minWidth: 0, marginTop: '5px' }}>
+                        <div
+                            style={{
+                                fontFamily: "'Plus Jakarta Sans', sans-serif",
+                                fontWeight: 800,
+                                fontSize: '23px',
+                                letterSpacing: '-0.025em',
+                                color: 'var(--cs-text-primary)',
+                                lineHeight: 1.15,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                            }}
+                        >
+                            {workspace?.organization.name || session?.session.tenantName || 'ClassSphere'}
+                        </div>
+                        <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--cs-text-muted)', marginTop: '2px' }}>
+                            {category !== 'tuition'
+                                ? config.subtitle
+                                : (workspace?.organization.academyType ? `${workspace.organization.academyType} Academy` : 'Academy Portal')}
+                        </div>
+                    </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                <div className="cs-dashboard-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
                     {/* Notifications */}
                     <NotificationCenter />
-
-                    {/* Action button */}
-                    {actions}
-                    {action && (
-                        <button className="btn-primary" onClick={action.onClick} disabled={action.disabled} title={action.hint} style={{ whiteSpace: 'nowrap' }}>
-                            <Plus size={16} />
-                            <span className="cs-topbar-action-label">{action.label}</span>
-                        </button>
-                    )}
 
                     {/* User profile with dropdown */}
                     <div ref={dropdownRef} style={{ position: 'relative' }}>
@@ -395,14 +502,16 @@ export default function Topbar({ title: pageTitle, subtitle, action, actions }: 
                             >
                                 <LogOut size={15} /> Sign out
                             </button>
-                            <Link
-                                href="/dashboard/settings"
-                                onClick={() => setShowProfileModal(false)}
-                                className="btn-primary"
-                                style={{ display: 'flex', alignItems: 'center', gap: '6px', textDecoration: 'none' }}
-                            >
-                                Academy Settings <ExternalLink size={14} />
-                            </Link>
+                            {can(session, 'settings.write') && (
+                                <Link
+                                    href="/dashboard/settings"
+                                    onClick={() => setShowProfileModal(false)}
+                                    className="btn-primary"
+                                    style={{ display: 'flex', alignItems: 'center', gap: '6px', textDecoration: 'none' }}
+                                >
+                                    Academy Settings <ExternalLink size={14} />
+                                </Link>
+                            )}
                         </div>
                     </div>
                 </Modal>
@@ -493,6 +602,7 @@ const TOPBAR_CSS = `
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+.cs-topbar::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--cs-border); pointer-events: none; }
 .cs-topbar-menu { display: none; width: 40px; height: 40px; flex-shrink: 0; border-radius: 10px; border: 1px solid var(--cs-border); background: var(--cs-surface-2); color: var(--cs-text-primary); align-items: center; justify-content: center; cursor: pointer; }
 .cs-topbar-menu:focus-visible { outline: 2px solid #4F46E5; outline-offset: 2px; }
 @media (max-width: 1280px) { .cs-topbar-search { width: 260px !important; } }

@@ -5,7 +5,7 @@ import Modal from '@/components/Modal';
 import BadgeList from '@/components/BadgeList';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import { useState, useRef, useEffect, useMemo } from 'react';
-import { Search, Phone, Users, UserCheck, UserX, Clock, ChevronLeft, ChevronRight, Plus, Pencil, Upload, Camera, ArrowRight, ArrowLeft, Check, Copy, Send, UserPlus, MapPin, Calendar as CalendarIcon, X, Eye, BookOpen, GraduationCap, DollarSign, AlertCircle, Building, Mail, CheckCircle, Shield, ArrowRightLeft, AlertTriangle, Building2, Filter, Award, CheckCircle2, Receipt } from 'lucide-react';
+import { Search, Phone, Users, UserCheck, UserX, Clock, ChevronDown, ChevronLeft, ChevronRight, Plus, Pencil, Upload, Camera, ArrowRight, ArrowLeft, Check, Copy, Send, UserPlus, MapPin, Calendar as CalendarIcon, X, Eye, BookOpen, GraduationCap, DollarSign, AlertCircle, Building, Mail, CheckCircle, Shield, ArrowRightLeft, AlertTriangle, Building2, Filter, Award, CheckCircle2, Receipt } from 'lucide-react';
 import { api, useApi, formatDate, formatMoney, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
@@ -15,9 +15,12 @@ import { TransferFeeStep, TransferSummaryStep, availableCredit, feeStepProblem, 
 import ConsumptionReview, { type ConsumptionView } from '@/components/ConsumptionReview';
 import CourseCompletionReviewModal from '@/components/CourseCompletionReviewModal';
 import CourseCompletionQueueModal from '@/components/CourseCompletionQueueModal';
-import { useLabels } from '@/academy-categories/labels';
+import { useLabels, formatFeeDesignation } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import IssueWelcomeKitModal, { type IssueKitStudentOption } from '@/features/welcome-kit/IssueWelcomeKitModal';
-import StudentWelcomeKitTab from '@/features/welcome-kit/StudentWelcomeKitTab';
+import StudentWelcomeKitTab, { type StudentWelcomeKitInfo } from '@/features/welcome-kit/StudentWelcomeKitTab';
+import { welcomeKitService } from '@/features/welcome-kit/service';
+import type { KitTemplate } from '@/features/welcome-kit/types';
 
 interface Student {
     studentId: string;
@@ -134,6 +137,7 @@ interface StudentProfileResponse {
         photo: string | null;
         createdAt: string;
     };
+    welcomeKit?: StudentWelcomeKitInfo | null;
     enrollments: StudentCourseEnrollment[];
     creditBalance?: number;
     transfers?: CourseTransferHistoryRecord[];
@@ -211,7 +215,7 @@ const emptyGuardianForm: GuardianFormData = {
     existingGuardianId: '',
     firstName: '',
     lastName: '',
-    relationship: 'Parent',
+    relationship: 'Mother',
     email: '',
     phone: '',
     createLogin: true,
@@ -245,7 +249,11 @@ export default function StudentsPage() {
     const session = useSession();
     const { workspace, currency } = useWorkspace();
     const L = useLabels();
+    const { category } = useAcademyCategory();
     const [welcomeKitStudent, setWelcomeKitStudent] = useState<IssueKitStudentOption | null>(null);
+    const [kitTemplates, setKitTemplates] = useState<KitTemplate[]>([]);
+    const [welcomeKitChoice, setWelcomeKitChoice] = useState<'no' | 'yes'>('no');
+    const [welcomeKitTemplateId, setWelcomeKitTemplateId] = useState<string>('');
     const branchScoped = !!session?.session.branchId;
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
@@ -713,7 +721,7 @@ export default function StudentsPage() {
                 const planAdd = getFeePlanTotal(selectedPlan);
                 const fee = baseFee + planAdd;
                 const discount = Number(prev.discountAmount) || 0;
-                const finalFee = Math.max(0, fee - discount);
+                const finalFee = Math.max(0, fee - discount) + welcomeKitExtraFee;
                 const count = Number(prev.installmentCount) || 3;
                 const freq = prev.installmentFrequency || 'monthly';
                 const insts = calculateInstallments(finalFee, count, freq);
@@ -778,6 +786,8 @@ export default function StudentsPage() {
             initialPaymentMethod: 'Cash',
             initialPaymentReference: '',
         });
+        setWelcomeKitChoice('no');
+        setWelcomeKitTemplateId('');
         if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
@@ -805,7 +815,7 @@ export default function StudentsPage() {
             discountPercent?: number;
             discountAmount?: number;
             isActive?: boolean;
-            items?: Array<{ feeHeadId: string; name?: string; amount: number }>;
+            items?: Array<{ feeHeadId: string; code?: string; name?: string; feeType?: string; amount: number }>;
         }>;
     }>((!!viewingStudent || showAdd) ? '/fees' : null);
 
@@ -814,16 +824,65 @@ export default function StudentsPage() {
         discountType?: 'percent' | 'flat';
         discountPercent?: number;
         discountAmount?: number;
-        items?: Array<{ amount: number }>;
+        items?: Array<{ code?: string; name?: string; feeType?: string; amount: number }>;
     }): number => {
         if (!plan) return 0;
+        const items = plan.items ?? [];
+        const hasTuitionItem = items.some(it => it.feeType === 'tuition' || it.code?.toUpperCase() === 'TUITION');
+        const extraItems = hasTuitionItem
+            ? items.filter(it => it.feeType !== 'tuition' && it.code?.toUpperCase() !== 'TUITION')
+            : items;
+        if (items.length > 0) {
+            const subtotal = extraItems.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+            const disc = plan.discountType === 'flat'
+                ? Math.min(subtotal, Math.max(0, Number(plan.discountAmount) || 0))
+                : Math.round(subtotal * (Math.min(100, Math.max(0, Number(plan.discountPercent) || 0)) / 100));
+            return Math.max(0, subtotal - disc);
+        }
         if (typeof plan.totalAmount === 'number' && plan.totalAmount > 0) return plan.totalAmount;
-        const subtotal = (plan.items ?? []).reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
-        const disc = plan.discountType === 'flat'
-            ? Math.min(subtotal, Math.max(0, Number(plan.discountAmount) || 0))
-            : Math.round(subtotal * (Math.min(100, Math.max(0, Number(plan.discountPercent) || 0)) / 100));
-        return Math.max(0, subtotal - disc);
+        return 0;
     };
+
+    useEffect(() => {
+        if (!showAdd) return;
+        welcomeKitService.getKitTemplates(category).then(list => {
+            setKitTemplates(list.filter(t => t.active));
+        });
+    }, [showAdd, category]);
+
+    const availableKitTemplates = useMemo(() => {
+        const branchId = form.branchId || session?.session.branchId || session?.selectedBranchId || '';
+        const matching = kitTemplates.filter(t =>
+            (!t.branchId || !branchId || t.branchId === branchId) &&
+            (t.programIds.length === 0 || !form.courseId || t.programIds.includes(form.courseId))
+        );
+        return matching.length > 0 ? matching : kitTemplates;
+    }, [kitTemplates, form.branchId, form.courseId, session]);
+
+    const selectedKitTemplate = useMemo(
+        () => availableKitTemplates.find(t => t.id === welcomeKitTemplateId) ?? availableKitTemplates.find(t => t.isDefault) ?? availableKitTemplates[0] ?? null,
+        [availableKitTemplates, welcomeKitTemplateId]
+    );
+
+    const welcomeKitExtraFee = (welcomeKitChoice === 'yes' && selectedKitTemplate?.kitFeeMode === 'Charged separately')
+        ? Math.max(0, Number(selectedKitTemplate.kitFee) || 0)
+        : 0;
+
+    useEffect(() => {
+        if (!showAdd || step !== 3) return;
+        setFeePlanForm(prev => {
+            const expectedFinal = Math.max(0, prev.courseFee - prev.discountAmount) + welcomeKitExtraFee;
+            if (prev.finalFee === expectedFinal) return prev;
+            const insts = calculateInstallments(expectedFinal, prev.installmentCount, prev.installmentFrequency);
+            return {
+                ...prev,
+                finalFee: expectedFinal,
+                installments: insts,
+                installmentCount: insts.length,
+                initialPaymentAmount: prev.collectInitialPayment && insts.length > 0 ? String(insts[0].amount) : prev.initialPaymentAmount,
+            };
+        });
+    }, [showAdd, step, welcomeKitExtraFee]);
 
     useEffect(() => {
         if (!showAdd || step !== 3 || !feePlanForm.feePlanId || !feeStructure?.feePlans) return;
@@ -833,7 +892,7 @@ export default function StudentsPage() {
         setFeePlanForm(prev => {
             const expectedCourseFee = prev.baseCourseFee + planAmount;
             if (prev.courseFee === expectedCourseFee) return prev;
-            const nextFinalFee = Math.max(0, expectedCourseFee - prev.discountAmount);
+            const nextFinalFee = Math.max(0, expectedCourseFee - prev.discountAmount) + welcomeKitExtraFee;
             const insts = calculateInstallments(nextFinalFee, prev.installmentCount, prev.installmentFrequency);
             return {
                 ...prev,
@@ -844,7 +903,7 @@ export default function StudentsPage() {
                 initialPaymentAmount: insts.length > 0 ? String(insts[0].amount) : String(nextFinalFee),
             };
         });
-    }, [showAdd, step, feePlanForm.feePlanId, feeStructure]);
+    }, [showAdd, step, feePlanForm.feePlanId, feeStructure, welcomeKitExtraFee]);
     const { data: profileData, reload: reloadProfile } = useApi<StudentProfileResponse>(
         viewingStudent ? `/students?studentId=${viewingStudent.studentId}` : null
     );
@@ -1344,6 +1403,13 @@ export default function StudentsPage() {
 
         setSaving(true);
         setFormError(null);
+        const chosenKitTpl = welcomeKitChoice === 'yes' ? selectedKitTemplate : null;
+        const snapshotForm = {
+            firstName: form.firstName,
+            lastName: form.lastName,
+            branchId: form.branchId,
+            courseId: form.courseId,
+        };
         try {
             const formattedPhone = form.phone ? `${selectedCountry.dialCode} ${form.phone}`.trim() : undefined;
             const formattedGuardianPhone = guardianForm.phone ? `${guardianCountry.dialCode} ${guardianForm.phone}`.trim() : undefined;
@@ -1358,6 +1424,13 @@ export default function StudentsPage() {
                     batchId: form.batchId || undefined,
                     subjectIds: selectedSubjectIds.length > 0 ? selectedSubjectIds : undefined,
                     branchId: form.branchId || session?.session.branchId || session?.selectedBranchId || undefined,
+                    welcomeKit: chosenKitTpl ? {
+                        selected: true,
+                        templateId: chosenKitTpl.id,
+                        templateName: chosenKitTpl.name,
+                        kitFeeMode: chosenKitTpl.kitFeeMode,
+                        kitFee: chosenKitTpl.kitFeeMode === 'Charged separately' ? chosenKitTpl.kitFee : 0,
+                    } : { selected: false },
                     feeStatus: feePlanForm.collectInitialPayment && Number(feePlanForm.initialPaymentAmount) >= feePlanForm.finalFee ? 'paid' : (feePlanForm.finalFee > 0 ? 'pending' : 'none'),
                     feeAmount: feePlanForm.finalFee > 0 ? feePlanForm.finalFee : undefined,
                     feeStructure: {
@@ -1407,18 +1480,21 @@ export default function StudentsPage() {
             if (res?.credentials?.password) {
                 setCreatedCredentials(res.credentials);
             }
-            setActionBanner({ type: 'success', text: `${L.student} ${form.firstName} ${form.lastName} registered successfully with fee plan.` });
+            setActionBanner({ type: 'success', text: `${L.student} ${snapshotForm.firstName} ${snapshotForm.lastName} registered successfully with fee plan.` });
             setTimeout(() => setActionBanner(null), 6000);
-            const resolvedBranchId = form.branchId || session?.session.branchId || session?.selectedBranchId || workspace?.branches.find(b => b.isPrimary)?.branchId;
-            setWelcomeKitStudent({
-                studentId: res.studentId,
-                fullName: `${form.firstName} ${form.lastName}`.trim(),
-                guardianPhone: formattedGuardianPhone || formattedPhone,
-                programId: form.courseId || undefined,
-                programName: courses?.find(c => c.courseId === form.courseId)?.title,
-                branchId: resolvedBranchId || undefined,
-                branchName: workspace?.branches.find(b => b.branchId === resolvedBranchId)?.name,
-            });
+            if (chosenKitTpl) {
+                const resolvedBranchId = snapshotForm.branchId || session?.session.branchId || session?.selectedBranchId || workspace?.branches.find(b => b.isPrimary)?.branchId;
+                setWelcomeKitStudent({
+                    studentId: res.studentId,
+                    fullName: `${snapshotForm.firstName} ${snapshotForm.lastName}`.trim(),
+                    guardianPhone: formattedGuardianPhone || formattedPhone,
+                    programId: snapshotForm.courseId || undefined,
+                    programName: courses?.find(c => c.courseId === snapshotForm.courseId)?.title,
+                    branchId: resolvedBranchId || undefined,
+                    branchName: workspace?.branches.find(b => b.branchId === resolvedBranchId)?.name,
+                    preselectedTemplateId: chosenKitTpl.id,
+                });
+            }
         } catch (err) {
             setFormError((err as Error).message);
         } finally {
@@ -3042,7 +3118,6 @@ export default function StudentsPage() {
                                             >
                                                 <option value="Mother">Mother</option>
                                                 <option value="Father">Father</option>
-                                                <option value="Parent">Parent</option>
                                                 <option value="Guardian">Legal Guardian</option>
                                                 <option value="Other">Other</option>
                                             </select>
@@ -3371,43 +3446,82 @@ export default function StudentsPage() {
                                     </div>
                                 </div>
 
-                                {/* Fee Plan Selection (adds selected plan value to Course Fee) */}
-                                <div>
-                                    <label className="cs-label" style={{ marginBottom: '6px', display: 'block' }}>
-                                        Select Fee Plan (Optional — adds plan value to {L.course} Fee)
-                                    </label>
-                                    <select
-                                        className="cs-input"
-                                        value={feePlanForm.feePlanId}
-                                        onChange={e => {
-                                            const planId = e.target.value;
-                                            const plan = feeStructure?.feePlans?.find(p => p.planId === planId);
-                                            const planAmount = getFeePlanTotal(plan);
-                                            setFeePlanForm(prev => {
-                                                const nextCourseFee = prev.baseCourseFee + planAmount;
-                                                const nextFinalFee = Math.max(0, nextCourseFee - prev.discountAmount);
-                                                const insts = calculateInstallments(nextFinalFee, prev.installmentCount, prev.installmentFrequency);
-                                                return {
-                                                    ...prev,
-                                                    feePlanId: planId,
-                                                    courseFee: nextCourseFee,
-                                                    finalFee: nextFinalFee,
-                                                    installments: insts,
-                                                    installmentCount: insts.length,
-                                                    initialPaymentAmount: insts.length > 0 ? String(insts[0].amount) : String(nextFinalFee),
-                                                };
-                                            });
-                                        }}
-                                    >
-                                        <option value="">None (Standard {L.course} Fee: ₹{feePlanForm.baseCourseFee.toLocaleString('en-IN')})</option>
-                                        {(feeStructure?.feePlans ?? [])
-                                            .filter(p => p.isActive !== false && (!p.courseId || p.courseId === form.courseId) && (!p.branchId || !form.branchId || p.branchId === form.branchId))
-                                            .map(p => (
-                                                <option key={p.planId} value={p.planId}>
-                                                    {p.name} (+₹{getFeePlanTotal(p).toLocaleString('en-IN')})
-                                                </option>
-                                            ))}
-                                    </select>
+                                {/* Optional Welcome Kit Selection (Yes / No) */}
+                                <div style={{
+                                    padding: '12px 14px',
+                                    borderRadius: '10px',
+                                    border: '1px solid #E2E8F0',
+                                    background: '#F8FAFC',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '10px',
+                                }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                        <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#1E293B' }}>
+                                            Welcome Kit Selection (Optional)
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, cursor: 'pointer' }}>
+                                                <input
+                                                    type="radio"
+                                                    name="welcomeKitChoice"
+                                                    checked={welcomeKitChoice === 'no'}
+                                                    onChange={() => setWelcomeKitChoice('no')}
+                                                    style={{ accentColor: '#4F46E5' }}
+                                                />
+                                                No
+                                            </label>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, cursor: 'pointer' }}>
+                                                <input
+                                                    type="radio"
+                                                    name="welcomeKitChoice"
+                                                    checked={welcomeKitChoice === 'yes'}
+                                                    onChange={() => {
+                                                        setWelcomeKitChoice('yes');
+                                                        if (!welcomeKitTemplateId && selectedKitTemplate) {
+                                                            setWelcomeKitTemplateId(selectedKitTemplate.id);
+                                                        }
+                                                    }}
+                                                    style={{ accentColor: '#4F46E5' }}
+                                                />
+                                                Yes
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    {welcomeKitChoice === 'yes' && (
+                                        availableKitTemplates.length === 0 ? (
+                                            <div style={{ fontSize: '12px', color: '#64748B' }}>
+                                                No active welcome kit templates configured for this academy.
+                                            </div>
+                                        ) : (
+                                            <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '10px', alignItems: 'center' }}>
+                                                <select
+                                                    className="cs-input"
+                                                    value={selectedKitTemplate?.id ?? ''}
+                                                    onChange={e => setWelcomeKitTemplateId(e.target.value)}
+                                                    style={{ height: '36px', fontSize: '12.5px', background: '#FFFFFF' }}
+                                                >
+                                                    {availableKitTemplates.map(tpl => (
+                                                        <option key={tpl.id} value={tpl.id}>
+                                                            {tpl.name} ({tpl.kitFeeMode === 'Included in fee' ? 'Included in Course Fee' : `₹${tpl.kitFee.toLocaleString('en-IN')}`})
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                <div style={{ fontSize: '12px', fontWeight: 600 }}>
+                                                    {selectedKitTemplate?.kitFeeMode === 'Included in fee' ? (
+                                                        <span style={{ color: '#059669', background: '#ECFDF5', border: '1px solid #A7F3D0', padding: '5px 10px', borderRadius: '8px', display: 'inline-block' }}>
+                                                            Included in Course Fee (₹0 extra)
+                                                        </span>
+                                                    ) : (
+                                                        <span style={{ color: '#4F46E5', background: '#EEF2FF', border: '1px solid #C7D2FE', padding: '5px 10px', borderRadius: '8px', display: 'inline-block' }}>
+                                                            Charged Separately: +₹{(selectedKitTemplate?.kitFee ?? 0).toLocaleString('en-IN')}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )
+                                    )}
                                 </div>
 
                                 {/* Payment Plan Options: One-Time vs Installment */}
@@ -3471,7 +3585,7 @@ export default function StudentsPage() {
                                             onChange={e => {
                                                 const fee = Number(e.target.value) || 0;
                                                 setFeePlanForm(prev => {
-                                                    const finalFee = Math.max(0, fee - prev.discountAmount);
+                                                    const finalFee = Math.max(0, fee - prev.discountAmount) + welcomeKitExtraFee;
                                                     const insts = calculateInstallments(finalFee, prev.installmentCount, prev.installmentFrequency);
                                                     return { ...prev, courseFee: fee, finalFee, installments: insts };
                                                 });
@@ -3489,7 +3603,7 @@ export default function StudentsPage() {
                                             onChange={e => {
                                                 const disc = Number(e.target.value) || 0;
                                                 setFeePlanForm(prev => {
-                                                    const finalFee = Math.max(0, prev.courseFee - disc);
+                                                    const finalFee = Math.max(0, prev.courseFee - disc) + welcomeKitExtraFee;
                                                     const insts = calculateInstallments(finalFee, prev.installmentCount, prev.installmentFrequency);
                                                     return { ...prev, discountAmount: disc, finalFee, installments: insts };
                                                 });
@@ -4344,7 +4458,7 @@ export default function StudentsPage() {
                                                 <>Enrolling...</>
                                             ) : (
                                                 <>
-                                                    <Check size={14} /> Enroll in Course
+                                                    <Check size={14} /> Enroll in {L.course}
                                                 </>
                                             )}
                                         </button>
@@ -4419,7 +4533,9 @@ export default function StudentsPage() {
                                         <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)', textAlign: 'left' }}>
                                             <th style={{ padding: '10px 12px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>{L.course}</th>
                                             <th style={{ padding: '10px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Branch &amp; {L.batch}</th>
-                                            <th style={{ padding: '10px 10px', width: '160px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>Progress &amp; Result</th>
+                                            <th style={{ padding: '10px 10px', width: '160px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)' }}>
+                                                {category === 'sports' ? 'Training Progress' : 'Progress & Result'}
+                                            </th>
                                             <th style={{ padding: '10px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', whiteSpace: 'nowrap' }}>Fee</th>
                                             <th style={{ padding: '10px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', textAlign: 'center' }}>Status</th>
                                             <th style={{ padding: '10px 12px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--cs-text-secondary)', textAlign: 'center' }}>Actions</th>
@@ -4495,46 +4611,70 @@ export default function StudentsPage() {
                                                                 {enr.branchName}
                                                             </div>
                                                         </td>
-                                                        {/* Academic Progress & Completion Result */}
+                                                        {/* Academic / Sports Training Progress */}
                                                         <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                             {prog ? (
-                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
-                                                                        {isComp ? (
-                                                                            <span style={{ fontWeight: 700, color: '#15803d', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                                <Award size={12} /> {prog.completionRecord?.finalResult || 'Passed'}
-                                                                            </span>
-                                                                        ) : prog.isEligible ? (
-                                                                            <span style={{ fontWeight: 700, color: '#1d4ed8', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                                <CheckCircle2 size={12} /> Eligible for Review
-                                                                            </span>
-                                                                        ) : (
+                                                                category === 'sports' ? (
+                                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
                                                                             <span style={{ color: '#64748b', fontWeight: 600 }}>
-                                                                                Progress
+                                                                                Session Attendance
                                                                             </span>
-                                                                        )}
-                                                                        <span style={{ fontWeight: 700, color: isComp ? '#15803d' : '#4f46e5' }}>
-                                                                            {prog.overallProgressPct}%
-                                                                        </span>
-                                                                    </div>
-                                                                    <div style={{ width: '100%', height: '5px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
-                                                                        <div style={{
-                                                                            width: `${Math.min(100, prog.overallProgressPct)}%`,
-                                                                            height: '100%',
-                                                                            background: isComp ? '#10b981' : '#6366f1',
-                                                                            borderRadius: '4px'
-                                                                        }} />
-                                                                    </div>
-                                                                    <div style={{ fontSize: '10.5px', color: '#64748b', display: 'flex', justifyContent: 'space-between', marginTop: '1px' }}>
-                                                                        <span>Att: <b>{prog.attendanceRate}%</b></span>
-                                                                        <span>{L.exams}: <b>{prog.assessmentsCompleted}/{prog.assessmentsTotal}</b></span>
-                                                                    </div>
-                                                                    {isComp && prog.completionRecord?.completionDate && (
-                                                                        <div style={{ fontSize: '10px', color: '#15803d' }}>
-                                                                            Completed: {formatDate(prog.completionRecord.completionDate)}
+                                                                            <span style={{ fontWeight: 700, color: '#4f46e5' }}>
+                                                                                {prog.attendanceRate}%
+                                                                            </span>
                                                                         </div>
-                                                                    )}
-                                                                </div>
+                                                                        <div style={{ width: '100%', height: '5px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
+                                                                            <div style={{
+                                                                                width: `${Math.min(100, prog.attendanceRate)}%`,
+                                                                                height: '100%',
+                                                                                background: '#6366f1',
+                                                                                borderRadius: '4px'
+                                                                            }} />
+                                                                        </div>
+                                                                        <div style={{ fontSize: '10.5px', color: '#64748b' }}>
+                                                                            Status: <b>{isComp ? 'Completed' : 'Active Training'}</b>
+                                                                        </div>
+                                                                    </div>
+                                                                ) : (
+                                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
+                                                                            {isComp ? (
+                                                                                <span style={{ fontWeight: 700, color: '#15803d', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                                    <Award size={12} /> {prog.completionRecord?.finalResult || 'Passed'}
+                                                                                </span>
+                                                                            ) : prog.isEligible ? (
+                                                                                <span style={{ fontWeight: 700, color: '#1d4ed8', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                                    <CheckCircle2 size={12} /> Eligible for Review
+                                                                                </span>
+                                                                            ) : (
+                                                                                <span style={{ color: '#64748b', fontWeight: 600 }}>
+                                                                                    Progress
+                                                                                </span>
+                                                                            )}
+                                                                            <span style={{ fontWeight: 700, color: isComp ? '#15803d' : '#4f46e5' }}>
+                                                                                {prog.overallProgressPct}%
+                                                                            </span>
+                                                                        </div>
+                                                                        <div style={{ width: '100%', height: '5px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
+                                                                            <div style={{
+                                                                                width: `${Math.min(100, prog.overallProgressPct)}%`,
+                                                                                height: '100%',
+                                                                                background: isComp ? '#10b981' : '#6366f1',
+                                                                                borderRadius: '4px'
+                                                                            }} />
+                                                                        </div>
+                                                                        <div style={{ fontSize: '10.5px', color: '#64748b', display: 'flex', justifyContent: 'space-between', marginTop: '1px' }}>
+                                                                            <span>Att: <b>{prog.attendanceRate}%</b></span>
+                                                                            <span>{L.exams}: <b>{prog.assessmentsCompleted}/{prog.assessmentsTotal}</b></span>
+                                                                        </div>
+                                                                        {isComp && prog.completionRecord?.completionDate && (
+                                                                            <div style={{ fontSize: '10px', color: '#15803d' }}>
+                                                                                Completed: {formatDate(prog.completionRecord.completionDate)}
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                )
                                                             ) : (
                                                                 <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>—</span>
                                                             )}
@@ -4557,28 +4697,30 @@ export default function StudentsPage() {
                                                         </td>
                                                         <td style={{ padding: '12px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
                                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                                                                {/* Review Progress / View Completion Details button */}
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setReviewingEnrollmentId(enr.enrollmentId)}
-                                                                    style={{
-                                                                        display: 'inline-flex',
-                                                                        alignItems: 'center',
-                                                                        gap: '4px',
-                                                                        fontSize: '11.5px',
-                                                                        fontWeight: 600,
-                                                                        padding: '4px 9px',
-                                                                        borderRadius: '6px',
-                                                                        border: '1px solid #c7d2fe',
-                                                                        background: '#eef2ff',
-                                                                        color: '#4338ca',
-                                                                        cursor: 'pointer'
-                                                                    }}
-                                                                    title="View academic progress and review completion"
-                                                                >
-                                                                    <Award size={12} />
-                                                                    {isComp ? 'Graduation' : 'Review'}
-                                                                </button>
+                                                                {/* Review Progress / View Completion Details button (hidden for sports academies) */}
+                                                                {category !== 'sports' && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setReviewingEnrollmentId(enr.enrollmentId)}
+                                                                        style={{
+                                                                            display: 'inline-flex',
+                                                                            alignItems: 'center',
+                                                                            gap: '4px',
+                                                                            fontSize: '11.5px',
+                                                                            fontWeight: 600,
+                                                                            padding: '4px 9px',
+                                                                            borderRadius: '6px',
+                                                                            border: '1px solid #c7d2fe',
+                                                                            background: '#eef2ff',
+                                                                            color: '#4338ca',
+                                                                            cursor: 'pointer'
+                                                                        }}
+                                                                        title="View academic progress and review completion"
+                                                                    >
+                                                                        <Award size={12} />
+                                                                        {isComp ? 'Graduation' : 'Review'}
+                                                                    </button>
+                                                                )}
 
                                                                 {isActive && can(session, 'students.write') && (
                                                                     <button
@@ -4926,7 +5068,7 @@ export default function StudentsPage() {
                                                             {inv.invoiceNumber}
                                                         </td>
                                                         <td style={{ padding: '8px 12px', color: 'var(--cs-text-primary)' }}>
-                                                            {inv.designation || 'Tuition Fee'}
+                                                            {formatFeeDesignation(inv.designation, category, L.tuitionFee)}
                                                         </td>
                                                         <td style={{ padding: '8px 12px', color: 'var(--cs-text-secondary)' }}>
                                                             {inv.dueDate ? formatDate(inv.dueDate) : '—'}
@@ -4975,6 +5117,8 @@ export default function StudentsPage() {
                                 branchId: viewingStudent.branchId ?? undefined,
                                 branchName: viewingStudent.branchName ?? undefined,
                             }}
+                            welcomeKitSelection={profileData?.welcomeKit ?? null}
+                            onReload={reloadProfile}
                         />
                     </div >
                 </Modal >
@@ -5716,7 +5860,7 @@ export default function StudentsPage() {
 
             {/* Credentials Dialog for new guardian portal login */}
             {
-                createdCredentials && (
+                !welcomeKitStudent && createdCredentials && (
                     <CredentialsDialog
                         credentials={createdCredentials}
                         onClose={() => setCreatedCredentials(null)}
@@ -5726,7 +5870,7 @@ export default function StudentsPage() {
 
             {/* Course Completion Review Modal */}
             {
-                reviewingEnrollmentId && (
+                category !== 'sports' && reviewingEnrollmentId && (
                     <CourseCompletionReviewModal
                         enrollmentId={reviewingEnrollmentId}
                         canManage={can(session, 'students.write')}
@@ -5785,7 +5929,7 @@ export default function StudentsPage() {
                 )
             }
             {
-                !createdCredentials && welcomeKitStudent && (
+                welcomeKitStudent && (
                     <IssueWelcomeKitModal
                         student={welcomeKitStudent}
                         onClose={() => setWelcomeKitStudent(null)}
@@ -5804,10 +5948,30 @@ function CredentialsDialog({
     onClose: () => void;
 }) {
     const [copied, setCopied] = useState(false);
+    const [sendingEmail, setSendingEmail] = useState(false);
+    const [emailSent, setEmailSent] = useState(false);
+    const [emailError, setEmailError] = useState<string | null>(null);
     const { workspace } = useWorkspace();
     const academy = workspace?.organization.name ?? 'our academy';
     const portalUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
-    const text = `Dear ${credentials.name},\n\nYour parent portal for ${academy} is ready. Sign in to see your child's attendance, fees, payment slips, test results and notices.\n\nPortal: ${portalUrl}\nEmail: ${credentials.email}\nTemporary password: ${credentials.password}\n\nRegards,\n${academy}`;
+    const subject = `Your ${academy} Parent Portal Login Credentials`;
+    const text = [
+        `Dear ${credentials.name},`,
+        '',
+        `Welcome to ${academy}! Your Parent Portal account is now active.`,
+        `You can sign in to view attendance, fees, payment receipts, test results, and academy notices.`,
+        '',
+        '--- Login Details ---',
+        `Portal URL : ${portalUrl}`,
+        `Email      : ${credentials.email}`,
+        `Password   : ${credentials.password ?? ''}`,
+        '',
+        'Note: Please change your temporary password after your first sign-in.',
+        '',
+        `Warm regards,`,
+        `${academy}`,
+    ].join('\n');
+    const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(credentials.email)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
 
     const copy = async () => {
         try {
@@ -5816,6 +5980,28 @@ function CredentialsDialog({
             setTimeout(() => setCopied(false), 2500);
         } catch {
             // fallback
+        }
+    };
+
+    const sendEmailDirectly = async () => {
+        setSendingEmail(true);
+        setEmailError(null);
+        try {
+            await api('/guardians/send-credentials', {
+                method: 'POST',
+                body: JSON.stringify({
+                    to: credentials.email,
+                    parentName: credentials.name,
+                    academyName: academy,
+                    portalUrl,
+                    password: credentials.password,
+                }),
+            });
+            setEmailSent(true);
+        } catch (err) {
+            setEmailError((err as Error).message);
+        } finally {
+            setSendingEmail(false);
         }
     };
 
@@ -5846,6 +6032,16 @@ function CredentialsDialog({
                         {credentials.password}
                     </code>
                 </div>
+                {emailSent && (
+                    <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#065F46', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '8px 12px' }}>
+                        Email sent directly to {credentials.email}.
+                    </div>
+                )}
+                {emailError && (
+                    <div style={{ fontSize: '12.5px', color: '#991B1B', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '8px 12px' }}>
+                        {emailError}
+                    </div>
+                )}
                 <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
                     <button type="button" className="btn-secondary" onClick={copy}>
                         {copied ? <Check size={14} color="#10B981" /> : <Copy size={14} />}
@@ -5853,9 +6049,9 @@ function CredentialsDialog({
                     </button>
                     <a
                         className="btn-primary"
-                        href={`mailto:${credentials.email}?subject=${encodeURIComponent(
-                            `Your ${academy} parent portal login`
-                        )}&body=${encodeURIComponent(text)}`}
+                        href={gmailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
                     >
                         <Send size={14} /> Email to parent
                     </a>
@@ -5875,7 +6071,11 @@ function SubjectSelectorPanel({
     onChange: (ids: string[]) => void;
 }) {
     const L = useLabels();
+    const { category } = useAcademyCategory();
     const [welcomeKitStudent, setWelcomeKitStudent] = useState<IssueKitStudentOption | null>(null);
+    const [kitTemplates, setKitTemplates] = useState<KitTemplate[]>([]);
+    const [welcomeKitChoice, setWelcomeKitChoice] = useState<'no' | 'yes'>('no');
+    const [welcomeKitTemplateId, setWelcomeKitTemplateId] = useState<string>('');
     const hasSubjectFees = subjects.some(s => Number(s.feeAmount || 0) > 0);
     const payableFee = hasSubjectFees
         ? subjects.filter(s => selectedIds.includes(s.subjectId)).reduce((sum, s) => sum + Number(s.feeAmount || 0), 0)
@@ -6120,5 +6320,193 @@ function WithdrawSubjectModal({
                 </div>
             </form>
         </Modal>
+    );
+}
+
+function FeePlanSelect({
+    value,
+    courseLabel,
+    baseCourseFee,
+    plans,
+    getPlanTotal,
+    onChange,
+}: {
+    value: string;
+    courseLabel: string;
+    baseCourseFee: number;
+    plans: Array<{ planId: string; name: string; totalAmount?: number; items?: Array<{ feeHeadId: string; name?: string; amount: number }>; discountType?: 'percent' | 'flat'; discountPercent?: number; discountAmount?: number }>;
+    getPlanTotal: (plan?: { planId: string; name: string; totalAmount?: number; items?: Array<{ feeHeadId: string; name?: string; amount: number }>; discountType?: 'percent' | 'flat'; discountPercent?: number; discountAmount?: number }) => number;
+    onChange: (planId: string) => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const wrapRef = useRef<HTMLDivElement>(null);
+    const selectedPlan = plans.find(p => p.planId === value);
+
+    useEffect(() => {
+        if (!open) return;
+        const onDocClick = (e: MouseEvent) => {
+            if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+        };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setOpen(false);
+        };
+        document.addEventListener('mousedown', onDocClick);
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('mousedown', onDocClick);
+            document.removeEventListener('keydown', onKey);
+        };
+    }, [open]);
+
+    return (
+        <div ref={wrapRef} style={{ position: 'relative' }}>
+            <button
+                type="button"
+                className="cs-input"
+                onClick={() => setOpen(o => !o)}
+                aria-expanded={open}
+                style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    width: '100%',
+                    height: '40px',
+                    borderRadius: '10px',
+                    background: '#FFFFFF',
+                    borderColor: open ? '#4F46E5' : undefined,
+                    boxShadow: open ? '0 0 0 3px rgba(79, 70, 229, 0.12)' : undefined,
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    color: '#0F172A',
+                }}
+            >
+                <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                    <span style={{ fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {selectedPlan ? selectedPlan.name : `None (Standard ${courseLabel} Fee)`}
+                    </span>
+                    <span
+                        style={{
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            background: selectedPlan ? '#EEF2FF' : '#F1F5F9',
+                            color: selectedPlan ? '#4F46E5' : '#475569',
+                            flexShrink: 0,
+                        }}
+                    >
+                        {selectedPlan ? `+₹${getPlanTotal(selectedPlan).toLocaleString('en-IN')}` : `₹${baseCourseFee.toLocaleString('en-IN')}`}
+                    </span>
+                </span>
+                <ChevronDown
+                    size={16}
+                    style={{
+                        flexShrink: 0,
+                        color: 'var(--cs-text-muted)',
+                        transform: open ? 'rotate(180deg)' : 'none',
+                        transition: 'transform 0.15s ease',
+                    }}
+                />
+            </button>
+
+            {open && (
+                <div
+                    style={{
+                        position: 'absolute',
+                        left: 0,
+                        right: 0,
+                        top: 'calc(100% + 6px)',
+                        zIndex: 60,
+                        background: '#FFFFFF',
+                        border: '1px solid #E2E8F0',
+                        borderRadius: '12px',
+                        padding: '6px',
+                        maxHeight: '220px',
+                        overflowY: 'auto',
+                        boxShadow: '0 14px 32px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)',
+                    }}
+                >
+                    <button
+                        type="button"
+                        onClick={() => { onChange(''); setOpen(false); }}
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            width: '100%',
+                            padding: '9px 10px',
+                            border: 'none',
+                            borderRadius: '8px',
+                            background: !value ? '#EEF2FF' : 'transparent',
+                            color: !value ? '#4F46E5' : '#0F172A',
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            fontSize: '13px',
+                        }}
+                        onMouseEnter={e => { if (value) e.currentTarget.style.background = '#F8FAFC'; }}
+                        onMouseLeave={e => { if (value) e.currentTarget.style.background = 'transparent'; }}
+                    >
+                        <span style={{ fontWeight: !value ? 600 : 500 }}>
+                            None (Standard {courseLabel} Fee)
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#64748B' }}>
+                                ₹{baseCourseFee.toLocaleString('en-IN')}
+                            </span>
+                            {!value && <Check size={14} />}
+                        </span>
+                    </button>
+
+                    {plans.map(p => {
+                        const isSel = p.planId === value;
+                        const total = getPlanTotal(p);
+                        return (
+                            <button
+                                key={p.planId}
+                                type="button"
+                                onClick={() => { onChange(p.planId); setOpen(false); }}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '10px',
+                                    width: '100%',
+                                    padding: '9px 10px',
+                                    border: 'none',
+                                    borderRadius: '8px',
+                                    background: isSel ? '#EEF2FF' : 'transparent',
+                                    color: isSel ? '#4F46E5' : '#0F172A',
+                                    cursor: 'pointer',
+                                    textAlign: 'left',
+                                    fontSize: '13px',
+                                    marginTop: '2px',
+                                }}
+                                onMouseEnter={e => { if (!isSel) e.currentTarget.style.background = '#F8FAFC'; }}
+                                onMouseLeave={e => { if (!isSel) e.currentTarget.style.background = 'transparent'; }}
+                            >
+                                <span style={{ fontWeight: isSel ? 600 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {p.name}
+                                </span>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                                    <span style={{
+                                        fontSize: '11.5px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        borderRadius: '999px',
+                                        background: isSel ? '#E0E7FF' : '#F1F5F9',
+                                        color: isSel ? '#4338CA' : '#334155',
+                                    }}>
+                                        +₹{total.toLocaleString('en-IN')}
+                                    </span>
+                                    {isSel && <Check size={14} />}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
     );
 }
