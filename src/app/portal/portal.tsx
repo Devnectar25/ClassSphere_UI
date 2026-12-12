@@ -1,16 +1,17 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
     LayoutDashboard, CalendarCheck, Wallet, GraduationCap, CalendarDays, Music, Bell, Award,
     Download, Printer, CreditCard, ArrowLeft, Flame, Send, Calendar, CheckCircle, User, X, Building, Clock,
     ChevronRight, Check, AlertCircle, ShieldCheck, RefreshCw, Loader2, FileText, Zap,
-    Megaphone, Info, AlertTriangle, Video, MapPin, Link2, Pin
+    Megaphone, Info, AlertTriangle, Video, MapPin, Link2, Pin, MessageSquare
 } from 'lucide-react';
 import { api, formatDate, formatMoney } from '@/lib/api';
 import StudentIdCard, { type StudentIdCardData } from '@/components/StudentIdCard';
 import SignOutButton from '@/components/SignOutButton';
+import NotificationCenter from '@/components/NotificationCenter';
 import { useSession } from '@/lib/session';
 import { gradeClass } from '@/lib/academy';
 
@@ -140,8 +141,32 @@ interface Household {
     guardianId: string; householdId: string; academicSession: string; guardianName: string; guardianEmail: string;
     organizationName: string; academyType: string; currency: string; logoUrl: string | null;
     notices: PortalNotice[];
+    advisoryRequests: AdvisoryRequest[];
+    absenceRequests?: ParentAbsenceRequest[];
     achievementBoard: Array<{ achievementId: string; studentName: string; title: string; level: string; awardDate: string; issuer: string }>;
     wards: Ward[];
+}
+
+interface ParentAbsenceRequest {
+    requestId: string;
+    studentId: string;
+    fromDate: string;
+    toDate: string;
+    reason: string;
+    makeupRequested?: boolean;
+    status: 'submitted' | 'approved' | 'rejected' | string;
+    createdAt: string;
+}
+
+interface AdvisoryRequest {
+    bookingId: string;
+    studentId: string;
+    studentName: string;
+    mentorName: string | null;
+    slotAt: string;
+    topic: string;
+    status: 'requested' | 'confirmed' | 'cancelled' | string;
+    createdAt: string;
 }
 
 interface PortalNotice {
@@ -160,7 +185,7 @@ const NOTICE_TYPES: Record<string, { label: string; icon: React.ElementType; acc
 const noticeStyle = (type?: string) => NOTICE_TYPES[type ?? 'notice'] ?? NOTICE_TYPES.notice;
 const formatDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
-type Page = 'overview' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements';
+type Page = 'overview' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements' | 'advisory';
 type ModalKind = 'practice' | 'absence' | 'advisory' | 'pay' | null;
 
 const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
@@ -173,6 +198,7 @@ const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
     { id: 'practice', label: 'Practice Log', icon: Music },
     { id: 'notices', label: 'Notices', icon: Bell },
     { id: 'achievements', label: 'Achievements', icon: Award },
+    { id: 'advisory', label: 'Advisory Requests', icon: MessageSquare },
 ];
 
 const ATTENDANCE_STYLE: Record<string, string> = {
@@ -182,6 +208,7 @@ const ATTENDANCE_STYLE: Record<string, string> = {
     absent: 'bg-red-50 text-red-700 border-red-200',
 };
 const PAYMENT_METHODS = ['Card', 'UPI', 'BankWire'];
+const REQUESTS_PER_PAGE = 4;
 const card = 'bg-white rounded-xl border border-slate-200 p-4';
 const eyebrow = 'text-[10px] uppercase tracking-wider text-slate-500 font-semibold';
 const th = 'text-left text-[11px] uppercase text-slate-500';
@@ -281,6 +308,11 @@ export default function ParentPortalPage() {
     const [practicePage, setPracticePage] = useState(1);
     const [noticeFilter, setNoticeFilter] = useState<string>('all');
     const [modal, setModal] = useState<ModalKind>(null);
+    const [requestCategory, setRequestCategory] = useState<'advisory' | 'absence'>('advisory');
+    const [requestStatusFilter, setRequestStatusFilter] = useState<'all' | 'pending' | 'confirmed' | 'cancelled'>('all');
+    const [requestPage, setRequestPage] = useState(1);
+    const [highlightedAbsenceRequestId, setHighlightedAbsenceRequestId] = useState<string | null>(null);
+    const handledAbsenceDeepLink = useRef<string | null>(null);
 
     // Pay Modal state
     const [payTarget, setPayTarget] = useState<{
@@ -314,11 +346,68 @@ export default function ParentPortalPage() {
 
     useEffect(() => {
         let active = true;
-        fetchHousehold()
+        const refresh = () => fetchHousehold()
             .then(data => { if (active) setHousehold(data); })
             .catch((err: Error) => { if (active) setLoadError(err.message); });
-        return () => { active = false; };
+        void refresh();
+        const interval = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 30_000);
+        window.addEventListener('focus', refresh);
+        return () => { active = false; window.clearInterval(interval); window.removeEventListener('focus', refresh); };
     }, []);
+
+    useEffect(() => {
+        if (!household) return;
+        const params = new URLSearchParams(window.location.search);
+        const requestId = params.get('absenceRequestId');
+        if (!requestId || handledAbsenceDeepLink.current === requestId) return;
+        const requestedStudentId = params.get('studentId');
+        const request = household.absenceRequests?.find(item => item.requestId === requestId
+            && (!requestedStudentId || item.studentId === requestedStudentId));
+        if (!request) return;
+        handledAbsenceDeepLink.current = requestId;
+        setWardId(request.studentId);
+        setPage('advisory');
+        setRequestCategory('absence');
+        setRequestStatusFilter('all');
+        const requestIndex = (household.absenceRequests ?? []).filter(item => item.studentId === request.studentId).findIndex(item => item.requestId === request.requestId);
+        setRequestPage(Math.floor(Math.max(requestIndex, 0) / REQUESTS_PER_PAGE) + 1);
+        setHighlightedAbsenceRequestId(request.requestId);
+    }, [household]);
+
+    useEffect(() => {
+        const openRequest = async (event: Event) => {
+            const detail = (event as CustomEvent<{ requestId?: string; studentId?: string }>).detail;
+            if (!detail?.requestId) return;
+            try {
+                const latest = await fetchHousehold();
+                setHousehold(latest);
+                const request = latest.absenceRequests?.find(item => item.requestId === detail.requestId
+                    && (!detail.studentId || item.studentId === detail.studentId));
+                if (!request) return;
+                handledAbsenceDeepLink.current = request.requestId;
+                setWardId(request.studentId);
+                setPage('advisory');
+                setRequestCategory('absence');
+                setRequestStatusFilter('all');
+                const requestIndex = (latest.absenceRequests ?? []).filter(item => item.studentId === request.studentId).findIndex(item => item.requestId === request.requestId);
+                setRequestPage(Math.floor(Math.max(requestIndex, 0) / REQUESTS_PER_PAGE) + 1);
+                setHighlightedAbsenceRequestId(request.requestId);
+            } catch (err) {
+                console.error('[Portal absence request navigation failed]', err);
+            }
+        };
+        window.addEventListener('portal-absence-request', openRequest);
+        return () => window.removeEventListener('portal-absence-request', openRequest);
+    }, []);
+
+    useEffect(() => {
+        if (page !== 'advisory' || requestCategory !== 'absence' || !highlightedAbsenceRequestId) return;
+        const timeout = window.setTimeout(() => {
+            document.getElementById(`absence-request-${highlightedAbsenceRequestId}`)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 100);
+        return () => window.clearTimeout(timeout);
+    }, [page, requestCategory, wardId, highlightedAbsenceRequestId]);
 
     // Pre-load Razorpay checkout script
     useEffect(() => {
@@ -825,30 +914,48 @@ export default function ParentPortalPage() {
     const latestResult = ward.testResults.find(r => r.result?.grade);
 
     return (
-        <div className="min-h-screen flex bg-slate-50 text-slate-900 text-sm">
+        <div className="min-h-screen grid grid-cols-[14rem_minmax(0,1fr)] grid-rows-[72px_minmax(0,1fr)] bg-slate-50 text-slate-900 text-sm">
             {toast && (
                 <div className="fixed bottom-4 right-4 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs flex items-center gap-2">
                     <CheckCircle size={14} className="text-emerald-400" /> {toast}
                 </div>
             )}
 
-            <aside className="w-56 shrink-0 bg-white border-r border-slate-200 flex flex-col sticky top-0 h-screen">
-                <div className="p-4 border-b border-slate-100 flex items-center gap-2.5">
-                    {household.logoUrl
-                        // eslint-disable-next-line @next/next/no-img-element -- academy logo is a data URL
-                        ? <img src={household.logoUrl} alt="" className="h-9 w-9 rounded-lg object-contain border border-slate-200 shrink-0" />
-                        : <div className="h-9 w-9 rounded-lg bg-[#1e3a8a] text-white flex items-center justify-center font-bold shrink-0">{household.organizationName.charAt(0)}</div>}
-                    <div className="min-w-0">
-                        <div className="font-semibold text-[13px] leading-tight truncate" title={household.organizationName}>{household.organizationName}</div>
-                        <div className="text-[11px] text-slate-500">Parent Portal</div>
+                <header className="sticky top-0 z-20 col-span-2 flex h-[72px] min-h-0 items-center justify-between gap-4 border-b border-slate-200 border-l-0 bg-white/95 px-6 backdrop-blur-xl" style={{ borderLeft: "none", boxShadow: "none" }}>
+                    <div className="flex min-w-0 items-center gap-4">
+                        {household.logoUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element -- academy logo is a data URL
+                            <img src={household.logoUrl} alt={household.organizationName} className="h-24 w-24 shrink-0 object-contain" />
+                        ) : (
+                            <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-500 text-2xl font-bold text-white shadow-md shadow-indigo-200">
+                                {household.organizationName.charAt(0)}
+                            </div>
+                        )}
+                        <div className="min-w-0">
+                            <div className="truncate text-xl font-extrabold tracking-tight text-slate-900" title={household.organizationName}>{household.organizationName}</div>
+                            <div className="mt-0.5 text-xs font-semibold text-slate-500">Parent Portal</div>
+                        </div>
                     </div>
-                </div>
-
+                    <div className="ml-auto flex shrink-0 items-center gap-3">
+                        <NotificationCenter />
+                        {ward.branchName && <span className="flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"><Building size={12} /> {ward.branchName}</span>}
+                        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-50 text-sm font-bold text-indigo-700">
+                                {household.guardianName.trim().charAt(0).toUpperCase()}
+                            </div>
+                            <div className="hidden min-w-0 sm:block">
+                                <div className="max-w-48 truncate text-sm font-semibold text-slate-800">{household.guardianName}</div>
+                                <div className="text-[11px] text-slate-500">Parent account</div>
+                            </div>
+                        </div>
+                    </div>
+                </header>
+            <aside className="w-56 shrink-0 border-0 border-r-0 bg-white flex flex-col sticky top-[72px] h-[calc(100vh-72px)]" style={{ borderRight: "none" }}>
                 <div className="p-3 border-b border-slate-100">
                     <div className={`${eyebrow} px-1 mb-1.5`}>{household.wards.length > 1 ? 'Your children' : 'Your child'}</div>
                     <div className="flex flex-col gap-1">
                         {household.wards.map(w => (
-                            <button key={w.id} onClick={() => setWardId(w.id)}
+                            <button key={w.id} onClick={() => { setWardId(w.id); setRequestPage(1); }}
                                 className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-left cursor-pointer transition ${w.id === ward.id ? 'bg-blue-50 text-[#1e3a8a] font-semibold' : 'hover:bg-slate-50 text-slate-700'}`}>
                                 <span className="h-6 w-6 rounded-full bg-[#1e3a8a]/10 text-[#1e3a8a] text-[11px] font-bold flex items-center justify-center shrink-0">{w.preferredName.charAt(0)}</span>
                                 <span className="truncate text-[13px]">{w.name}</span>
@@ -869,7 +976,6 @@ export default function ParentPortalPage() {
                 <div className="p-3 border-t border-slate-100 text-xs flex flex-col gap-2">
                     <div>
                         <div className="font-semibold text-slate-800 truncate">{household.guardianName}</div>
-                        <div className="text-slate-500 font-mono text-[10px]">Household {household.householdId}</div>
                     </div>
                     {isStaffPreview
                         ? <Link href="/dashboard/guardians" className="flex items-center gap-1.5 text-slate-500 hover:text-[#1e3a8a]"><ArrowLeft size={13} /> Staff console</Link>
@@ -878,16 +984,6 @@ export default function ParentPortalPage() {
             </aside>
 
             <main className="flex-1 min-w-0">
-                <header className="bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between gap-4 sticky top-0 z-10">
-                    <div className="min-w-0">
-                        <h1 className="text-base font-semibold">{PAGES.find(p => p.id === page)?.label}</h1>
-                        <p className="text-xs text-slate-500 truncate">{ward.name} • {ward.enrolledSubjects}</p>
-                    </div>
-                    <div className="flex items-center gap-2 text-xs text-slate-600 shrink-0">
-                        {ward.branchName && <span className="hidden md:flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100"><Building size={12} /> {ward.branchName}</span>}
-                        {household.academicSession && <span className="hidden lg:block px-2 py-1 rounded-full bg-blue-50 text-[#1e3a8a] max-w-xs truncate">{household.academicSession}</span>}
-                    </div>
-                </header>
 
                 {isStaffPreview && household.householdId === 'PREVIEW' && (
                     <div className="bg-indigo-600 text-white px-6 py-2.5 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
@@ -902,6 +998,16 @@ export default function ParentPortalPage() {
                 )}
 
                 <div className="p-5 max-w-6xl flex flex-col gap-4">
+                    {/* In-page Header (Title, Student/Program Subtitle, Branch & Session) */}
+                    <div className="flex items-center justify-between gap-4 flex-wrap">
+                        <div className="min-w-0">
+                            <h1 className="text-lg font-bold text-slate-900">{PAGES.find(p => p.id === page)?.label}</h1>
+                            <p className="text-xs text-slate-500 truncate">{ward.name} • {ward.enrolledSubjects}</p>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-slate-600 shrink-0">
+                            {household.academicSession && <span className="hidden lg:block px-2.5 py-1 rounded-full bg-blue-50 text-[#1e3a8a] max-w-xs truncate">{household.academicSession}</span>}
+                        </div>
+                    </div>
                     {/* Multi-Child Selector Banner (when guardian has 2+ children) */}
                     {household.wards.length > 1 && (
                         <div className="bg-white rounded-xl p-3 border border-slate-200 flex flex-wrap items-center justify-between gap-3 shadow-xs">
@@ -1770,6 +1876,114 @@ export default function ParentPortalPage() {
                         </section>
                     )}
 
+                    {page === 'advisory' && (
+                        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
+                            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                                <div>
+                                    <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#1e3a8a]">Requests</div>
+                                    <h2 className="mt-1 text-lg font-bold tracking-tight text-slate-900">{ward.name}&apos;s requests</h2>
+                                    <p className="mt-1 text-sm text-slate-500">View meeting and leave request details and status.</p>
+                                </div>
+                                {requestCategory === 'advisory' && ward.primaryMentor && <button onClick={() => setModal('advisory')} className="rounded-xl bg-[#1e3a8a] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#1e40af]">Request a meeting</button>}
+                            </div>
+                            {(() => {
+                                const advisory = household.advisoryRequests.filter(request => request.studentId === ward.id);
+                                const absences = (household.absenceRequests ?? []).filter(request => request.studentId === ward.id);
+                                const records = requestCategory === 'advisory' ? advisory : absences;
+                                const getStatus = (status: string) => {
+                                    if (status === 'confirmed' || status === 'approved') return 'confirmed';
+                                    if (status === 'cancelled' || status === 'rejected') return 'cancelled';
+                                    return 'pending';
+                                };
+                                const counts = {
+                                    all: records.length,
+                                    pending: records.filter(request => getStatus(request.status) === 'pending').length,
+                                    confirmed: records.filter(request => getStatus(request.status) === 'confirmed').length,
+                                    cancelled: records.filter(request => getStatus(request.status) === 'cancelled').length,
+                                };
+                                const visible = requestStatusFilter === 'all'
+                                    ? records
+                                    : records.filter(request => getStatus(request.status) === requestStatusFilter);
+                                const totalPages = Math.max(1, Math.ceil(visible.length / REQUESTS_PER_PAGE));
+                                const currentPage = Math.min(requestPage, totalPages);
+                                const pageItems = visible.slice((currentPage - 1) * REQUESTS_PER_PAGE, currentPage * REQUESTS_PER_PAGE);
+                                const badge = (status: string) => {
+                                    const normalized = getStatus(status);
+                                    if (normalized === 'confirmed') return { label: 'Confirmed', style: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+                                    if (normalized === 'cancelled') return { label: 'Cancelled', style: 'border-slate-200 bg-slate-100 text-slate-600' };
+                                    return { label: 'Pending', style: 'border-amber-200 bg-amber-50 text-amber-800' };
+                                };
+                                return (
+                                    <>
+                                        <div className="mt-5 inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1" role="tablist" aria-label="Request type">
+                                            {([{ id: 'advisory', label: 'Advisory Requests' }, { id: 'absence', label: 'Leave Requests' }] as const).map(item => (
+                                                <button key={item.id} type="button" role="tab" aria-selected={requestCategory === item.id}
+                                                    onClick={() => { setRequestCategory(item.id); setRequestStatusFilter('all'); setRequestPage(1); }}
+                                                    className={`rounded-lg px-4 py-2.5 text-sm font-semibold transition ${requestCategory === item.id ? 'bg-[#1e3a8a] text-white shadow-sm' : 'text-slate-600 hover:bg-white hover:text-slate-900'}`}>
+                                                    {item.label} ({item.id === 'advisory' ? advisory.length : absences.length})
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Filter requests by status">
+                                            {(['all', 'pending', 'confirmed', 'cancelled'] as const).map(status => (
+                                                <button key={status} type="button" aria-pressed={requestStatusFilter === status}
+                                                    onClick={() => { setRequestStatusFilter(status); setRequestPage(1); }}
+                                                    className={`rounded-lg border px-3.5 py-2 text-xs font-semibold capitalize transition ${requestStatusFilter === status ? 'border-[#1e3a8a] bg-[#1e3a8a] text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'}`}>
+                                                    {status === 'all' ? 'All' : status} ({counts[status]})
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                                            {visible.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center text-sm text-slate-500 md:col-span-2">No {requestCategory === 'advisory' ? 'advisory' : 'leave'} requests in this filter.</div>}
+                                            {requestCategory === 'advisory' && (pageItems as AdvisoryRequest[]).map(request => {
+                                                const state = badge(request.status);
+                                                return (
+                                                    <article key={request.bookingId} className={`rounded-2xl border border-l-4 border-slate-200 border-l-[#1e3a8a] bg-white p-5 shadow-sm transition hover:shadow-md ${pageItems.length === 1 ? 'md:col-span-2' : ''}`}>
+                                                        <div className="flex flex-wrap items-start justify-between gap-3">
+                                                            <div>
+                                                                <div className="font-semibold text-slate-900">{formatDateTime(request.slotAt)}</div>
+                                                                <div className="mt-3 text-base leading-relaxed text-slate-700">{request.topic}</div>
+                                                                {request.mentorName && <div className="mt-3 text-sm text-slate-500">Coach: {request.mentorName}</div>}
+                                                                <div className="mt-3 text-sm text-slate-500">Submitted: {formatDateTime(request.createdAt)}</div>
+                                                            </div>
+                                                            <span className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold ${state.style}`}>{state.label}</span>
+                                                        </div>
+                                                    </article>
+                                                );
+                                            })}
+                                            {requestCategory === 'absence' && (pageItems as ParentAbsenceRequest[]).map(request => {
+                                                const state = badge(request.status);
+                                                return (
+                                                    <article id={`absence-request-${request.requestId}`} key={request.requestId} className={`rounded-xl border border-l-4 p-4 shadow-xs transition ${pageItems.length === 1 ? 'md:col-span-2' : ''} ${highlightedAbsenceRequestId === request.requestId ? 'border-indigo-400 border-l-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-100' : 'border-slate-200 border-l-[#1e3a8a] bg-gradient-to-r from-slate-50/80 to-white hover:shadow-sm'}`}>
+                                                        <div className="flex flex-wrap items-start justify-between gap-3">
+                                                            <div>
+                                                                <div className="font-semibold text-slate-900">Leave · {request.fromDate === request.toDate ? formatDate(request.fromDate) : `${formatDate(request.fromDate)} – ${formatDate(request.toDate)}`}</div>
+                                                                <div className="mt-2 text-sm leading-relaxed text-slate-700">{request.reason}</div>
+                                                                <div className="mt-3 text-xs text-slate-500">Submitted: {formatDateTime(request.createdAt)}</div>
+                                                            </div>
+                                                            <span className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${state.style}`}>{state.label}</span>
+                                                        </div>
+                                                    </article>
+                                                );
+                                            })}
+                                        </div>
+                                        {visible.length > REQUESTS_PER_PAGE && (
+                                            <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                                                <span className="text-xs text-slate-500">Page {currentPage} of {totalPages} · {visible.length} requests</span>
+                                                <div className="flex items-center gap-2">
+                                                    <button type="button" disabled={currentPage === 1} onClick={() => setRequestPage(currentPage - 1)}
+                                                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Previous</button>
+                                                    <button type="button" disabled={currentPage === totalPages} onClick={() => setRequestPage(currentPage + 1)}
+                                                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Next</button>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </>
+                                );
+                            })()}
+                        </section>
+                    )}
+
                     {page === 'achievements' && (() => {
                         const ownIds = new Set(ward.distinctions.map(d => d.id));
                         const boardOthers = (household.achievementBoard ?? []).filter(a => !ownIds.has(a.achievementId));
@@ -1877,8 +2091,7 @@ export default function ParentPortalPage() {
             )}
             {modal === 'absence' && (
                 <PortalModal title={`Request absence for ${ward.preferredName}`} onClose={() => setModal(null)}>
-                    <SimpleForm fields={[{ name: 'date', label: 'Date', type: 'date' }, { name: 'reason', label: 'Reason' }, { name: 'makeupRequested', label: 'Request a make-up class', type: 'checkbox' }]}
-                        submitLabel="Submit request" onSubmit={v => action({ action: 'request_absence', wardId: ward.id, ...v })} />
+                    <AbsenceRequestForm onSubmit={values => action({ action: 'request_absence', wardId: ward.id, ...values })} />
                 </PortalModal>
             )}
             {modal === 'advisory' && (
@@ -2458,6 +2671,92 @@ function SimpleForm({ fields, submitLabel, onSubmit }: { fields: Field[]; submit
             <div className="pt-2 flex justify-end gap-2">
                 <button type="submit" className="px-4 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold hover:bg-[#1e40af] cursor-pointer">
                     {submitLabel}
+                </button>
+            </div>
+        </form>
+    );
+}
+
+function AbsenceRequestForm({ onSubmit }: { onSubmit: (values: Record<string, unknown>) => Promise<void> }) {
+    const localToday = () => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    };
+    const [mode, setMode] = useState<'today' | 'single' | 'range'>('today');
+    const [date, setDate] = useState(localToday);
+    const [fromDate, setFromDate] = useState(localToday);
+    const [toDate, setToDate] = useState(localToday);
+    const [reason, setReason] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    const submit = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setError(null);
+        if (!reason.trim()) {
+            setError('Please enter a reason for the absence.');
+            return;
+        }
+        const start = mode === 'today' ? localToday() : mode === 'single' ? date : fromDate;
+        const end = mode === 'range' ? toDate : start;
+        if (!start || !end || end < start) {
+            setError('Choose a valid date range. The end date must be on or after the start date.');
+            return;
+        }
+        const dayCount = Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
+        if (dayCount > 31) {
+            setError('An absence request can cover up to 31 days at a time.');
+            return;
+        }
+        setBusy(true);
+        try {
+            await onSubmit({ fromDate: start, toDate: end, reason: reason.trim() });
+        } catch (err) {
+            setError((err as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const choiceClass = (active: boolean) => `rounded-lg border px-3 py-2 text-xs font-semibold transition ${active ? 'border-[#1e3a8a] bg-blue-50 text-[#1e3a8a]' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`;
+
+    return (
+        <form onSubmit={submit} className="space-y-3.5">
+            <div>
+                <div className="mb-2 text-xs font-semibold text-slate-600">Absence dates</div>
+                <div className="grid grid-cols-3 gap-2">
+                    <button type="button" className={choiceClass(mode === 'today')} onClick={() => setMode('today')}>Today only</button>
+                    <button type="button" className={choiceClass(mode === 'single')} onClick={() => setMode('single')}>One date</button>
+                    <button type="button" className={choiceClass(mode === 'range')} onClick={() => setMode('range')}>Date range</button>
+                </div>
+            </div>
+            {mode === 'today' && <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-600">Requesting absence for today, {formatDate(localToday())}.</div>}
+            {mode === 'single' && (
+                <label className="block text-xs font-semibold text-slate-600">
+                    Date
+                    <input required type="date" value={date} onChange={event => setDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" />
+                </label>
+            )}
+            {mode === 'range' && (
+                <div className="grid grid-cols-2 gap-3">
+                    <label className="block text-xs font-semibold text-slate-600">
+                        From
+                        <input required type="date" value={fromDate} onChange={event => setFromDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" />
+                    </label>
+                    <label className="block text-xs font-semibold text-slate-600">
+                        To
+                        <input required type="date" min={fromDate} value={toDate} onChange={event => setToDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" />
+                    </label>
+                </div>
+            )}
+            <label className="block text-xs font-semibold text-slate-600">
+                Reason
+                <input required value={reason} onChange={event => setReason(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" />
+            </label>
+            {error && <div role="alert" className="text-xs font-medium text-red-600">{error}</div>}
+            <div className="flex justify-end pt-1">
+                <button type="submit" disabled={busy} className="rounded-lg bg-[#1e3a8a] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1e40af] disabled:opacity-50">
+                    {busy ? 'Submitting…' : 'Submit request'}
                 </button>
             </div>
         </form>

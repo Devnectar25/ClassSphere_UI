@@ -11,7 +11,8 @@ import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { downloadInvoicePdf } from '@/lib/invoice-pdf';
 import type { DocAcademy, DocCourse } from '@/lib/fee-documents';
-import { useLabels } from '@/academy-categories/labels';
+import { useLabels, formatFeeDesignation } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface PaymentTerm {
     paymentId: string;
@@ -79,6 +80,7 @@ const PAGE_SIZE = 7;
 
 export default function InvoicesPage() {
     const L = useLabels();
+    const { category } = useAcademyCategory();
     const session = useSession();
     const canCollect = can(session, 'billing.write');
     const { currency } = useWorkspace();
@@ -538,7 +540,7 @@ export default function InvoicesPage() {
                                         ) : (
                                             paginatedInvoices.map(inv => {
                                                 const sc = statusConfig[inv.status] || statusConfig.pending;
-                                                const desig = inv.designation || L.tuitionFee;
+                                                const desig = formatFeeDesignation(inv.designation, category, L.tuitionFee);
                                                 const feeParts = desig.includes('—')
                                                     ? desig.split('—').map(p => p.trim())
                                                     : desig.includes('-')
@@ -628,7 +630,7 @@ export default function InvoicesPage() {
                                                                 </div>
                                                             ) : (
                                                                 <div style={{ fontSize: '12.5px', color: 'var(--cs-text-primary)', fontWeight: 600 }}>
-                                                                    {inv.designation}
+                                                                    {desig}
                                                                 </div>
                                                             )}
                                                             {inv.items && inv.items.some(it => it.subjectId) && (

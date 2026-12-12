@@ -7,7 +7,7 @@ import {
     CreditCard, Receipt, ClipboardList, Bell, Trophy, BarChart3,
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
     Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
-    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon,
+    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';
@@ -32,8 +32,8 @@ const navGroups = [
     {
         label: 'Finance',
         items: [
-            { href: '/dashboard/fees', icon: CreditCard, label: 'Fees & Plans', permission: 'billing.read' },
-            { href: '/dashboard/invoices', icon: Receipt, label: 'Invoices & Dues', permission: 'billing.read' },
+            { href: '/dashboard/fees', icon: CreditCard, label: 'Dues', permission: 'billing.read' },
+            { href: '/dashboard/invoices', icon: Receipt, label: 'Invoice', permission: 'billing.read' },
         ]
     },
     {
@@ -42,6 +42,7 @@ const navGroups = [
             { href: '/dashboard/attendance', icon: ClipboardList, label: 'Attendance', permission: 'academics.read' },
             { href: '/dashboard/tests', icon: FileCheck, label: 'Tests & Results', permission: 'academics.read' },
             { href: '/dashboard/notices', icon: Bell, label: 'Notices & Events', permission: 'academics.read' },
+            { href: '/dashboard/advisory-requests', icon: MessageSquare, label: 'Advisory Requests', permission: 'academics.read' },
             { href: '/dashboard/achievements', icon: Trophy, label: 'Achievements', permission: 'academics.read' },
         ]
     },
@@ -98,6 +99,7 @@ export default function Sidebar() {
         '/dashboard/attendance': L.navAttendance,
         '/dashboard/tests': L.navTests,
         '/dashboard/notices': L.navNotices,
+        '/dashboard/advisory-requests': 'Advisory Requests',
         '/dashboard/achievements': L.navAchievements,
         '/dashboard/staff': L.navStaff,
         '/dashboard/reports': L.navReports,
@@ -120,6 +122,8 @@ export default function Sidebar() {
     };
 
     const academies = session?.memberships.filter(m => m.role !== 'Guardian') ?? [];
+    const canSwitchAcademy = session?.session.role !== 'Instructor'
+        && Boolean(session && (academies.length > 1 || session.user.isPlatformAdmin));
 
     return (
         <>
@@ -127,58 +131,30 @@ export default function Sidebar() {
             {mobileOpen && <div className="cs-sidebar-backdrop" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
             <aside className={`cs-sidebar${mobileOpen ? ' is-open' : ''}`} style={{
                 width: collapsed ? '72px' : '232px',
-                minHeight: '100vh',
+                height: '100%',
                 background: 'var(--cs-surface)',
                 borderRight: '1px solid var(--cs-border)',
                 display: 'flex',
                 flexDirection: 'column',
                 transition: 'width 0.3s ease',
                 flexShrink: 0,
-                position: 'sticky',
-                top: 0,
+                position: 'relative',
                 zIndex: 10,
             }}>
-                {/* Academy identity */}
+                {/* Mobile close bar */}
                 <div style={{
-                    padding: '20px 16px',
-                    borderBottom: '1px solid var(--cs-border)',
+                    padding: '12px 16px 4px',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '12px',
-                    minHeight: '72px'
+                    justifyContent: 'flex-end',
                 }}>
-                    {logoUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- tenant logo is a data URL
-                        <img src={logoUrl} alt="" style={{ width: 40, height: 40, borderRadius: '12px', objectFit: 'contain', flexShrink: 0, background: 'white' }} />
-                    ) : (
-                        <div style={{
-                            width: 40, height: 40, borderRadius: '12px', flexShrink: 0,
-                            background: 'linear-gradient(135deg, #4F46E5, #06B6D4)',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            boxShadow: '0 4px 12px rgba(108,99,255,0.4)'
-                        }}>
-                            <Shield size={20} color="white" />
-                        </div>
-                    )}
-                    {!collapsed && (
-                        <div style={{ overflow: 'hidden', flex: 1, minWidth: 0 }}>
-                            <div style={{ fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: 800, fontSize: '15px', color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {session?.session.tenantName ?? <>Class<span className="gradient-text">Sphere</span></>}
-                            </div>
-                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>
-                                {category !== 'tuition'
-                                    ? config.subtitle
-                                    : (workspace?.organization.academyType ? `${workspace.organization.academyType} Academy` : 'Management Platform')}
-                            </div>
-                        </div>
-                    )}
                     <button type="button" className="cs-sidebar-close" onClick={() => setMobileOpen(false)} aria-label="Close menu">
                         <X size={18} />
                     </button>
                 </div>
 
                 {/* Academy & branch context (the branch view is chosen on the Branches page) */}
-                {!collapsed && session && (academies.length > 1 || session.user.isPlatformAdmin || branchScoped) && (
+                {!collapsed && session && canSwitchAcademy && (
                     <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--cs-border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {(academies.length > 1 || session.user.isPlatformAdmin) && (
                             <select className="cs-input" style={{ fontSize: '12px', padding: '6px 8px' }} aria-label="Academy"
@@ -189,11 +165,6 @@ export default function Sidebar() {
                                 )}
                                 {session.user.isPlatformAdmin && <option value="">← Platform console</option>}
                             </select>
-                        )}
-                        {branchScoped && (
-                            <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <Building2 size={13} /> {workspace?.branches.find(b => b.branchId === session.session.branchId)?.name ?? 'Your branch'}
-                            </div>
                         )}
                     </div>
                 )}
@@ -228,7 +199,12 @@ export default function Sidebar() {
                 </nav>
 
                 {/* Bottom */}
-                <div style={{ borderTop: '1px solid var(--cs-border)', padding: '12px 10px' }}>
+                <div style={{ borderTop: '1px solid var(--cs-border)', padding: '8px 10px' }}>
+                    {!collapsed && branchScoped && session && (
+                        <div style={{ padding: '4px 14px 0', fontSize: '14px', fontWeight: 600, color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <Building2 size={18} /> {workspace?.branches.find(b => b.branchId === session.session.branchId)?.name ?? 'Your branch'}
+                        </div>
+                    )}
                     {session?.user.isPlatformAdmin && (
                         <Link href="/admin" onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
                             <div className="sidebar-link" style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>
@@ -254,7 +230,7 @@ export default function Sidebar() {
                     style={{
                         position: 'absolute',
                         right: '-14px',
-                        top: '80px',
+                        top: '18px',
                         width: 28,
                         height: 28,
                         borderRadius: '50%',

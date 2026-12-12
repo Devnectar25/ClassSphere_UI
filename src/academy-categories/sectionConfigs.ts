@@ -129,7 +129,7 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     { key: 'price', label: 'Price', placeholder: '₹4,500/mo' },
                     { key: 'capacity', label: 'Max Capacity', type: 'number', placeholder: '20' },
                 ],
-                detailTabs: ['Overview', 'Schedule', 'Athletes', 'Attendance'],
+                detailTabs: ['Overview', 'Schedule', 'Students', 'Attendance'],
             },
             batches: {
                 title: 'Training Sessions',
@@ -141,14 +141,14 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     { key: 'facility', label: 'Facility' },
                     { key: 'day', label: 'Days' },
                     { key: 'time', label: 'Time' },
-                    { key: 'athletes', label: 'Athletes' },
+                    { key: 'athletes', label: 'Students' },
                     { key: 'status', label: 'Status', kind: 'badge' },
                 ],
                 createLabel: 'Add Session',
             },
             students: {
-                title: 'Athletes',
-                subtitle: 'Active athletes, squad placements, memberships & attendance',
+                title: 'Students',
+                subtitle: 'Active students, squad placements, memberships & attendance',
                 columns: [
                     { key: 'name', label: 'Name' },
                     { key: 'age', label: 'Age' },
@@ -159,16 +159,16 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     { key: 'attendance', label: 'Attendance %' },
                     { key: 'feeStatus', label: 'Fee Status', kind: 'badge' },
                 ],
-                createLabel: 'Add Athlete',
+                createLabel: 'Add Student',
                 detailTabs: ['Profile', 'Membership', 'Skill Assessments', 'Invoices'],
             },
             memberships: {
                 title: 'Memberships',
-                subtitle: 'Track active, expiring, expired and paused athlete memberships',
+                subtitle: 'Track active, expiring, expired and paused student memberships',
                 tabs: ['All', 'Active', 'Expiring', 'Expired', 'Paused'],
                 tabField: 'status',
                 columns: [
-                    { key: 'athlete', label: 'Athlete' },
+                    { key: 'athlete', label: 'Student' },
                     { key: 'plan', label: 'Plan' },
                     { key: 'sport', label: 'Sport' },
                     { key: 'start', label: 'Start Date' },
@@ -220,7 +220,7 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                 title: 'Skill Assessments',
                 subtitle: 'Coach ratings (1–5) for footwork, stamina & technique',
                 columns: [
-                    { key: 'athlete', label: 'Athlete' },
+                    { key: 'athlete', label: 'Student' },
                     { key: 'sport', label: 'Sport' },
                     { key: 'footwork', label: 'Footwork (1–5)' },
                     { key: 'stamina', label: 'Stamina (1–5)' },
@@ -238,14 +238,14 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     { key: 'sport', label: 'Sport' },
                     { key: 'date', label: 'Date' },
                     { key: 'venue', label: 'Venue' },
-                    { key: 'participants', label: 'Athletes' },
+                    { key: 'participants', label: 'Students' },
                     { key: 'status', label: 'Status', kind: 'badge' },
                 ],
                 createLabel: 'Add Tournament',
             },
             equipment: {
                 title: 'Equipment Inventory',
-                subtitle: 'Track rackets, balls, nets & gear issued to athletes',
+                subtitle: 'Track rackets, balls, nets & gear issued to students',
                 columns: [
                     { key: 'item', label: 'Item' },
                     { key: 'category', label: 'Category' },
@@ -750,7 +750,7 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
             };
         case 'fees':
             return {
-                title: 'Fees & Plans',
+                title: 'Dues',
                 subtitle: `Pricing tiers & ${category === 'music' ? 'lesson packs' : 'fee plans'} for ${cat.label}`,
                 columns: SHARED_FEE_PLAN_COLS,
                 createLabel: 'Create Plan',
@@ -764,7 +764,7 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
             };
         case 'invoices':
             return {
-                title: 'Invoices & Dues',
+                title: 'Invoice',
                 subtitle: 'Track paid, due & overdue invoices and record payments',
                 tabs: ['All', 'Paid', 'Due', 'Overdue'],
                 tabField: 'status',

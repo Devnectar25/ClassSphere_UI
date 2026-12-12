@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import {
-    RotateCw, Printer, ShieldCheck, AlertCircle,
+    RotateCw, ShieldCheck, AlertCircle,
     FileImage, FileText, Phone, MapPin,
 } from 'lucide-react';
 import { useLabels } from '@/academy-categories/labels';
@@ -464,10 +464,10 @@ export async function renderCardSideToDataUrl(card: StudentIdCardData, side: 'fr
         if (card.branding.signatorySignatureUrl) {
             const sig = await loadImage(card.branding.signatorySignatureUrl);
             if (sig) {
-                const scale = Math.min(180 / sig.width, 52 / sig.height);
+                const scale = Math.min(240 / sig.width, 78 / sig.height);
                 const dw = sig.width * scale;
                 const dh = sig.height * scale;
-                ctx.drawImage(sig, (W - dw) / 2, 744 + (52 - dh) / 2, dw, dh);
+                ctx.drawImage(sig, (W - dw) / 2, 728 + (78 - dh) / 2, dw, dh);
             }
         }
         ctx.strokeStyle = '#94A3B8';
@@ -860,10 +860,10 @@ export default function StudentIdCard({
                                     <img
                                         src={card.branding.signatorySignatureUrl}
                                         alt="Signatory signature"
-                                        className={`max-w-[110px] object-contain mb-0.5 ${compact ? 'h-4' : 'h-6'}`}
+                                        className={`max-w-[165px] object-contain mb-0.5 ${compact ? 'h-7' : 'h-11'}`}
                                     />
                                 )}
-                                <div className="w-32 border-t border-slate-300 pt-0.5">
+                                <div className="w-40 border-t border-slate-300 pt-0.5">
                                     <div className={`font-bold text-slate-900 ${compact ? 'text-[9px]' : 'text-[10px]'}`}>
                                         {card.branding.signatoryName || 'Authorized Signatory'}
                                     </div>
@@ -887,11 +887,12 @@ export default function StudentIdCard({
 
             {/* Card Controls */}
             {showActions ? (
-                <div className="flex flex-wrap items-center justify-center gap-2 w-full">
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-2 mt-1">
                     <button
                         type="button"
                         onClick={() => setSide(s => (s === 'front' ? 'back' : 'front'))}
-                        className="btn-secondary text-xs"
+                        className="btn-secondary text-xs whitespace-nowrap"
+                        style={{ padding: '7px 12px' }}
                     >
                         <RotateCw size={14} />
                         {side === 'front' ? 'View Back Side' : 'View Front Side'}
@@ -900,7 +901,8 @@ export default function StudentIdCard({
                         type="button"
                         disabled={exporting !== null}
                         onClick={() => handleAction('png')}
-                        className="btn-secondary text-xs"
+                        className="btn-secondary text-xs whitespace-nowrap"
+                        style={{ padding: '7px 12px' }}
                     >
                         <FileImage size={14} />
                         {exporting === 'png' ? 'Exporting…' : 'PNG'}
@@ -909,19 +911,11 @@ export default function StudentIdCard({
                         type="button"
                         disabled={exporting !== null}
                         onClick={() => handleAction('pdf')}
-                        className="btn-secondary text-xs"
+                        className="btn-secondary text-xs whitespace-nowrap"
+                        style={{ padding: '7px 12px' }}
                     >
                         <FileText size={14} />
                         {exporting === 'pdf' ? 'Generating…' : 'PDF (CR80)'}
-                    </button>
-                    <button
-                        type="button"
-                        disabled={exporting !== null}
-                        onClick={() => handleAction('print')}
-                        className="btn-primary text-xs"
-                    >
-                        <Printer size={14} />
-                        {exporting === 'print' ? 'Preparing…' : 'Print'}
                     </button>
                 </div>
             ) : compact ? (

@@ -12,6 +12,7 @@ import { useWorkspace } from '@/lib/workspace';
 import CategorySelect from '@/components/CategorySelect';
 import { COURSE_CATALOGUE, getDomainKey, getRecommendedCategories } from '@/lib/academy';
 import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 export interface CourseCompletionPolicy {
     enabled: boolean;
@@ -47,6 +48,7 @@ interface Course {
     code: string;
     category: string;
     level: string | null;
+    ageGroup?: string | null;
     durationMonths: number | null;
     tuitionAmount: number;
     billingPeriod: string;
@@ -85,6 +87,7 @@ const emptyCourse = {
     code: '',
     category: '',
     level: '',
+    ageGroup: '',
     branchId: '',
     startDate: '',
     durationMonths: '12',
@@ -102,6 +105,44 @@ export default function CoursesPage() {
     const searchParams = useSearchParams();
     const branchParam = searchParams.get('branchId');
     const { workspace, currency } = useWorkspace();
+    const { category } = useAcademyCategory();
+    const isSports = category === 'sports';
+
+    const parseSportsList = (cat: string): string[] =>
+        cat ? cat.split(',').map(s => s.trim()).filter(Boolean) : [];
+
+    const syncSportsCategory = <T extends { category: string; subjects: SubjectFeeRow[]; tuitionAmount: string }>(
+        prev: T,
+        nextCategory: string
+    ): T => {
+        if (!isSports) return { ...prev, category: nextCategory };
+        const sports = parseSportsList(nextCategory);
+        const prevMap = new Map(prev.subjects.map(s => [s.name.trim().toLowerCase(), s.feeAmount]));
+        const nextSubjects: SubjectFeeRow[] = sports.map(name => ({
+            name,
+            feeAmount: prevMap.get(name.toLowerCase()) ?? '0',
+        }));
+        const nextTuition = sports.length >= 1
+            ? String(Math.round(nextSubjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0)))
+            : prev.tuitionAmount;
+        return { ...prev, category: nextCategory, subjects: nextSubjects, tuitionAmount: nextTuition };
+    };
+
+    const updateSportFee = <T extends { category: string; subjects: SubjectFeeRow[]; tuitionAmount: string }>(
+        prev: T,
+        sportName: string,
+        feeAmount: string
+    ): T => {
+        const sports = parseSportsList(prev.category);
+        const prevMap = new Map(prev.subjects.map(s => [s.name.trim().toLowerCase(), s.feeAmount]));
+        prevMap.set(sportName.trim().toLowerCase(), feeAmount);
+        const nextSubjects: SubjectFeeRow[] = sports.map(name => ({
+            name,
+            feeAmount: prevMap.get(name.toLowerCase()) ?? '0',
+        }));
+        const total = Math.round(nextSubjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
+        return { ...prev, subjects: nextSubjects, tuitionAmount: String(total) };
+    };
     const { data: courses, error, reload } = useApi<Course[]>('/courses?branchId=all');
     const { data: allBatches } = useApi<BatchItem[]>('/batches?branchId=all');
     const { data: branchesData } = useApi<Array<{ branchId: string; name: string; code?: string }>>('/branches');
@@ -150,6 +191,7 @@ export default function CoursesPage() {
         code: '',
         category: '',
         level: '',
+        ageGroup: '',
         branchId: '',
         startDate: '',
         durationMonths: '12',
@@ -194,10 +236,13 @@ export default function CoursesPage() {
     const L = useLabels();
     const catalogue = COURSE_CATALOGUE[getDomainKey(workspace?.organization.academyType ?? 'Other')] ?? COURSE_CATALOGUE.Other;
     // Categories of this type of academy, then those its courses already use
-    const categories = [...new Set([
-        ...getRecommendedCategories(workspace?.organization.academyType ?? 'Other'),
-        ...(courses ?? []).map(c => c.category?.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b)),
-    ])];
+    const recommendedCategories = getRecommendedCategories(workspace?.organization.academyType ?? 'Other');
+    const categories = isSports
+        ? recommendedCategories
+        : [...new Set([
+            ...recommendedCategories,
+            ...(courses ?? []).map(c => c.category?.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b)),
+        ])];
     const baseSuggestions = L.subjectOptions ?? (catalogue[form.category] ?? []);
     const baseEditSuggestions = L.subjectOptions ?? (catalogue[editForm.category] ?? []);
     const suggestions = baseSuggestions.filter(s => !form.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
@@ -282,7 +327,19 @@ export default function CoursesPage() {
             return;
         }
 
-        const subjectCheck = validateSubjectFees(form.subjects, form.tuitionAmount, form.isActive);
+        const effectiveSubjects = isSports
+            ? (() => {
+                const sports = parseSportsList(form.category);
+                const totalFee = Math.round((Number(form.tuitionAmount) || 0) * 100) / 100;
+                if (sports.length >= 1) {
+                    const feeMap = new Map(form.subjects.map(s => [s.name.trim().toLowerCase(), s.feeAmount]));
+                    return sports.map(name => ({ name, feeAmount: feeMap.get(name.toLowerCase()) ?? '0' }));
+                }
+                return [{ name: form.title.trim() || 'General', feeAmount: String(totalFee) }];
+            })()
+            : form.subjects;
+
+        const subjectCheck = validateSubjectFees(effectiveSubjects, form.tuitionAmount, form.isActive);
         if (!subjectCheck.ok) {
             setMessage(subjectCheck.error);
             return;
@@ -296,6 +353,7 @@ export default function CoursesPage() {
                     subjects: subjectCheck.payload,
                     code: cleanCode,
                     level: form.level ? form.level.trim() : null,
+                    ageGroup: isSports && form.ageGroup.trim() ? form.ageGroup.trim() : null,
                     branchId: form.branchId || null,
                     startDate: form.startDate ? form.startDate : null,
                     isActive: form.isActive,
@@ -323,6 +381,7 @@ export default function CoursesPage() {
             code: course.code,
             category: course.category,
             level: course.level || '',
+            ageGroup: course.ageGroup || '',
             branchId: course.branchId || '',
             startDate: course.startDate ? course.startDate.split('T')[0] : '',
             durationMonths: course.durationMonths ? String(course.durationMonths) : '12',
@@ -357,7 +416,29 @@ export default function CoursesPage() {
             return;
         }
 
-        const subjectCheck = validateSubjectFees(editForm.subjects, editForm.tuitionAmount, editForm.isActive);
+        const totalEditFee = Math.round((Number(editForm.tuitionAmount) || 0) * 100) / 100;
+        let effectiveEditSubjects = editForm.subjects;
+        if (isSports) {
+            const sports = parseSportsList(editForm.category);
+            if (sports.length >= 1) {
+                const feeMap = new Map(editForm.subjects.map(s => [s.name.trim().toLowerCase(), s.feeAmount]));
+                effectiveEditSubjects = sports.map(name => ({ name, feeAmount: feeMap.get(name.toLowerCase()) ?? '0' }));
+            } else if (editForm.subjects.length === 0) {
+                effectiveEditSubjects = [{ name: editForm.title.trim() || 'General', feeAmount: String(totalEditFee) }];
+            } else {
+                const currentAlloc = Math.round(editForm.subjects.reduce((s, x) => s + (Number(x.feeAmount) || 0), 0) * 100) / 100;
+                if (currentAlloc !== totalEditFee) {
+                    const base = Math.floor(totalEditFee / editForm.subjects.length);
+                    const rem = Math.round((totalEditFee - base * editForm.subjects.length) * 100) / 100;
+                    effectiveEditSubjects = editForm.subjects.map((x, idx) => ({
+                        ...x,
+                        feeAmount: String(idx === editForm.subjects.length - 1 ? base + rem : base),
+                    }));
+                }
+            }
+        }
+
+        const subjectCheck = validateSubjectFees(effectiveEditSubjects, editForm.tuitionAmount, editForm.isActive);
         if (!subjectCheck.ok) {
             setMessage(subjectCheck.error);
             return;
@@ -371,6 +452,7 @@ export default function CoursesPage() {
                     subjects: subjectCheck.payload,
                     code: cleanCode,
                     level: editForm.level ? editForm.level.trim() : null,
+                    ageGroup: isSports && editForm.ageGroup.trim() ? editForm.ageGroup.trim() : null,
                     branchId: editForm.branchId || null,
                     startDate: editForm.startDate ? editForm.startDate : null,
                     durationMonths: editForm.durationMonths ? Number(editForm.durationMonths) : null,
@@ -1290,338 +1372,530 @@ export default function CoursesPage() {
             {creating && (
                 <Modal title={form.isActive ? L.coursesCreateButton : `${L.coursesCreateButton} (Draft)`} onClose={() => setCreating(false)} maxWidth="660px">
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
-                            <div>
-                                <label className="cs-label">{L.course} Title</label>
-                                <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
-                            </div>
-                            <div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <label className="cs-label">Code *</label>
-                                    <span style={{ fontSize: '11px', color: form.code.length >= 28 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
-                                        {form.code.length}/30
-                                    </span>
+                        {isSports ? (
+                            <>
+                                {/* 1. Branch */}
+                                <div>
+                                    <label className="cs-label">Branch</label>
+                                    {branchScoped ? (
+                                        <input
+                                            className="cs-input"
+                                            disabled
+                                            value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
+                                            style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
+                                        />
+                                    ) : (
+                                        <select
+                                            className="cs-input"
+                                            value={form.branchId || 'all'}
+                                            onChange={e => setForm({ ...form, branchId: e.target.value === 'all' ? '' : e.target.value })}
+                                        >
+                                            <option value="all">— All Branches —</option>
+                                            {branches.map(b => (
+                                                <option key={b.branchId} value={b.branchId}>
+                                                    {b.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                        {branchScoped ? `${L.course} will be created for your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
+                                    </div>
                                 </div>
-                                <input
-                                    className="cs-input"
-                                    required
-                                    maxLength={30}
-                                    placeholder={L.course === 'Course' ? 'e.g. SCI-10 or 101' : `e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
-                                    value={form.code}
-                                    onChange={e => {
-                                        const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
-                                        setForm({ ...form, code: clean });
-                                    }}
-                                />
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Up to 30 characters (letters & numbers)
-                                </div>
-                            </div>
-                            <div>
-                                <label className="cs-label" htmlFor="course-categories">{L.coursesColCategory}</label>
-                                <CategorySelect id="course-categories" value={form.category} options={categories} onChange={category => setForm(f => ({ ...f, category }))} />
-                            </div>
-                            <div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <label className="cs-label">{L.level}</label>
-                                    <span style={{ fontSize: '11px', color: form.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
-                                        {form.level.length}/50
-                                    </span>
-                                </div>
-                                <input
-                                    className="cs-input"
-                                    maxLength={50}
-                                    list={L.levelOptions ? 'category-level-options' : undefined}
-                                    placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Class 10, Beginner'}
-                                    value={form.level}
-                                    onChange={e => {
-                                        const clean = e.target.value.slice(0, 50);
-                                        setForm({ ...form, level: clean });
-                                    }}
-                                />
-                                {L.levelOptions && (
-                                    <datalist id="category-level-options">
-                                        {L.levelOptions.map(opt => <option key={opt} value={opt} />)}
-                                    </datalist>
-                                )}
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Max 50 characters
-                                </div>
-                            </div>
-                        </div>
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                            <div>
-                                <label className="cs-label">Branch</label>
-                                {branchScoped ? (
-                                    <input
-                                        className="cs-input"
-                                        disabled
-                                        value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
-                                        style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
-                                    />
-                                ) : (
-                                    <select
-                                        className="cs-input"
-                                        value={form.branchId || 'all'}
-                                        onChange={e => setForm({ ...form, branchId: e.target.value === 'all' ? '' : e.target.value })}
-                                    >
-                                        <option value="all">— All Branches —</option>
-                                        {branches.map(b => (
-                                            <option key={b.branchId} value={b.branchId}>
-                                                {b.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                )}
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    {branchScoped ? `${L.course} will be created for your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
-                                </div>
-                            </div>
-                            <div>
-                                <label className="cs-label">Start Date</label>
-                                <input
-                                    type="date"
-                                    className="cs-input"
-                                    value={form.startDate}
-                                    onChange={e => setForm({ ...form, startDate: e.target.value })}
-                                />
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Select the date when this {L.courseLower} starts
-                                </div>
-                            </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 90px', gap: '10px' }}>
-                            <div>
-                                <label className="cs-label">Fee ({currency})</label>
-                                <input className="cs-input" type="number" min="0" required value={form.tuitionAmount} onChange={e => setForm({ ...form, tuitionAmount: e.target.value })} />
-                            </div>
-                            <div>
-                                <label className="cs-label">Billing</label>
-                                <select className="cs-input" value={form.billingPeriod} onChange={e => setForm({ ...form, billingPeriod: e.target.value })}>
-                                    <option value="monthly">Monthly</option>
-                                    <option value="term">Per term</option>
-                                    <option value="annual">Annual</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">Months</label>
-                                <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className="cs-label">Status</label>
-                            <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginTop: '6px' }}>
-                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: form.isActive ? 600 : 400 }}>
-                                    <input
-                                        type="radio"
-                                        name="createCourseStatus"
-                                        checked={form.isActive === true}
-                                        onChange={() => setForm({ ...form, isActive: true })}
-                                    />
-                                    Active
-                                </label>
-                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !form.isActive ? 600 : 400 }}>
-                                    <input
-                                        type="radio"
-                                        name="createCourseStatus"
-                                        checked={form.isActive === false}
-                                        onChange={() => setForm({ ...form, isActive: false })}
-                                    />
-                                    Draft
-                                </label>
-                            </div>
-                        </div>
-                        <SubjectFeeAllocator
-                            subjects={form.subjects}
-                            totalFee={form.tuitionAmount}
-                            currency={currency}
-                            input={subjectInput}
-                            onInputChange={setSubjectInput}
-                            onAdd={addSubject}
-                            onRemove={name => setForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
-                            onFeeChange={(name, feeAmount) => setForm(f => ({
-                                ...f,
-                                subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
-                            }))}
-                            onSetAll={rows => setForm(f => ({ ...f, subjects: rows }))}
-                            suggestions={suggestions}
-                        />
-
-                        {/* Course Completion Settings */}
-                        <div style={{
-                            border: '1px solid var(--cs-border, #e2e8f0)',
-                            borderRadius: '10px',
-                            padding: '14px',
-                            background: 'var(--cs-card-bg, #ffffff)',
-                            marginTop: '4px'
-                        }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <Award size={18} style={{ color: '#4f46e5' }} />
+                                {/* 2. Program Title & Code */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
-                                        <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary, #0f172a)' }}>
-                                            {L.course} Completion Criteria
+                                        <label className="cs-label">{L.course} Title</label>
+                                        <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">Code *</label>
+                                            <span style={{ fontSize: '11px', color: form.code.length >= 28 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {form.code.length}/30
+                                            </span>
                                         </div>
-                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #64748b)' }}>
-                                            Configure automatic eligibility requirements for {L.studentsLower} to graduate
-                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            required
+                                            maxLength={30}
+                                            placeholder={`e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
+                                            value={form.code}
+                                            onChange={e => {
+                                                const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
+                                                setForm({ ...form, code: clean });
+                                            }}
+                                        />
+
                                     </div>
                                 </div>
-                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 500 }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={form.completionPolicy?.enabled ?? true}
-                                        onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, enabled: e.target.checked } }))}
-                                        style={{ width: '16px', height: '16px', accentColor: '#4f46e5', cursor: 'pointer' }}
+
+                                {/* 3. Sports (one or multiple), Skill Level & Age Group */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1fr', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label" htmlFor="course-categories">{L.coursesColCategory}</label>
+                                        <CategorySelect id="course-categories" value={form.category} options={categories} multi showChips={false} onChange={category => setForm(f => syncSportsCategory(f, category))} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">{L.level}</label>
+                                            <span style={{ fontSize: '11px', color: form.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {form.level.length}/50
+                                            </span>
+                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            maxLength={50}
+                                            list={L.levelOptions ? 'category-level-options' : undefined}
+                                            placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Beginner'}
+                                            value={form.level}
+                                            onChange={e => {
+                                                const clean = e.target.value.slice(0, 50);
+                                                setForm({ ...form, level: clean });
+                                            }}
+                                        />
+                                        {L.levelOptions && (
+                                            <datalist id="category-level-options">
+                                                {L.levelOptions.map(opt => <option key={opt} value={opt} />)}
+                                            </datalist>
+                                        )}
+
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">{L.standard}</label>
+                                        <select
+                                            className="cs-input"
+                                            value={form.ageGroup}
+                                            onChange={e => setForm({ ...form, ageGroup: e.target.value })}
+                                        >
+                                            <option value="">Select {L.standard}</option>
+                                            {(L.standardOptions || []).map(opt => (
+                                                <option key={opt} value={opt}>{opt}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                {/* 4. Sport Fee Allocation (when 1 or more sports added) */}
+                                {parseSportsList(form.category).length >= 1 && (
+                                    <SportsFeeAllocator
+                                        sports={parseSportsList(form.category)}
+                                        subjects={form.subjects}
+                                        currency={currency}
+                                        onFeeChange={(sportName, feeAmount) => setForm(f => updateSportFee(f, sportName, feeAmount))}
+                                        onRemove={sportName => setForm(f => syncSportsCategory(f, parseSportsList(f.category).filter(s => s !== sportName).join(', ')))}
                                     />
-                                    <span>Enable Policy</span>
-                                </label>
-                            </div>
+                                )}
 
-                            {(form.completionPolicy?.enabled ?? true) && (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid #f1f5f9' }}>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
-                                        {/* Attendance */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={form.completionPolicy?.checkAttendance ?? true}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAttendance: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                Min Attendance
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <input
-                                                    type="number"
-                                                    min="1"
-                                                    max="100"
-                                                    disabled={!(form.completionPolicy?.checkAttendance ?? true)}
-                                                    value={form.completionPolicy?.minAttendancePct ?? 75}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minAttendancePct: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
-                                            </div>
-                                        </div>
+                                {/* 5. Fee (total of all sports), Billing & Duration */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 110px', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label">Fee ({currency})</label>
+                                        <input
+                                            className="cs-input"
+                                            type="number"
+                                            min="0"
+                                            required
+                                            readOnly={parseSportsList(form.category).length >= 1}
+                                            style={parseSportsList(form.category).length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
+                                            value={form.tuitionAmount}
+                                            onChange={e => setForm({ ...form, tuitionAmount: e.target.value })}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Billing</label>
+                                        <select className="cs-input" value={form.billingPeriod} onChange={e => setForm({ ...form, billingPeriod: e.target.value })}>
+                                            <option value="monthly">Monthly</option>
+                                            <option value="term">Per term</option>
+                                            <option value="annual">Annual</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Duration (Mo)</label>
+                                        <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
+                                    </div>
+                                </div>
 
-                                        {/* Assessments */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={form.completionPolicy?.checkAssessments ?? true}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAssessments: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                {L.course === 'Course' ? 'Required Tests' : `Required ${L.exams}`}
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    max="50"
-                                                    disabled={!(form.completionPolicy?.checkAssessments ?? true)}
-                                                    value={form.completionPolicy?.requiredAssessments ?? 1}
-                                                    onChange={e => setForm(f => ({
-                                                        ...f,
-                                                        completionPolicy: {
-                                                            ...f.completionPolicy,
-                                                            requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
-                                                        },
-                                                    }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px', minWidth: '58px', flex: '1 1 58px', padding: '0 8px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>{L.course === 'Course' ? 'tests' : L.exams.toLowerCase()}</span>
-                                            </div>
-                                        </div>
-
-                                        {/* Passing Marks */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={form.completionPolicy?.checkMarks ?? true}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkMarks: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                {L.course === 'Course' ? 'Passing Marks' : `Passing ${L.marks}`}
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <input
-                                                    type="number"
-                                                    min="1"
-                                                    max="100"
-                                                    disabled={!(form.completionPolicy?.checkMarks ?? true)}
-                                                    value={form.completionPolicy?.minPassingMarks ?? 40}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minPassingMarks: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
-                                            </div>
-                                        </div>
-
-                                        {/* Required Sessions */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={form.completionPolicy?.checkSessions ?? false}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkSessions: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                {L.course === 'Course' ? 'Min Sessions' : `Min ${L.sessions}`}
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    max="500"
-                                                    disabled={!(form.completionPolicy?.checkSessions ?? false)}
-                                                    value={form.completionPolicy?.requiredSessions ?? 0}
-                                                    onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.max(0, Number(e.target.value)) } }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>{L.sessionsLower}</span>
-                                            </div>
+                                {/* 6. Start Date & Status */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label">Start Date</label>
+                                        <input
+                                            type="date"
+                                            className="cs-input"
+                                            value={form.startDate}
+                                            onChange={e => setForm({ ...form, startDate: e.target.value })}
+                                        />
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            Select the date when this {L.courseLower} starts
                                         </div>
                                     </div>
+                                    <div>
+                                        <label className="cs-label">Status</label>
+                                        <div style={{ display: 'flex', gap: '14px', alignItems: 'center', height: '38px' }}>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: form.isActive ? 600 : 400 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="createCourseStatus"
+                                                    checked={form.isActive === true}
+                                                    onChange={() => setForm({ ...form, isActive: true })}
+                                                />
+                                                Active
+                                            </label>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !form.isActive ? 600 : 400 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="createCourseStatus"
+                                                    checked={form.isActive === false}
+                                                    onChange={() => setForm({ ...form, isActive: false })}
+                                                />
+                                                Draft
+                                            </label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+                                    <div>
+                                        <label className="cs-label">{L.course} Title</label>
+                                        <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">Code *</label>
+                                            <span style={{ fontSize: '11px', color: form.code.length >= 28 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {form.code.length}/30
+                                            </span>
+                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            required
+                                            maxLength={30}
+                                            placeholder={L.course === 'Course' ? 'e.g. SCI-10 or 101' : `e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
+                                            value={form.code}
+                                            onChange={e => {
+                                                const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
+                                                setForm({ ...form, code: clean });
+                                            }}
+                                        />
 
-                                    {/* Duration & Approval */}
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', marginTop: '2px', fontSize: '12px', color: '#334155' }}>
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label" htmlFor="course-categories">{L.coursesColCategory}</label>
+                                        <CategorySelect id="course-categories" value={form.category} options={categories} multi={isSports} onChange={category => setForm(f => syncSportsCategory(f, category))} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">{L.level}</label>
+                                            <span style={{ fontSize: '11px', color: form.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {form.level.length}/50
+                                            </span>
+                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            maxLength={50}
+                                            list={L.levelOptions ? 'category-level-options' : undefined}
+                                            placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Class 10, Beginner'}
+                                            value={form.level}
+                                            onChange={e => {
+                                                const clean = e.target.value.slice(0, 50);
+                                                setForm({ ...form, level: clean });
+                                            }}
+                                        />
+                                        {L.levelOptions && (
+                                            <datalist id="category-level-options">
+                                                {L.levelOptions.map(opt => <option key={opt} value={opt} />)}
+                                            </datalist>
+                                        )}
+
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                                    <div>
+                                        <label className="cs-label">Branch</label>
+                                        {branchScoped ? (
                                             <input
-                                                type="checkbox"
-                                                checked={form.completionPolicy?.checkDuration ?? false}
-                                                onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkDuration: e.target.checked } }))}
-                                                style={{ accentColor: '#4f46e5' }}
+                                                className="cs-input"
+                                                disabled
+                                                value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
+                                                style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
                                             />
-                                            <span>Require {L.courseLower} duration ({form.durationMonths || '12'} mo) to elapse</span>
+                                        ) : (
+                                            <select
+                                                className="cs-input"
+                                                value={form.branchId || 'all'}
+                                                onChange={e => setForm({ ...form, branchId: e.target.value === 'all' ? '' : e.target.value })}
+                                            >
+                                                <option value="all">— All Branches —</option>
+                                                {branches.map(b => (
+                                                    <option key={b.branchId} value={b.branchId}>
+                                                        {b.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        )}
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            {branchScoped ? `${L.course} will be created for your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Start Date</label>
+                                        <input
+                                            type="date"
+                                            className="cs-input"
+                                            value={form.startDate}
+                                            onChange={e => setForm({ ...form, startDate: e.target.value })}
+                                        />
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            Select the date when this {L.courseLower} starts
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 90px', gap: '10px' }}>
+                                    <div>
+                                        <label className="cs-label">Fee ({currency})</label>
+                                        <input
+                                            className="cs-input"
+                                            type="number"
+                                            min="0"
+                                            required
+                                            readOnly={isSports && parseSportsList(form.category).length >= 2}
+                                            style={isSports && parseSportsList(form.category).length >= 2 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
+                                            value={form.tuitionAmount}
+                                            onChange={e => setForm({ ...form, tuitionAmount: e.target.value })}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Billing</label>
+                                        <select className="cs-input" value={form.billingPeriod} onChange={e => setForm({ ...form, billingPeriod: e.target.value })}>
+                                            <option value="monthly">Monthly</option>
+                                            <option value="term">Per term</option>
+                                            <option value="annual">Annual</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Months</label>
+                                        <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="cs-label">Status</label>
+                                    <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginTop: '6px' }}>
+                                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: form.isActive ? 600 : 400 }}>
+                                            <input
+                                                type="radio"
+                                                name="createCourseStatus"
+                                                checked={form.isActive === true}
+                                                onChange={() => setForm({ ...form, isActive: true })}
+                                            />
+                                            Active
                                         </label>
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !form.isActive ? 600 : 400 }}>
                                             <input
-                                                type="checkbox"
-                                                checked={form.completionPolicy?.requireApproval ?? true}
-                                                onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requireApproval: e.target.checked } }))}
-                                                style={{ accentColor: '#4f46e5' }}
+                                                type="radio"
+                                                name="createCourseStatus"
+                                                checked={form.isActive === false}
+                                                onChange={() => setForm({ ...form, isActive: false })}
                                             />
-                                            <span>Require {L.teacherLower} / branch manager approval</span>
+                                            Draft
                                         </label>
                                     </div>
                                 </div>
-                            )}
-                        </div>
+                            </>
+                        )}
+                        {!isSports && (
+                            <>
+                                <SubjectFeeAllocator
+                                    subjects={form.subjects}
+                                    totalFee={form.tuitionAmount}
+                                    currency={currency}
+                                    input={subjectInput}
+                                    onInputChange={setSubjectInput}
+                                    onAdd={addSubject}
+                                    onRemove={name => setForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
+                                    onFeeChange={(name, feeAmount) => setForm(f => ({
+                                        ...f,
+                                        subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
+                                    }))}
+                                    onSetAll={rows => setForm(f => ({ ...f, subjects: rows }))}
+                                    suggestions={suggestions}
+                                />
+
+                                {/* Course Completion Settings */}
+                                <div style={{
+                                    border: '1px solid var(--cs-border, #e2e8f0)',
+                                    borderRadius: '10px',
+                                    padding: '14px',
+                                    background: 'var(--cs-card-bg, #ffffff)',
+                                    marginTop: '4px'
+                                }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <Award size={18} style={{ color: '#4f46e5' }} />
+                                            <div>
+                                                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary, #0f172a)' }}>
+                                                    {L.course} Completion Criteria
+                                                </div>
+                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #64748b)' }}>
+                                                    Configure automatic eligibility requirements for {L.studentsLower} to graduate
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 500 }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={form.completionPolicy?.enabled ?? true}
+                                                onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, enabled: e.target.checked } }))}
+                                                style={{ width: '16px', height: '16px', accentColor: '#4f46e5', cursor: 'pointer' }}
+                                            />
+                                            <span>Enable Policy</span>
+                                        </label>
+                                    </div>
+
+                                    {(form.completionPolicy?.enabled ?? true) && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid #f1f5f9' }}>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={form.completionPolicy?.checkAttendance ?? true}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAttendance: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        Min Attendance
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max="100"
+                                                            disabled={!(form.completionPolicy?.checkAttendance ?? true)}
+                                                            value={form.completionPolicy?.minAttendancePct ?? 75}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minAttendancePct: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={form.completionPolicy?.checkAssessments ?? true}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAssessments: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        {L.course === 'Course' ? 'Required Tests' : `Required ${L.exams}`}
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            max="50"
+                                                            disabled={!(form.completionPolicy?.checkAssessments ?? true)}
+                                                            value={form.completionPolicy?.requiredAssessments ?? 1}
+                                                            onChange={e => setForm(f => ({
+                                                                ...f,
+                                                                completionPolicy: {
+                                                                    ...f.completionPolicy,
+                                                                    requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
+                                                                },
+                                                            }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px', minWidth: '58px', flex: '1 1 58px', padding: '0 8px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>{L.course === 'Course' ? 'tests' : L.exams.toLowerCase()}</span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={form.completionPolicy?.checkMarks ?? true}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkMarks: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        Passing Marks
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max="100"
+                                                            disabled={!(form.completionPolicy?.checkMarks ?? true)}
+                                                            value={form.completionPolicy?.minPassingMarks ?? 40}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minPassingMarks: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={form.completionPolicy?.checkSessions ?? false}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkSessions: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        Min Sessions
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            max="500"
+                                                            disabled={!(form.completionPolicy?.checkSessions ?? false)}
+                                                            value={form.completionPolicy?.requiredSessions ?? 0}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.max(0, Number(e.target.value)) } }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>{L.sessionsLower}</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', marginTop: '2px', fontSize: '12px', color: '#334155' }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={form.completionPolicy?.checkDuration ?? false}
+                                                        onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkDuration: e.target.checked } }))}
+                                                        style={{ accentColor: '#4f46e5' }}
+                                                    />
+                                                    <span>Require {L.courseLower} duration ({form.durationMonths || '12'} mo) to elapse</span>
+                                                </label>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={form.completionPolicy?.requireApproval ?? true}
+                                                        onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requireApproval: e.target.checked } }))}
+                                                        style={{ accentColor: '#4f46e5' }}
+                                                    />
+                                                    <span>Require {L.teacherLower} / branch manager approval</span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
 
                         {message && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{message}</div>}
-                        <button className="btn-primary" type="submit" disabled={form.subjects.length === 0} style={{ alignSelf: 'flex-end' }}>
+                        <button className="btn-primary" type="submit" disabled={!isSports && form.subjects.length === 0} style={{ alignSelf: 'flex-end' }}>
                             {form.isActive ? L.coursesCreateButton : `Save Draft ${L.course}`}
                         </button>
                     </form>
@@ -1632,331 +1906,508 @@ export default function CoursesPage() {
             {editingCourse && (
                 <Modal title={`Edit Course: ${editingCourse.title}`} onClose={() => setEditingCourse(null)} maxWidth="660px">
                     <form onSubmit={submitEdit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
-                            <div>
-                                <label className="cs-label">{L.course} Title</label>
-                                <input className="cs-input" required value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
-                            </div>
-                            <div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <label className="cs-label">Code *</label>
-                                    <span style={{ fontSize: '11px', color: editForm.code.length >= 28 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
-                                        {editForm.code.length}/30
-                                    </span>
+                        {isSports ? (
+                            <>
+                                {/* 1. Branch */}
+                                <div>
+                                    <label className="cs-label">Branch</label>
+                                    {branchScoped ? (
+                                        <input
+                                            className="cs-input"
+                                            disabled
+                                            value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
+                                            style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
+                                        />
+                                    ) : (
+                                        <select
+                                            className="cs-input"
+                                            value={editForm.branchId || 'all'}
+                                            onChange={e => setEditForm({ ...editForm, branchId: e.target.value === 'all' ? '' : e.target.value })}
+                                        >
+                                            <option value="all">— All Branches —</option>
+                                            {branches.map(b => (
+                                                <option key={b.branchId} value={b.branchId}>
+                                                    {b.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                        {branchScoped ? 'Course belongs to your assigned branch' : 'Select the branch offering this course, or leave as All Branches'}
+                                    </div>
                                 </div>
-                                <input
-                                    className="cs-input"
-                                    required
-                                    maxLength={30}
-                                    placeholder={L.course === 'Course' ? 'e.g. SCI-10 or 101' : `e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
-                                    value={editForm.code}
-                                    onChange={e => {
-                                        const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
-                                        setEditForm({ ...editForm, code: clean });
-                                    }}
-                                />
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Up to 30 characters (letters & numbers)
-                                </div>
-                            </div>
-                            <div>
-                                <label className="cs-label" htmlFor="edit-course-categories">{L.coursesColCategory}</label>
-                                <CategorySelect id="edit-course-categories" value={editForm.category} options={categories} onChange={category => setEditForm(f => ({ ...f, category }))} />
-                            </div>
-                            <div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <label className="cs-label">{L.level}</label>
-                                    <span style={{ fontSize: '11px', color: editForm.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
-                                        {editForm.level.length}/50
-                                    </span>
-                                </div>
-                                <input
-                                    className="cs-input"
-                                    maxLength={50}
-                                    list={L.levelOptions ? 'category-level-options' : undefined}
-                                    placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Class 10, Beginner'}
-                                    value={editForm.level}
-                                    onChange={e => {
-                                        const clean = e.target.value.slice(0, 50);
-                                        setEditForm({ ...editForm, level: clean });
-                                    }}
-                                />
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Max 50 characters
-                                </div>
-                            </div>
-                        </div>
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                            <div>
-                                <label className="cs-label">Branch</label>
-                                {branchScoped ? (
-                                    <input
-                                        className="cs-input"
-                                        disabled
-                                        value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
-                                        style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
-                                    />
-                                ) : (
-                                    <select
-                                        className="cs-input"
-                                        value={editForm.branchId || 'all'}
-                                        onChange={e => setEditForm({ ...editForm, branchId: e.target.value === 'all' ? '' : e.target.value })}
-                                    >
-                                        <option value="all">— All Branches —</option>
-                                        {branches.map(b => (
-                                            <option key={b.branchId} value={b.branchId}>
-                                                {b.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                )}
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    {branchScoped ? 'Course belongs to your assigned branch' : 'Select the branch offering this course, or leave as All Branches'}
-                                </div>
-                            </div>
-                            <div>
-                                <label className="cs-label">Start Date</label>
-                                <input
-                                    type="date"
-                                    className="cs-input"
-                                    value={editForm.startDate}
-                                    onChange={e => setEditForm({ ...editForm, startDate: e.target.value })}
-                                />
-                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                    Date when this course is scheduled to start
-                                </div>
-                            </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 90px', gap: '10px' }}>
-                            <div>
-                                <label className="cs-label">Fee ({currency})</label>
-                                <input className="cs-input" type="number" min="0" required value={editForm.tuitionAmount} onChange={e => setEditForm({ ...editForm, tuitionAmount: e.target.value })} />
-                            </div>
-                            <div>
-                                <label className="cs-label">Billing</label>
-                                <select className="cs-input" value={editForm.billingPeriod} onChange={e => setEditForm({ ...editForm, billingPeriod: e.target.value })}>
-                                    <option value="monthly">Monthly</option>
-                                    <option value="term">Per term</option>
-                                    <option value="annual">Annual</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">Months</label>
-                                <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className="cs-label">Status</label>
-                            <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginTop: '6px' }}>
-                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: editForm.isActive ? 600 : 400 }}>
-                                    <input
-                                        type="radio"
-                                        name="courseStatus"
-                                        checked={editForm.isActive === true}
-                                        onChange={() => setEditForm({ ...editForm, isActive: true })}
-                                    />
-                                    Active
-                                </label>
-                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !editForm.isActive ? 600 : 400 }}>
-                                    <input
-                                        type="radio"
-                                        name="courseStatus"
-                                        checked={editForm.isActive === false}
-                                        onChange={() => setEditForm({ ...editForm, isActive: false })}
-                                    />
-                                    Draft
-                                </label>
-                            </div>
-                        </div>
-
-                        <SubjectFeeAllocator
-                            subjects={editForm.subjects}
-                            totalFee={editForm.tuitionAmount}
-                            currency={currency}
-                            input={editSubjectInput}
-                            onInputChange={setEditSubjectInput}
-                            onAdd={addEditSubject}
-                            onRemove={name => setEditForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
-                            onFeeChange={(name, feeAmount) => setEditForm(f => ({
-                                ...f,
-                                subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
-                            }))}
-                            onSetAll={rows => setEditForm(f => ({ ...f, subjects: rows }))}
-                            suggestions={editSuggestions}
-                        />
-
-                        {/* Course Completion Settings */}
-                        <div style={{
-                            border: '1px solid var(--cs-border, #e2e8f0)',
-                            borderRadius: '10px',
-                            padding: '14px',
-                            background: 'var(--cs-card-bg, #ffffff)',
-                            marginTop: '4px'
-                        }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <Award size={18} style={{ color: '#4f46e5' }} />
+                                {/* 2. Program Title & Code */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
-                                        <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary, #0f172a)' }}>
-                                            {L.course} Completion Criteria
+                                        <label className="cs-label">{L.course} Title</label>
+                                        <input className="cs-input" required value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">Code *</label>
+                                            <span style={{ fontSize: '11px', color: editForm.code.length >= 28 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {editForm.code.length}/30
+                                            </span>
                                         </div>
-                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #64748b)' }}>
-                                            Configure automatic eligibility requirements for {L.studentsLower} to graduate
-                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            required
+                                            maxLength={30}
+                                            placeholder={`e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
+                                            value={editForm.code}
+                                            onChange={e => {
+                                                const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
+                                                setEditForm({ ...editForm, code: clean });
+                                            }}
+                                        />
                                     </div>
                                 </div>
-                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 500 }}>
-                                    <input
-                                        type="checkbox"
-                                        checked={editForm.completionPolicy?.enabled ?? true}
-                                        onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, enabled: e.target.checked } }))}
-                                        style={{ width: '16px', height: '16px', accentColor: '#4f46e5', cursor: 'pointer' }}
+
+                                {/* 3. Sports (one or multiple), Skill Level & Age Group */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1fr', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label" htmlFor="edit-course-categories">{L.coursesColCategory}</label>
+                                        <CategorySelect id="edit-course-categories" value={editForm.category} options={categories} multi showChips={false} onChange={category => setEditForm(f => syncSportsCategory(f, category))} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">{L.level}</label>
+                                            <span style={{ fontSize: '11px', color: editForm.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {editForm.level.length}/50
+                                            </span>
+                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            maxLength={50}
+                                            list={L.levelOptions ? 'category-level-options' : undefined}
+                                            placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Beginner'}
+                                            value={editForm.level}
+                                            onChange={e => {
+                                                const clean = e.target.value.slice(0, 50);
+                                                setEditForm({ ...editForm, level: clean });
+                                            }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">{L.standard}</label>
+                                        <select
+                                            className="cs-input"
+                                            value={editForm.ageGroup}
+                                            onChange={e => setEditForm({ ...editForm, ageGroup: e.target.value })}
+                                        >
+                                            <option value="">Select {L.standard}</option>
+                                            {(L.standardOptions || []).map(opt => (
+                                                <option key={opt} value={opt}>{opt}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                {/* 4. Sport Fee Allocation (when 1 or more sports added) */}
+                                {parseSportsList(editForm.category).length >= 1 && (
+                                    <SportsFeeAllocator
+                                        sports={parseSportsList(editForm.category)}
+                                        subjects={editForm.subjects}
+                                        currency={currency}
+                                        onFeeChange={(sportName, feeAmount) => setEditForm(f => updateSportFee(f, sportName, feeAmount))}
+                                        onRemove={sportName => setEditForm(f => syncSportsCategory(f, parseSportsList(f.category).filter(s => s !== sportName).join(', ')))}
                                     />
-                                    <span>Enable Policy</span>
-                                </label>
-                            </div>
+                                )}
 
-                            {(editForm.completionPolicy?.enabled ?? true) && (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid #f1f5f9' }}>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
-                                        {/* Attendance */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={editForm.completionPolicy?.checkAttendance ?? true}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAttendance: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                Min Attendance
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <input
-                                                    type="number"
-                                                    min="1"
-                                                    max="100"
-                                                    disabled={!(editForm.completionPolicy?.checkAttendance ?? true)}
-                                                    value={editForm.completionPolicy?.minAttendancePct ?? 75}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minAttendancePct: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
-                                            </div>
-                                        </div>
+                                {/* 5. Fee (total of all sports), Billing & Duration */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 110px', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label">Fee ({currency})</label>
+                                        <input
+                                            className="cs-input"
+                                            type="number"
+                                            min="0"
+                                            required
+                                            readOnly={parseSportsList(editForm.category).length >= 1}
+                                            style={parseSportsList(editForm.category).length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
+                                            value={editForm.tuitionAmount}
+                                            onChange={e => setEditForm({ ...editForm, tuitionAmount: e.target.value })}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Billing</label>
+                                        <select className="cs-input" value={editForm.billingPeriod} onChange={e => setEditForm({ ...editForm, billingPeriod: e.target.value })}>
+                                            <option value="monthly">Monthly</option>
+                                            <option value="term">Per term</option>
+                                            <option value="annual">Annual</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Duration (Mo)</label>
+                                        <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
+                                    </div>
+                                </div>
 
-                                        {/* Assessments */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={editForm.completionPolicy?.checkAssessments ?? true}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAssessments: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                {L.course === 'Course' ? 'Required Tests' : `Required ${L.exams}`}
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    max="50"
-                                                    disabled={!(editForm.completionPolicy?.checkAssessments ?? true)}
-                                                    value={editForm.completionPolicy?.requiredAssessments ?? 1}
-                                                    onChange={e => setEditForm(f => ({
-                                                        ...f,
-                                                        completionPolicy: {
-                                                            ...f.completionPolicy,
-                                                            requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
-                                                        },
-                                                    }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px', minWidth: '58px', flex: '1 1 58px', padding: '0 8px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>{L.course === 'Course' ? 'tests' : L.exams.toLowerCase()}</span>
-                                            </div>
-                                        </div>
-
-                                        {/* Passing Marks */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={editForm.completionPolicy?.checkMarks ?? true}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkMarks: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                Passing Marks
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <input
-                                                    type="number"
-                                                    min="1"
-                                                    max="100"
-                                                    disabled={!(editForm.completionPolicy?.checkMarks ?? true)}
-                                                    value={editForm.completionPolicy?.minPassingMarks ?? 40}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minPassingMarks: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
-                                            </div>
-                                        </div>
-
-                                        {/* Required Sessions */}
-                                        <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={editForm.completionPolicy?.checkSessions ?? false}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkSessions: e.target.checked } }))}
-                                                    style={{ accentColor: '#4f46e5' }}
-                                                />
-                                                Min Sessions
-                                            </label>
-                                            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    max="500"
-                                                    disabled={!(editForm.completionPolicy?.checkSessions ?? false)}
-                                                    value={editForm.completionPolicy?.requiredSessions ?? 0}
-                                                    onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.max(0, Number(e.target.value)) } }))}
-                                                    className="cs-input"
-                                                    style={{ height: '30px', fontSize: '12px' }}
-                                                />
-                                                <span style={{ fontSize: '12px', color: '#64748b' }}>classes</span>
-                                            </div>
+                                {/* 6. Start Date & Status */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label">Start Date</label>
+                                        <input
+                                            type="date"
+                                            className="cs-input"
+                                            value={editForm.startDate}
+                                            onChange={e => setEditForm({ ...editForm, startDate: e.target.value })}
+                                        />
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            Date when this course is scheduled to start
                                         </div>
                                     </div>
+                                    <div>
+                                        <label className="cs-label">Status</label>
+                                        <div style={{ display: 'flex', gap: '14px', alignItems: 'center', height: '38px' }}>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: editForm.isActive ? 600 : 400 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="editCourseStatus"
+                                                    checked={editForm.isActive === true}
+                                                    onChange={() => setEditForm({ ...editForm, isActive: true })}
+                                                />
+                                                Active
+                                            </label>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !editForm.isActive ? 600 : 400 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="editCourseStatus"
+                                                    checked={editForm.isActive === false}
+                                                    onChange={() => setEditForm({ ...editForm, isActive: false })}
+                                                />
+                                                Draft
+                                            </label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+                                    <div>
+                                        <label className="cs-label">{L.course} Title</label>
+                                        <input className="cs-input" required value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">Code *</label>
+                                            <span style={{ fontSize: '11px', color: editForm.code.length >= 28 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {editForm.code.length}/30
+                                            </span>
+                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            required
+                                            maxLength={30}
+                                            placeholder={L.course === 'Course' ? 'e.g. SCI-10 or 101' : `e.g. ${L.subject.slice(0, 3).toUpperCase()}-01 or 101`}
+                                            value={editForm.code}
+                                            onChange={e => {
+                                                const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_\-\.\/]/g, '').slice(0, 30);
+                                                setEditForm({ ...editForm, code: clean });
+                                            }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="cs-label" htmlFor="edit-course-categories">{L.coursesColCategory}</label>
+                                        <CategorySelect id="edit-course-categories" value={editForm.category} options={categories} onChange={category => setEditForm(f => ({ ...f, category }))} />
+                                    </div>
+                                    <div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                            <label className="cs-label">{L.level}</label>
+                                            <span style={{ fontSize: '11px', color: editForm.level.length >= 45 ? 'var(--cs-warning)' : 'var(--cs-text-muted)' }}>
+                                                {editForm.level.length}/50
+                                            </span>
+                                        </div>
+                                        <input
+                                            className="cs-input"
+                                            maxLength={50}
+                                            list={L.levelOptions ? 'category-level-options' : undefined}
+                                            placeholder={L.levelOptions ? `e.g. ${L.levelOptions.slice(0, 2).join(', ')}` : 'e.g. Class 10, Beginner'}
+                                            value={editForm.level}
+                                            onChange={e => {
+                                                const clean = e.target.value.slice(0, 50);
+                                                setEditForm({ ...editForm, level: clean });
+                                            }}
+                                        />
+                                    </div>
+                                </div>
 
-                                    {/* Duration & Approval */}
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', marginTop: '2px', fontSize: '12px', color: '#334155' }}>
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                                    <div>
+                                        <label className="cs-label">Branch</label>
+                                        {branchScoped ? (
                                             <input
-                                                type="checkbox"
-                                                checked={editForm.completionPolicy?.checkDuration ?? false}
-                                                onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkDuration: e.target.checked } }))}
-                                                style={{ accentColor: '#4f46e5' }}
+                                                className="cs-input"
+                                                disabled
+                                                value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
+                                                style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
                                             />
-                                            <span>Require course duration ({editForm.durationMonths || '12'} mo) to elapse</span>
+                                        ) : (
+                                            <select
+                                                className="cs-input"
+                                                value={editForm.branchId || 'all'}
+                                                onChange={e => setEditForm({ ...editForm, branchId: e.target.value === 'all' ? '' : e.target.value })}
+                                            >
+                                                <option value="all">— All Branches —</option>
+                                                {branches.map(b => (
+                                                    <option key={b.branchId} value={b.branchId}>
+                                                        {b.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        )}
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            {branchScoped ? 'Course belongs to your assigned branch' : 'Select the branch offering this course, or leave as All Branches'}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Start Date</label>
+                                        <input
+                                            type="date"
+                                            className="cs-input"
+                                            value={editForm.startDate}
+                                            onChange={e => setEditForm({ ...editForm, startDate: e.target.value })}
+                                        />
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            Date when this course is scheduled to start
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 90px', gap: '10px' }}>
+                                    <div>
+                                        <label className="cs-label">Fee ({currency})</label>
+                                        <input
+                                            className="cs-input"
+                                            type="number"
+                                            min="0"
+                                            required
+                                            value={editForm.tuitionAmount}
+                                            onChange={e => setEditForm({ ...editForm, tuitionAmount: e.target.value })}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Billing</label>
+                                        <select className="cs-input" value={editForm.billingPeriod} onChange={e => setEditForm({ ...editForm, billingPeriod: e.target.value })}>
+                                            <option value="monthly">Monthly</option>
+                                            <option value="term">Per term</option>
+                                            <option value="annual">Annual</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Months</label>
+                                        <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="cs-label">Status</label>
+                                    <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginTop: '6px' }}>
+                                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: editForm.isActive ? 600 : 400 }}>
+                                            <input
+                                                type="radio"
+                                                name="courseStatus"
+                                                checked={editForm.isActive === true}
+                                                onChange={() => setEditForm({ ...editForm, isActive: true })}
+                                            />
+                                            Active
                                         </label>
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !editForm.isActive ? 600 : 400 }}>
                                             <input
-                                                type="checkbox"
-                                                checked={editForm.completionPolicy?.requireApproval ?? true}
-                                                onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requireApproval: e.target.checked } }))}
-                                                style={{ accentColor: '#4f46e5' }}
+                                                type="radio"
+                                                name="courseStatus"
+                                                checked={editForm.isActive === false}
+                                                onChange={() => setEditForm({ ...editForm, isActive: false })}
                                             />
-                                            <span>Require teacher / branch manager approval</span>
+                                            Draft
                                         </label>
                                     </div>
                                 </div>
-                            )}
-                        </div>
+
+                                <SubjectFeeAllocator
+                                    subjects={editForm.subjects}
+                                    totalFee={editForm.tuitionAmount}
+                                    currency={currency}
+                                    input={editSubjectInput}
+                                    onInputChange={setEditSubjectInput}
+                                    onAdd={addEditSubject}
+                                    onRemove={name => setEditForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
+                                    onFeeChange={(name, feeAmount) => setEditForm(f => ({
+                                        ...f,
+                                        subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
+                                    }))}
+                                    onSetAll={rows => setEditForm(f => ({ ...f, subjects: rows }))}
+                                    suggestions={editSuggestions}
+                                />
+
+                                {/* Course Completion Settings */}
+                                <div style={{
+                                    border: '1px solid var(--cs-border, #e2e8f0)',
+                                    borderRadius: '10px',
+                                    padding: '14px',
+                                    background: 'var(--cs-card-bg, #ffffff)',
+                                    marginTop: '4px'
+                                }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <Award size={18} style={{ color: '#4f46e5' }} />
+                                            <div>
+                                                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary, #0f172a)' }}>
+                                                    {L.course} Completion Criteria
+                                                </div>
+                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted, #64748b)' }}>
+                                                    Configure automatic eligibility requirements for {L.studentsLower} to graduate
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 500 }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={editForm.completionPolicy?.enabled ?? true}
+                                                onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, enabled: e.target.checked } }))}
+                                                style={{ width: '16px', height: '16px', accentColor: '#4f46e5', cursor: 'pointer' }}
+                                            />
+                                            <span>Enable Policy</span>
+                                        </label>
+                                    </div>
+
+                                    {(editForm.completionPolicy?.enabled ?? true) && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px solid #f1f5f9' }}>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={editForm.completionPolicy?.checkAttendance ?? true}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAttendance: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        Min Attendance
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max="100"
+                                                            disabled={!(editForm.completionPolicy?.checkAttendance ?? true)}
+                                                            value={editForm.completionPolicy?.minAttendancePct ?? 75}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minAttendancePct: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={editForm.completionPolicy?.checkAssessments ?? true}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkAssessments: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        {L.course === 'Course' ? 'Required Tests' : `Required ${L.exams}`}
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            max="50"
+                                                            disabled={!(editForm.completionPolicy?.checkAssessments ?? true)}
+                                                            value={editForm.completionPolicy?.requiredAssessments ?? 1}
+                                                            onChange={e => setEditForm(f => ({
+                                                                ...f,
+                                                                completionPolicy: {
+                                                                    ...f.completionPolicy,
+                                                                    requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
+                                                                },
+                                                            }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px', minWidth: '58px', flex: '1 1 58px', padding: '0 8px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>{L.course === 'Course' ? 'tests' : L.exams.toLowerCase()}</span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={editForm.completionPolicy?.checkMarks ?? true}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkMarks: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        Passing Marks
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max="100"
+                                                            disabled={!(editForm.completionPolicy?.checkMarks ?? true)}
+                                                            value={editForm.completionPolicy?.minPassingMarks ?? 40}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, minPassingMarks: Math.max(1, Math.min(100, Number(e.target.value))) } }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>%</span>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={editForm.completionPolicy?.checkSessions ?? false}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkSessions: e.target.checked } }))}
+                                                            style={{ accentColor: '#4f46e5' }}
+                                                        />
+                                                        Min Sessions
+                                                    </label>
+                                                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            max="500"
+                                                            disabled={!(editForm.completionPolicy?.checkSessions ?? false)}
+                                                            value={editForm.completionPolicy?.requiredSessions ?? 0}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.max(0, Number(e.target.value)) } }))}
+                                                            className="cs-input"
+                                                            style={{ height: '30px', fontSize: '12px' }}
+                                                        />
+                                                        <span style={{ fontSize: '12px', color: '#64748b' }}>classes</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', marginTop: '2px', fontSize: '12px', color: '#334155' }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={editForm.completionPolicy?.checkDuration ?? false}
+                                                        onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkDuration: e.target.checked } }))}
+                                                        style={{ accentColor: '#4f46e5' }}
+                                                    />
+                                                    <span>Require course duration ({editForm.durationMonths || '12'} mo) to elapse</span>
+                                                </label>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={editForm.completionPolicy?.requireApproval ?? true}
+                                                        onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requireApproval: e.target.checked } }))}
+                                                        style={{ accentColor: '#4f46e5' }}
+                                                    />
+                                                    <span>Require teacher / branch manager approval</span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
 
                         {message && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{message}</div>}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', flexWrap: 'wrap', gap: '8px' }}>
@@ -1988,140 +2439,143 @@ export default function CoursesPage() {
                             </button>
                             <div style={{ display: 'flex', gap: '8px' }}>
                                 <button className="btn-secondary" type="button" onClick={() => setEditingCourse(null)}>Cancel</button>
-                                <button className="btn-primary" type="submit" disabled={editForm.subjects.length === 0}>Save Changes</button>
+                                <button className="btn-primary" type="submit" disabled={!isSports && editForm.subjects.length === 0}>Save Changes</button>
                             </div>
                         </div>
                     </form>
                 </Modal>
             )}
 
+
             {/* Delete Course Confirmation Modal */}
-            {deletingCourse && (
-                <Modal title={`Delete ${L.course}`} onClose={() => { if (!deleteLoading) setDeletingCourse(null); }} maxWidth="480px">
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px' }}>
-                            <div style={{
-                                width: '44px',
-                                height: '44px',
-                                borderRadius: '12px',
-                                background: 'rgba(239, 68, 68, 0.1)',
-                                border: '1px solid rgba(239, 68, 68, 0.25)',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                color: '#EF4444',
-                                flexShrink: 0
-                            }}>
-                                <Trash2 size={22} />
-                            </div>
-                            <div>
-                                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                                    Delete {deletingCourse.title}?
-                                </h3>
-                                <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--cs-text-muted)', lineHeight: 1.5 }}>
-                                    Are you sure you want to permanently delete this {deletingCourse.isActive ? 'active' : 'draft'} {L.courseLower} (<code>{deletingCourse.code}</code>)? This action cannot be undone.
-                                </p>
-                            </div>
-                        </div>
-
-                        {/* Course summary pill */}
-                        <div style={{
-                            padding: '12px 14px',
-                            background: 'var(--cs-surface-2)',
-                            borderRadius: '10px',
-                            border: '1px solid var(--cs-border)',
-                            fontSize: '13px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '6px'
-                        }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: 'var(--cs-text-muted)' }}>Status:</span>
-                                <span className={`badge ${deletingCourse.isActive ? 'badge-success' : 'badge-secondary'}`}>
-                                    {deletingCourse.isActive ? 'Active' : 'Draft'}
-                                </span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: 'var(--cs-text-muted)' }}>Category:</span>
-                                <strong style={{ color: 'var(--cs-text-primary)' }}>{deletingCourse.category}</strong>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: 'var(--cs-text-muted)' }}>Associated Batches:</span>
-                                <strong style={{ color: deletingCourse.batchCount > 0 ? '#EF4444' : 'var(--cs-text-primary)' }}>
-                                    {deletingCourse.batchCount} batch(es)
-                                </strong>
-                            </div>
-                        </div>
-
-                        {/* Warning if batches exist */}
-                        {deletingCourse.batchCount > 0 && (
-                            <div style={{
-                                padding: '10px 12px',
-                                background: '#FFFBEB',
-                                border: '1px solid #FCD34D',
-                                borderRadius: '8px',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px',
-                                color: '#92400E',
-                                fontSize: '12px',
-                                lineHeight: 1.4
-                            }}>
-                                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-                                <span>
-                                    This course currently has <strong>{deletingCourse.batchCount} active batch(es)</strong> assigned. Please reassign or delete those batches first, or set this course status to <strong>Draft</strong>.
-                                </span>
-                            </div>
-                        )}
-
-                        {deleteError && (
-                            <div style={{
-                                padding: '10px 12px',
-                                background: '#FEF2F2',
-                                border: '1px solid #FCA5A5',
-                                borderRadius: '8px',
-                                color: '#991B1B',
-                                fontSize: '12px',
-                                lineHeight: 1.4
-                            }}>
-                                {deleteError}
-                            </div>
-                        )}
-
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--cs-border)' }}>
-                            <button
-                                type="button"
-                                className="btn-secondary"
-                                onClick={() => setDeletingCourse(null)}
-                                disabled={deleteLoading}
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                type="button"
-                                onClick={confirmDelete}
-                                disabled={deleteLoading || deletingCourse.batchCount > 0}
-                                style={{
-                                    background: deletingCourse.batchCount > 0 ? '#9CA3AF' : '#EF4444',
-                                    color: '#FFFFFF',
-                                    border: 'none',
-                                    padding: '8px 16px',
-                                    borderRadius: '8px',
-                                    fontWeight: 600,
-                                    fontSize: '13px',
-                                    cursor: deletingCourse.batchCount > 0 || deleteLoading ? 'not-allowed' : 'pointer',
-                                    display: 'inline-flex',
+            {
+                deletingCourse && (
+                    <Modal title={`Delete ${L.course}`} onClose={() => { if (!deleteLoading) setDeletingCourse(null); }} maxWidth="480px">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px' }}>
+                                <div style={{
+                                    width: '44px',
+                                    height: '44px',
+                                    borderRadius: '12px',
+                                    background: 'rgba(239, 68, 68, 0.1)',
+                                    border: '1px solid rgba(239, 68, 68, 0.25)',
+                                    display: 'flex',
                                     alignItems: 'center',
-                                    gap: '6px'
-                                }}
-                            >
-                                <Trash2 size={14} />
-                                {deleteLoading ? 'Deleting...' : 'Delete Course'}
-                            </button>
+                                    justifyContent: 'center',
+                                    color: '#EF4444',
+                                    flexShrink: 0
+                                }}>
+                                    <Trash2 size={22} />
+                                </div>
+                                <div>
+                                    <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                                        Delete {deletingCourse.title}?
+                                    </h3>
+                                    <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--cs-text-muted)', lineHeight: 1.5 }}>
+                                        Are you sure you want to permanently delete this {deletingCourse.isActive ? 'active' : 'draft'} {L.courseLower} (<code>{deletingCourse.code}</code>)? This action cannot be undone.
+                                    </p>
+                                </div>
+                            </div>
+
+                            {/* Course summary pill */}
+                            <div style={{
+                                padding: '12px 14px',
+                                background: 'var(--cs-surface-2)',
+                                borderRadius: '10px',
+                                border: '1px solid var(--cs-border)',
+                                fontSize: '13px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '6px'
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ color: 'var(--cs-text-muted)' }}>Status:</span>
+                                    <span className={`badge ${deletingCourse.isActive ? 'badge-success' : 'badge-secondary'}`}>
+                                        {deletingCourse.isActive ? 'Active' : 'Draft'}
+                                    </span>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ color: 'var(--cs-text-muted)' }}>Category:</span>
+                                    <strong style={{ color: 'var(--cs-text-primary)' }}>{deletingCourse.category}</strong>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ color: 'var(--cs-text-muted)' }}>Associated Batches:</span>
+                                    <strong style={{ color: deletingCourse.batchCount > 0 ? '#EF4444' : 'var(--cs-text-primary)' }}>
+                                        {deletingCourse.batchCount} batch(es)
+                                    </strong>
+                                </div>
+                            </div>
+
+                            {/* Warning if batches exist */}
+                            {deletingCourse.batchCount > 0 && (
+                                <div style={{
+                                    padding: '10px 12px',
+                                    background: '#FFFBEB',
+                                    border: '1px solid #FCD34D',
+                                    borderRadius: '8px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    color: '#92400E',
+                                    fontSize: '12px',
+                                    lineHeight: 1.4
+                                }}>
+                                    <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                                    <span>
+                                        This course currently has <strong>{deletingCourse.batchCount} active batch(es)</strong> assigned. Please reassign or delete those batches first, or set this course status to <strong>Draft</strong>.
+                                    </span>
+                                </div>
+                            )}
+
+                            {deleteError && (
+                                <div style={{
+                                    padding: '10px 12px',
+                                    background: '#FEF2F2',
+                                    border: '1px solid #FCA5A5',
+                                    borderRadius: '8px',
+                                    color: '#991B1B',
+                                    fontSize: '12px',
+                                    lineHeight: 1.4
+                                }}>
+                                    {deleteError}
+                                </div>
+                            )}
+
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--cs-border)' }}>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => setDeletingCourse(null)}
+                                    disabled={deleteLoading}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={confirmDelete}
+                                    disabled={deleteLoading || deletingCourse.batchCount > 0}
+                                    style={{
+                                        background: deletingCourse.batchCount > 0 ? '#9CA3AF' : '#EF4444',
+                                        color: '#FFFFFF',
+                                        border: 'none',
+                                        padding: '8px 16px',
+                                        borderRadius: '8px',
+                                        fontWeight: 600,
+                                        fontSize: '13px',
+                                        cursor: deletingCourse.batchCount > 0 || deleteLoading ? 'not-allowed' : 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px'
+                                    }}
+                                >
+                                    <Trash2 size={14} />
+                                    {deleteLoading ? 'Deleting...' : 'Delete Course'}
+                                </button>
+                            </div>
                         </div>
-                    </div>
-                </Modal>
-            )}
+                    </Modal>
+                )
+            }
         </>
     );
 }
@@ -2290,6 +2744,85 @@ function SubjectFeeAllocator({
                     ))}
                 </div>
             )}
+        </div>
+    );
+}
+
+/** Per-sport fee allocation for multi-sport programs; total auto-syncs to the program Fee field. */
+function SportsFeeAllocator({
+    sports,
+    subjects,
+    currency,
+    onFeeChange,
+    onRemove,
+}: {
+    sports: string[];
+    subjects: SubjectFeeRow[];
+    currency: string;
+    onFeeChange: (sportName: string, feeAmount: string) => void;
+    onRemove: (sportName: string) => void;
+}) {
+    const feeMap = new Map(subjects.map(s => [s.name.trim().toLowerCase(), s.feeAmount]));
+    const total = Math.round(sports.reduce((sum, name) => sum + (Number(feeMap.get(name.toLowerCase())) || 0), 0));
+
+    return (
+        <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px', background: 'var(--cs-surface-2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px' }}>
+                <label className="cs-label" style={{ marginBottom: 0 }}>Sport Fee Allocation</label>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cs-primary, #4F46E5)' }}>
+                    Total: {formatMoney(total, currency)}
+                </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {sports.map(name => {
+                    const rawVal = feeMap.get(name.toLowerCase()) ?? '';
+                    return (
+                        <div
+                            key={name}
+                            style={{
+                                display: 'grid',
+                                gridTemplateColumns: '1fr 140px 28px',
+                                gap: '8px',
+                                alignItems: 'center',
+                                background: 'var(--cs-surface)',
+                                padding: '6px 10px',
+                                borderRadius: '8px',
+                                border: '1px solid var(--cs-border)',
+                            }}
+                        >
+                            <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--cs-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {name}
+                            </span>
+                            <input
+                                className="cs-input"
+                                type="number"
+                                min="0"
+                                step="1"
+                                aria-label={`Fee for ${name}`}
+                                placeholder="0"
+                                value={rawVal === '' || rawVal === '0' ? '' : String(Math.trunc(Number(rawVal) || 0))}
+                                onKeyDown={e => {
+                                    if (['.', ',', '-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                                }}
+                                onChange={e => {
+                                    const digits = e.target.value.replace(/\D/g, '');
+                                    onFeeChange(name, digits === '' ? '0' : String(parseInt(digits, 10)));
+                                }}
+                                style={{ height: '32px', fontSize: '12.5px', textAlign: 'right' }}
+                            />
+                            <button
+                                type="button"
+                                className="btn-ghost"
+                                onClick={() => onRemove(name)}
+                                aria-label={`Remove ${name}`}
+                                style={{ padding: '4px', color: 'var(--cs-text-muted)' }}
+                            >
+                                <X size={13} />
+                            </button>
+                        </div>
+                    );
+                })}
+            </div>
         </div>
     );
 }
