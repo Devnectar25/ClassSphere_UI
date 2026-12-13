@@ -246,7 +246,7 @@ const PAGE_ACCESS_SECTIONS: PageSection[] = [
         section: 'Finance & Billing',
         items: [
             {
-                page: 'Fees & Plans',
+                page: 'Dues',
                 path: '/dashboard/fees',
                 description: 'Tuition heads, recurring plans, discounts and fee structures',
                 permissions: {
@@ -258,7 +258,7 @@ const PAGE_ACCESS_SECTIONS: PageSection[] = [
                 },
             },
             {
-                page: 'Invoices & Dues',
+                page: 'Invoice',
                 path: '/dashboard/invoices',
                 description: 'Invoice ledger, automated billing cycles, dues and fee aging',
                 permissions: {

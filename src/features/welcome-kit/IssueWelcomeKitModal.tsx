@@ -7,7 +7,7 @@ import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
 import { useWorkspace } from '@/lib/workspace';
 import { useSession } from '@/lib/session';
-import { formatMoney } from '@/lib/api';
+import { api, formatMoney } from '@/lib/api';
 import { getLastUsedSize, welcomeKitService } from './service';
 import { printWelcomeKitReceipt } from './PrintReceipt';
 import type { DistributionItemStatus, KitDistribution, KitItem, KitTemplate } from './types';
@@ -20,6 +20,7 @@ export interface IssueKitStudentOption {
     programName?: string;
     branchId?: string;
     branchName?: string;
+    preselectedTemplateId?: string;
 }
 
 interface RowDraft {
@@ -62,6 +63,7 @@ export default function IssueWelcomeKitModal({
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [completedDist, setCompletedDist] = useState<KitDistribution | null>(null);
+    const [existingDist, setExistingDist] = useState<KitDistribution | null>(null);
 
     const activeBranchId =
         activeStudent?.branchId
@@ -78,9 +80,14 @@ export default function IssueWelcomeKitModal({
         Promise.all([
             welcomeKitService.getKitItems(branchIds),
             welcomeKitService.getKitTemplates(category),
-        ]).then(([loadedItems, loadedTpls]) => {
+            activeStudent?.studentId ? welcomeKitService.getStudentDistribution(activeStudent.studentId) : Promise.resolve(null),
+        ]).then(([loadedItems, loadedTpls, prevDist]) => {
             setItems(loadedItems);
             setTemplates(loadedTpls);
+            setExistingDist(prevDist);
+            const preselectedMatch = activeStudent?.preselectedTemplateId
+                ? loadedTpls.find(t => t.id === activeStudent.preselectedTemplateId)
+                : undefined;
             const progBranchMatch = activeStudent?.programId
                 ? loadedTpls.find(t => t.active && t.branchId === activeBranchId && t.programIds.includes(activeStudent.programId!))
                 : undefined;
@@ -88,10 +95,10 @@ export default function IssueWelcomeKitModal({
             const progMatch = activeStudent?.programId
                 ? loadedTpls.find(t => t.active && !t.branchId && t.programIds.includes(activeStudent.programId!))
                 : undefined;
-            const defaultTpl = progBranchMatch ?? branchMatch ?? progMatch ?? loadedTpls.find(t => t.active && t.isDefault) ?? loadedTpls.find(t => t.active) ?? loadedTpls[0];
+            const defaultTpl = preselectedMatch ?? progBranchMatch ?? branchMatch ?? progMatch ?? loadedTpls.find(t => t.active && t.isDefault) ?? loadedTpls.find(t => t.active) ?? loadedTpls[0];
             if (defaultTpl) setTemplateId(defaultTpl.id);
         });
-    }, [category, activeStudent?.programId, branches.length]);
+    }, [category, activeStudent?.studentId, activeStudent?.programId, activeStudent?.preselectedTemplateId, branches.length]);
 
     const itemsById = useMemo(() => {
         const map: Record<string, KitItem> = {};
@@ -158,6 +165,10 @@ export default function IssueWelcomeKitModal({
             }
         }
 
+        if (existingDist) {
+            setError(`A welcome kit (${existingDist.id}) has already been issued to ${activeStudent.fullName}.`);
+            return;
+        }
         setSaving(true);
         setError(null);
         try {
@@ -182,6 +193,16 @@ export default function IssueWelcomeKitModal({
                     note: r.note,
                 })),
             });
+            await api('/students', {
+                method: 'PATCH',
+                body: JSON.stringify({
+                    studentId: activeStudent.studentId,
+                    action: 'updateWelcomeKitIssue',
+                    issueStatus: dist.status,
+                    templateId: activeTemplate?.id,
+                    templateName: activeTemplate?.name,
+                }),
+            }).catch(() => {});
             setCompletedDist(dist);
             const pend = dist.items.filter(i => i.qtyIssued < i.qtyRequired).length;
             showToast(
@@ -263,18 +284,24 @@ export default function IssueWelcomeKitModal({
                         </div>
                         <div>
                             <div className="text-[10px] font-bold uppercase text-slate-400">Kit Template</div>
-                            <select
-                                className="cs-input mt-1"
-                                style={{ height: '34px', padding: '0 10px', fontSize: '12.5px', lineHeight: 'normal' }}
-                                value={templateId}
-                                onChange={e => setTemplateId(e.target.value)}
-                            >
-                                {templates.map(t => (
-                                    <option key={t.id} value={t.id}>
-                                        {t.name}{t.isDefault ? ' (Default)' : ''}
-                                    </option>
-                                ))}
-                            </select>
+                            {activeStudent?.preselectedTemplateId ? (
+                                <div className="font-semibold text-slate-800 mt-1.5">
+                                    {activeTemplate?.name || 'Welcome Kit'}
+                                </div>
+                            ) : (
+                                <select
+                                    className="cs-input mt-1"
+                                    style={{ height: '34px', padding: '0 10px', fontSize: '12.5px', lineHeight: 'normal' }}
+                                    value={templateId}
+                                    onChange={e => setTemplateId(e.target.value)}
+                                >
+                                    {templates.map(t => (
+                                        <option key={t.id} value={t.id}>
+                                            {t.name}{t.isDefault ? ' (Default)' : ''}
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
                         </div>
                     </div>
 
@@ -380,7 +407,9 @@ export default function IssueWelcomeKitModal({
                             </div>
                             {activeTemplate?.kitFeeMode === 'Charged separately' && activeTemplate.kitFee > 0 && (
                                 <div className="text-indigo-700 font-semibold mt-0.5">
-                                    {formatMoney(activeTemplate.kitFee, currency)} kit fee will be added to fees
+                                    {activeStudent?.preselectedTemplateId
+                                        ? `${formatMoney(activeTemplate.kitFee, currency)} kit fee (included in registration invoice)`
+                                        : `${formatMoney(activeTemplate.kitFee, currency)} kit fee will be added to fees`}
                                 </div>
                             )}
                         </div>
@@ -395,6 +424,12 @@ export default function IssueWelcomeKitModal({
                         </label>
                     </div>
 
+                    {existingDist && (
+                        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 font-medium">
+                            <AlertTriangle size={14} /> A welcome kit ({existingDist.id} — {existingDist.status}) is already issued for {activeStudent?.fullName}. Duplicate issuance is disabled.
+                        </div>
+                    )}
+
                     {error && (
                         <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 font-medium">
                             <AlertTriangle size={14} /> {error}
@@ -405,7 +440,7 @@ export default function IssueWelcomeKitModal({
                         <button type="button" className="btn-secondary" onClick={onClose}>
                             Skip for now
                         </button>
-                        <button type="button" className="btn-primary" disabled={saving || rows.length === 0} onClick={handleIssue}>
+                        <button type="button" className="btn-primary" disabled={saving || rows.length === 0 || Boolean(existingDist)} onClick={handleIssue}>
                             {saving ? 'Issuing…' : 'Issue Kit'}
                         </button>
                     </div>

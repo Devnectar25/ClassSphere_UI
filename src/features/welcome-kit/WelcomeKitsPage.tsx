@@ -92,6 +92,7 @@ export default function WelcomeKitsPage() {
     const [viewingDist, setViewingDist] = useState<KitDistribution | null>(null);
     const [selectedPendingKeys, setSelectedPendingKeys] = useState<string[]>([]);
     const [expandedItemIds, setExpandedItemIds] = useState<Record<string, boolean>>({});
+    const [distPage, setDistPage] = useState(1);
     const [inventoryPage, setInventoryPage] = useState(1);
     const [invSearch, setInvSearch] = useState('');
     const [invBranchFilter, setInvBranchFilter] = useState<string>('all');
@@ -223,6 +224,24 @@ export default function WelcomeKitsPage() {
             return true;
         });
     }, [scopedDistributions, distStatusFilter, branchFilter, programFilter, search]);
+
+    const DIST_PAGE_SIZE = 7;
+    const distTotalPages = Math.max(1, Math.ceil(filteredDistributions.length / DIST_PAGE_SIZE));
+    const safeDistPage = Math.min(distPage, distTotalPages);
+    const pagedDistributions = useMemo(() => {
+        const start = (safeDistPage - 1) * DIST_PAGE_SIZE;
+        return filteredDistributions.slice(start, start + DIST_PAGE_SIZE);
+    }, [filteredDistributions, safeDistPage]);
+
+    useEffect(() => {
+        setDistPage(1);
+    }, [distStatusFilter, branchFilter, programFilter, search]);
+
+    useEffect(() => {
+        if (distPage > distTotalPages) {
+            setDistPage(distTotalPages);
+        }
+    }, [distPage, distTotalPages]);
 
     // Pending item rows flattened
     const pendingRows = useMemo(() => {
@@ -648,19 +667,19 @@ export default function WelcomeKitsPage() {
                             </div>
                         ) : (
                             <div className="cs-card overflow-hidden">
-                                <div className="overflow-x-auto">
+                                <div className="w-full overflow-x-hidden">
                                     <table className="cs-table w-full">
                                         <thead>
                                             <tr>
-                                                <th>{L.student}</th>
-                                                <th>{L.course}</th>
-                                                <th>Branch</th>
-                                                <th>Kit</th>
-                                                <th>Items</th>
-                                                <th>Status</th>
-                                                <th>Date</th>
-                                                <th>Issued By</th>
-                                                <th style={{ textAlign: 'right' }}>Actions</th>
+                                                <th style={{ padding: '10px 10px 10px 14px' }}>{L.student}</th>
+                                                <th style={{ padding: '10px 8px' }}>{L.course}</th>
+                                                <th style={{ padding: '10px 8px' }}>Branch</th>
+                                                <th style={{ padding: '10px 8px' }}>Kit</th>
+                                                <th style={{ padding: '10px 8px' }}>Items</th>
+                                                <th style={{ padding: '10px 8px' }}>Status</th>
+                                                <th style={{ padding: '10px 8px' }}>Date</th>
+                                                <th style={{ padding: '10px 8px' }}>Issued By</th>
+                                                <th style={{ padding: '10px 14px 10px 8px', textAlign: 'right' }}>Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
@@ -674,41 +693,64 @@ export default function WelcomeKitsPage() {
                                                         <div className="text-xs text-slate-400 mt-1">Click &ldquo;+ Issue Kit&rdquo; or register a new {L.studentLower} to issue a kit.</div>
                                                     </td>
                                                 </tr>
-                                            ) : filteredDistributions.map(d => {
+                                            ) : pagedDistributions.map(d => {
                                                 const issuedCount = d.items.filter(i => i.qtyIssued >= i.qtyRequired).length;
                                                 const totalCount = d.items.length || 1;
                                                 const pct = Math.round((issuedCount / totalCount) * 100);
                                                 return (
                                                     <tr key={d.id}>
-                                                        <td className="font-semibold text-xs text-slate-900">{d.studentName}</td>
-                                                        <td className="text-xs text-slate-600">{d.programName || 'General'}</td>
-                                                        <td className="text-xs text-slate-600">{d.branchName || d.branchId}</td>
-                                                        <td className="text-xs font-medium text-slate-800">{d.templateName}</td>
-                                                        <td>
-                                                            <div className="min-w-[80px]">
-                                                                <div className="text-[11px] font-semibold text-slate-700 mb-1">{issuedCount}/{totalCount}</div>
-                                                                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                                                                    <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${pct}%` }} />
+                                                        <td className="font-semibold text-xs text-slate-900" style={{ padding: '10px 8px 10px 14px' }}>{d.studentName}</td>
+                                                        <td className="text-xs text-slate-600" style={{ padding: '10px 8px' }}>{d.programName || 'General'}</td>
+                                                        <td className="text-xs text-slate-600" style={{ padding: '10px 8px' }}>{d.branchName || d.branchId}</td>
+                                                        <td className="text-xs font-medium text-slate-800" style={{ padding: '10px 8px' }}>{d.templateName}</td>
+                                                        <td style={{ padding: '10px 8px' }}>
+                                                            <div className="flex items-center gap-1.5 min-w-[74px]">
+                                                                <div className="h-1.5 flex-1 rounded-full bg-slate-100 overflow-hidden">
+                                                                    <div
+                                                                        className="h-full rounded-full transition-all"
+                                                                        style={{
+                                                                            width: `${pct}%`,
+                                                                            background: pct === 100 ? 'var(--cs-success)' : 'var(--cs-primary)',
+                                                                        }}
+                                                                    />
                                                                 </div>
+                                                                <span className="text-[11px] font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                                                                    {issuedCount}/{totalCount}
+                                                                </span>
                                                             </div>
                                                         </td>
-                                                        <td>
-                                                            <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusBadge(d.status)}`}>
+                                                        <td className="whitespace-nowrap" style={{ padding: '10px 8px' }}>
+                                                            <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusBadge(d.status)}`}>
                                                                 {d.status}
                                                             </span>
                                                         </td>
-                                                        <td className="text-xs text-slate-500">{formatDate(d.createdAt)}</td>
-                                                        <td className="text-xs text-slate-600">{d.issuedBy}</td>
-                                                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                                            <div className="inline-flex items-center gap-1.5">
-                                                                <button type="button" className="btn-secondary text-[11px]" style={{ padding: '4px 9px' }} onClick={() => setViewingDist(d)}>View</button>
-                                                                {d.status !== 'Fully Issued' && (
-                                                                    <button type="button" className="btn-primary text-[11px]" style={{ padding: '4px 9px' }} onClick={() => setActiveTab('pending')}>Issue Pending</button>
-                                                                )}
+                                                        <td className="text-xs text-slate-500 whitespace-nowrap" style={{ padding: '10px 8px' }}>{formatDate(d.createdAt)}</td>
+                                                        <td className="text-xs text-slate-600" style={{ padding: '10px 8px' }}>{d.issuedBy}</td>
+                                                        <td style={{ padding: '10px 14px 10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                            <div className="inline-flex items-center justify-end gap-1.5">
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-secondary text-[11px]"
+                                                                    style={{ padding: '4px 10px', height: '28px', borderRadius: '7px' }}
+                                                                    onClick={() => setViewingDist(d)}
+                                                                >
+                                                                    View
+                                                                </button>
                                                                 <button
                                                                     type="button"
                                                                     className="btn-ghost text-[11px]"
-                                                                    style={{ padding: '4px 8px' }}
+                                                                    title="Print Receipt"
+                                                                    aria-label="Print Receipt"
+                                                                    style={{
+                                                                        width: '28px',
+                                                                        height: '28px',
+                                                                        padding: 0,
+                                                                        borderRadius: '7px',
+                                                                        border: '1px solid var(--cs-border)',
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        justifyContent: 'center',
+                                                                    }}
                                                                     onClick={() => printWelcomeKitReceipt({
                                                                         academyName: workspace?.organization?.name || 'Academy',
                                                                         studentLabel: L.student,
@@ -727,6 +769,97 @@ export default function WelcomeKitsPage() {
                                         </tbody>
                                     </table>
                                 </div>
+                                {filteredDistributions.length > 0 && (
+                                    <div
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            flexWrap: 'wrap',
+                                            gap: '12px',
+                                            padding: '12px 16px',
+                                            borderTop: '1px solid var(--cs-border)',
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
+                                            Showing {(safeDistPage - 1) * DIST_PAGE_SIZE + 1}–{Math.min(safeDistPage * DIST_PAGE_SIZE, filteredDistributions.length)} of {filteredDistributions.length} records
+                                        </span>
+                                        {distTotalPages > 1 && (
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <button
+                                                    type="button"
+                                                    className="btn-ghost"
+                                                    style={{
+                                                        padding: '5px 10px',
+                                                        fontSize: '12px',
+                                                        fontWeight: 600,
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px',
+                                                        border: '1px solid var(--cs-border)',
+                                                        borderRadius: '8px',
+                                                        cursor: safeDistPage <= 1 ? 'not-allowed' : 'pointer',
+                                                        opacity: safeDistPage <= 1 ? 0.4 : 1,
+                                                        background: 'var(--cs-surface-2)',
+                                                        color: 'var(--cs-text-primary)',
+                                                    }}
+                                                    disabled={safeDistPage <= 1}
+                                                    onClick={() => setDistPage(Math.max(1, safeDistPage - 1))}
+                                                >
+                                                    <ChevronLeft size={14} /> Previous
+                                                </button>
+                                                <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                                    {Array.from({ length: distTotalPages }, (_, i) => i + 1).map(pageNum => {
+                                                        const isCurrent = pageNum === safeDistPage;
+                                                        return (
+                                                            <button
+                                                                key={pageNum}
+                                                                type="button"
+                                                                onClick={() => setDistPage(pageNum)}
+                                                                style={{
+                                                                    minWidth: '30px',
+                                                                    height: '30px',
+                                                                    padding: '0 6px',
+                                                                    fontSize: '12px',
+                                                                    fontWeight: isCurrent ? 700 : 500,
+                                                                    borderRadius: '6px',
+                                                                    border: isCurrent ? '1px solid var(--cs-primary)' : '1px solid var(--cs-border)',
+                                                                    background: isCurrent ? 'var(--cs-primary)' : 'var(--cs-surface-2)',
+                                                                    color: isCurrent ? '#ffffff' : 'var(--cs-text-primary)',
+                                                                    cursor: 'pointer',
+                                                                }}
+                                                            >
+                                                                {pageNum}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="btn-ghost"
+                                                    style={{
+                                                        padding: '5px 10px',
+                                                        fontSize: '12px',
+                                                        fontWeight: 600,
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px',
+                                                        border: '1px solid var(--cs-border)',
+                                                        borderRadius: '8px',
+                                                        cursor: safeDistPage >= distTotalPages ? 'not-allowed' : 'pointer',
+                                                        opacity: safeDistPage >= distTotalPages ? 0.4 : 1,
+                                                        background: 'var(--cs-surface-2)',
+                                                        color: 'var(--cs-text-primary)',
+                                                    }}
+                                                    disabled={safeDistPage >= distTotalPages}
+                                                    onClick={() => setDistPage(Math.min(distTotalPages, safeDistPage + 1))}
+                                                >
+                                                    Next <ChevronRight size={14} />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         )}
                     </div>

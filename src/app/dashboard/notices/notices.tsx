@@ -2,9 +2,9 @@
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, Pencil, Trash2 } from 'lucide-react';
+import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, ChevronDown, Pencil, Trash2 } from 'lucide-react';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
@@ -56,15 +56,172 @@ const priorityConfig: Record<string, { label: string; color: string }> = {
 
 type PickedStudent = { studentId: string; name: string; enrollmentNumber: string | null };
 
+/** Custom batch dropdown that always opens below the trigger. */
+function BatchTargetDropdown({
+    value,
+    onChange,
+    batches,
+    batchLabelLower,
+    batchesLabel,
+    studentsLabelLower,
+}: {
+    value: string;
+    onChange: (next: string) => void;
+    batches: Array<{ batchId: string; name: string; courseTitle?: string; enrolledCount?: number }>;
+    batchLabelLower: string;
+    batchesLabel: string;
+    studentsLabelLower: string;
+}) {
+    const [open, setOpen] = useState(false);
+    const [pos, setPos] = useState<{ left: number; top: number; width: number; maxHeight: number }>({ left: 0, top: 0, width: 320, maxHeight: 220 });
+    const btnRef = useRef<HTMLButtonElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
+
+    const updatePos = () => {
+        if (!btnRef.current) return;
+        const r = btnRef.current.getBoundingClientRect();
+        const avail = Math.max(150, window.innerHeight - r.bottom - 12);
+        setPos({ left: r.left, top: r.bottom + 4, width: r.width, maxHeight: Math.min(240, avail) });
+    };
+
+    useEffect(() => {
+        if (!open) return;
+        const onDocClick = (e: MouseEvent) => {
+            if (btnRef.current?.contains(e.target as Node) || menuRef.current?.contains(e.target as Node)) return;
+            setOpen(false);
+        };
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+        const onScrollResize = () => updatePos();
+        document.addEventListener('mousedown', onDocClick);
+        document.addEventListener('keydown', onKey);
+        window.addEventListener('resize', onScrollResize);
+        window.addEventListener('scroll', onScrollResize, true);
+        return () => {
+            document.removeEventListener('mousedown', onDocClick);
+            document.removeEventListener('keydown', onKey);
+            window.removeEventListener('resize', onScrollResize);
+            window.removeEventListener('scroll', onScrollResize, true);
+        };
+    }, [open]);
+
+    const options = [
+        { value: 'all-batches', label: `All ${batchesLabel} (Every enrolled ${studentsLabelLower.replace(/s$/, '')})` },
+        ...batches.map(b => ({
+            value: b.batchId,
+            label: `${b.name}${b.courseTitle ? ` — ${b.courseTitle}` : ''}${b.enrolledCount !== undefined ? ` (${b.enrolledCount} ${studentsLabelLower})` : ''}`,
+        })),
+    ];
+    const selected = options.find(o => o.value === value);
+
+    return (
+        <>
+            <button
+                ref={btnRef}
+                type="button"
+                className="cs-input"
+                onClick={() => { updatePos(); setOpen(o => !o); }}
+                style={{
+                    background: 'var(--cs-surface)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    width: '100%',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    color: selected ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)',
+                }}
+                aria-expanded={open}
+            >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {selected ? selected.label : `Choose a ${batchLabelLower}…`}
+                </span>
+                <ChevronDown size={15} style={{ flexShrink: 0, color: 'var(--cs-text-muted)' }} />
+            </button>
+            {open && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={menuRef}
+                    style={{
+                        position: 'fixed',
+                        left: pos.left,
+                        top: pos.top,
+                        width: pos.width,
+                        maxHeight: pos.maxHeight,
+                        overflowY: 'auto',
+                        zIndex: 10050,
+                        background: '#FFFFFF',
+                        border: '1px solid #E2E8F0',
+                        borderRadius: '10px',
+                        padding: '4px',
+                        boxShadow: '0 14px 32px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)',
+                    }}
+                >
+                    {options.map(opt => {
+                        const active = opt.value === value;
+                        return (
+                            <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => { onChange(opt.value); setOpen(false); }}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '8px',
+                                    width: '100%',
+                                    padding: '8px 10px',
+                                    border: 'none',
+                                    borderRadius: '7px',
+                                    background: active ? '#EEF2FF' : 'transparent',
+                                    color: active ? '#4F46E5' : '#0F172A',
+                                    fontWeight: active ? 600 : 500,
+                                    fontSize: '13px',
+                                    textAlign: 'left',
+                                    cursor: 'pointer',
+                                }}
+                                onMouseEnter={e => { if (!active) e.currentTarget.style.background = '#F8FAFC'; }}
+                                onMouseLeave={e => { if (!active) e.currentTarget.style.background = 'transparent'; }}
+                            >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{opt.label}</span>
+                                {active && <Check size={14} style={{ flexShrink: 0 }} />}
+                            </button>
+                        );
+                    })}
+                </div>,
+                document.body
+            )}
+        </>
+    );
+}
+
 /** Search-and-pick for sending a notice to particular students. */
 function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: (next: PickedStudent[]) => void }) {
     const L = useLabels();
+    const { data: branches } = useApi<Array<{ branchId: string; name: string }>>('/branches');
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; branchId?: string | null }>>('/courses?branchId=all');
+    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId?: string; branchId?: string | null }>>('/batches?branchId=all');
+    const [branchId, setBranchId] = useState('all');
+    const [courseId, setCourseId] = useState('all');
+    const [batchId, setBatchId] = useState('all');
     const [search, setSearch] = useState('');
     const [results, setResults] = useState<PickedStudent[]>([]);
     const [loading, setLoading] = useState(false);
     const [open, setOpen] = useState(false);
     const [menuPos, setMenuPos] = useState<{ left: number; width: number; top?: number; bottom?: number }>({ left: 0, width: 320 });
     const wrapRef = useRef<HTMLDivElement>(null);
+
+    const courseOptions = useMemo(
+        () => (courses ?? []).filter(c => branchId === 'all' || !c.branchId || c.branchId === branchId),
+        [courses, branchId]
+    );
+    const batchOptions = useMemo(
+        () => (batches ?? []).filter(b => {
+            if (branchId !== 'all' && b.branchId && b.branchId !== branchId) return false;
+            if (courseId !== 'all' && b.courseId !== courseId) return false;
+            return true;
+        }),
+        [batches, branchId, courseId]
+    );
 
     const updatePosition = () => {
         if (!wrapRef.current) return;
@@ -88,7 +245,12 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
         setLoading(true);
         const timer = setTimeout(async () => {
             try {
-                const base = q ? `/students?q=${encodeURIComponent(q)}&limit=200` : '/students?limit=200';
+                const qs = new URLSearchParams({ limit: '200' });
+                if (q) qs.set('q', q);
+                if (branchId !== 'all') qs.set('branchId', branchId);
+                if (courseId !== 'all') qs.set('courseId', courseId);
+                if (batchId !== 'all') qs.set('batchId', batchId);
+                const base = `/students?${qs.toString()}`;
                 const first = await api<{ students: Array<{ studentId: string; firstName: string; lastName: string; enrollmentNumber?: string | null }>; total?: number }>(base);
                 let all = [...first.students];
                 const total = first.total ?? all.length;
@@ -105,7 +267,7 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
             }
         }, q ? 200 : 0);
         return () => { active = false; clearTimeout(timer); };
-    }, [search, open]);
+    }, [search, open, branchId, courseId, batchId]);
 
     const add = (s: PickedStudent) => {
         if (!value.some(v => v.studentId === s.studentId)) onChange([...value, s]);
@@ -115,6 +277,51 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                <select
+                    className="cs-input"
+                    value={branchId}
+                    onChange={e => {
+                        setBranchId(e.target.value);
+                        setCourseId('all');
+                        setBatchId('all');
+                    }}
+                    style={{ background: '#FFFFFF', height: '38px', padding: '0 28px 0 10px', lineHeight: '38px', fontSize: '12.5px' }}
+                    aria-label="Filter by Branch"
+                >
+                    <option value="all">All Branches</option>
+                    {(branches ?? []).map(b => (
+                        <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                    ))}
+                </select>
+                <select
+                    className="cs-input"
+                    value={courseId}
+                    onChange={e => {
+                        setCourseId(e.target.value);
+                        setBatchId('all');
+                    }}
+                    style={{ background: '#FFFFFF', height: '38px', padding: '0 28px 0 10px', lineHeight: '38px', fontSize: '12.5px' }}
+                    aria-label={`Filter by ${L.course}`}
+                >
+                    <option value="all">All {L.courses}</option>
+                    {courseOptions.map(c => (
+                        <option key={c.courseId} value={c.courseId}>{c.title}</option>
+                    ))}
+                </select>
+                <select
+                    className="cs-input"
+                    value={batchId}
+                    onChange={e => setBatchId(e.target.value)}
+                    style={{ background: '#FFFFFF', height: '38px', padding: '0 28px 0 10px', lineHeight: '38px', fontSize: '12.5px' }}
+                    aria-label={`Filter by ${L.batch}`}
+                >
+                    <option value="all">All {L.batches}</option>
+                    {batchOptions.map(b => (
+                        <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                    ))}
+                </select>
+            </div>
             <div ref={wrapRef} style={{ position: 'relative' }}>
                 <Search size={14} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#64748B', pointerEvents: 'none' }} />
                 <input
@@ -769,21 +976,14 @@ export default function NoticesPage() {
                                     </label>
                                     <span style={{ fontSize: '11px', color: '#6C63FF', fontWeight: 600 }}>{L.batch} Target</span>
                                 </div>
-                                <select
-                                    className="cs-input"
-                                    required
+                                <BatchTargetDropdown
                                     value={form.targetBatchId}
-                                    onChange={e => setForm({ ...form, targetBatchId: e.target.value })}
-                                    style={{ background: 'var(--cs-surface)' }}
-                                >
-                                    <option value="">Choose a {L.batchLower}…</option>
-                                    <option value="all-batches">All {L.batches} (Every enrolled {L.studentLower})</option>
-                                    {batches?.map(b => (
-                                        <option key={b.batchId} value={b.batchId}>
-                                            {b.name} {b.courseTitle ? `— ${b.courseTitle}` : ''} {b.enrolledCount !== undefined ? `(${b.enrolledCount} ${L.studentsLower})` : ''}
-                                        </option>
-                                    ))}
-                                </select>
+                                    onChange={next => setForm({ ...form, targetBatchId: next })}
+                                    batches={batches ?? []}
+                                    batchLabelLower={L.batchLower}
+                                    batchesLabel={L.batches}
+                                    studentsLabelLower={L.studentsLower}
+                                />
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <Info size={13} color="var(--cs-text-muted)" />
                                     {form.targetBatchId === 'all-batches'

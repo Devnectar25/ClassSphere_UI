@@ -1,5 +1,6 @@
 import { Suspense } from 'react';
 import Sidebar from '@/components/Sidebar';
+import { DashboardHeader } from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import AuthGuard from '@/components/AuthGuard';
 import { StaffAccessNotice } from '@/components/StaffAccess';
@@ -13,16 +14,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <WorkspaceProvider>
             <CategoryProvider>
             <DashboardOfflineWarmup />
-            {/* Viewport-high shell: only <main> scrolls, so the sidebar and each page's sticky Topbar stay put */}
-            <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--cs-bg)' }}>
-                <Sidebar />
-                <main style={{ flex: 1, overflow: 'auto', minWidth: 0 }}>
-                    <StaffAccessNotice />
-                    {/* Pages read the current date/time, so they render at request time */}
-                    <Suspense fallback={<div style={{ padding: '20px' }}><PageState error={null} /></div>}>
-                        {children}
-                    </Suspense>
-                </main>
+            {/* Viewport-high shell: full-width header on top, Sidebar + scrolling <main> below */}
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden', background: 'var(--cs-bg)' }}>
+                <DashboardHeader />
+                <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+                    <Sidebar />
+                    <main style={{ flex: 1, overflow: 'auto', minWidth: 0 }}>
+                        <StaffAccessNotice />
+                        {/* Pages read the current date/time, so they render at request time */}
+                        <Suspense fallback={<div style={{ padding: '20px' }}><PageState error={null} /></div>}>
+                            {children}
+                        </Suspense>
+                    </main>
+                </div>
             </div>
             </CategoryProvider>
         </WorkspaceProvider>

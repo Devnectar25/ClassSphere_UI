@@ -1,40 +1,53 @@
 'use client';
 import Topbar from '@/components/Topbar';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLabels } from '@/academy-categories/labels';
-import Link from 'next/link';
 import {
     Calendar,
-    ChevronLeft,
-    ChevronRight,
-    Check,
+    CalendarDays,
+    CalendarRange,
     Users,
-    Plus,
-    AlertCircle,
-    Inbox,
-    User,
-    UserCheck,
-    Search,
-    Trash2,
-    Clock,
     CheckCircle2,
     XCircle,
-    RotateCcw,
-    Table as TableIcon,
-    Filter,
-    Building2,
+    Clock,
+    AlertCircle,
+    Search,
+    Download,
+    Printer,
     Briefcase,
     GraduationCap,
-    X
+    Save,
+    History,
+    User,
 } from 'lucide-react';
 import { api, useApi, initials } from '@/lib/api';
-import { can, useSession, selectBranch } from '@/lib/session';
+import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { VerificationQueue } from '@/components/ConsumptionReview';
+import AttendanceWeeklyView from './AttendanceWeeklyView';
+import AttendanceCalendarView from './AttendanceCalendarView';
+import PaginationBar from './PaginationBar';
+import {
+    ALL_STATUSES,
+    STATUS_META,
+    exportToCsv,
+    type AttendanceStatus,
+    type IndividualStaffMonthlyResponse,
+    type IndividualStudentMonthlyResponse,
+    type MonthlyGroupDay,
+    type StaffDailyRow,
+    type StaffWeeklyResponse,
+    type StudentDailyRow,
+    type StudentWeeklyResponse,
+    type SummaryCounts,
+} from './types';
 
-interface Register {
-    sessions: string[];
-    students: Array<{ studentId: string; name: string; records: Record<string, string> }>;
+interface CourseItem {
+    courseId: string;
+    title: string;
+    code: string;
+    branchId?: string | null;
+    subjects?: Array<{ subjectId: string; name: string }>;
 }
 
 interface BatchItem {
@@ -42,151 +55,22 @@ interface BatchItem {
     name: string;
     courseId?: string;
     courseTitle?: string;
-    branchId?: string;
+    branchId?: string | null;
     branchName?: string;
-    instructorName?: string | null;
 }
 
-interface DailyAttendanceResponse {
-    batchId: string;
-    sessionDate: string;
-    students: Array<{
-        studentId: string;
-        name: string;
-        email: string;
-        status: string | null;
-        remarks: string | null;
-        sessionsMarked: number;
-        sessionsAttended: number;
-    }>;
+function getMondayOfWeek(dateStr: string): string {
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    const day = d.getUTCDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    d.setUTCDate(d.getUTCDate() + diff);
+    return d.toISOString().slice(0, 10);
 }
 
-interface StaffAttendanceMember {
-    userId: string;
-    name: string;
-    email: string;
-    phone: string;
-    role: string;
-    title: string;
-    branchId: string;
-    branchName: string;
-    batches: string;
-    status: 'present' | 'absent' | 'late' | 'excused' | null;
-    remarks: string | null;
-    sessionsMarked: number;
-        sessionsAttended: number;
-}
-
-interface StaffAttendanceResponse {
-    sessionDate: string;
-    branchId: string | null;
-    staff: StaffAttendanceMember[];
-}
-
-interface StudentAttendanceRecord {
-    attendanceId: string;
-    sessionDate: string;
-    batchId: string;
-    batchName: string;
-    status: 'present' | 'absent' | 'late' | 'excused';
-    remarks: string | null;
-    createdAt: string;
-}
-
-interface StudentAttendanceResponse {
-    student: {
-        studentId: string;
-        name: string;
-        email: string;
-        phone: string;
-        enrolledBatches?: Array<{ batchId: string; name: string }>;
-    };
-    summary: {
-        total: number;
-        present: number;
-        absent: number;
-        late: number;
-        excused: number;
-        rate: number;
-    };
-    records: StudentAttendanceRecord[];
-}
-
-const rateColor = (rate: number) => (rate >= 80 ? '#10B981' : rate >= 60 ? '#F59E0B' : '#EF4444');
-
-/** Share of marked sessions attended (present or late), including the mark selected on screen but not saved yet. */
-function OverallRate({ marked, attended, saved, selected }: { marked: number; attended: number; saved: string | null; selected?: StatusKey }) {
-    const current = selected ? statusConfig[selected].value : null;
-    const counts = (status: string | null) => status === 'present' || status === 'late';
-    const total = marked - (saved ? 1 : 0) + (current ? 1 : 0);
-    const present = attended - (counts(saved) ? 1 : 0) + (counts(current) ? 1 : 0);
-    const changed = current !== saved;
-    if (total <= 0) return <span title="No attendance recorded yet" style={{ color: 'var(--cs-text-muted)' }}>—</span>;
-    const rate = Math.round((present / total) * 100);
-    return (
-        <span title={changed ? 'Includes marks that are not saved yet' : undefined}>
-            <span style={{ fontSize: '13px', fontWeight: 700, color: rateColor(rate) }}>{rate}%</span>
-            <span style={{ display: 'block', fontSize: '11px', color: 'var(--cs-text-muted)' }}>{present} of {total}{changed ? ' · unsaved' : ''}</span>
-        </span>
-    );
-}
-
-const statusConfig = {
-    P: { value: 'present', label: 'Present', color: '#10B981', bg: 'rgba(16,185,129,0.15)', border: 'rgba(16,185,129,0.3)', icon: CheckCircle2 },
-    A: { value: 'absent', label: 'Absent', color: '#EF4444', bg: 'rgba(239,68,68,0.15)', border: 'rgba(239,68,68,0.3)', icon: XCircle },
-    L: { value: 'late', label: 'Late', color: '#F59E0B', bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.3)', icon: Clock },
-    E: { value: 'excused', label: 'Excused', color: '#06B6D4', bg: 'rgba(6,182,212,0.15)', border: 'rgba(6,182,212,0.3)', icon: AlertCircle },
-};
-type StatusKey = keyof typeof statusConfig;
-const KEYS = Object.keys(statusConfig) as StatusKey[];
-const keyOf = (value: string | undefined): StatusKey | undefined =>
-    KEYS.find(k => statusConfig[k].value === value);
-
-const getTodayIso = () => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-};
-
-const iso = (d: Date) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-};
-
-const formatFriendlyDate = (dateStr: string) => {
-    try {
-        const d = new Date(`${dateStr}T00:00:00`);
-        return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-    } catch {
-        return dateStr;
-    }
-};
-
-const formatShortDate = (dateStr: string) => {
-    try {
-        const d = new Date(`${dateStr}T00:00:00`);
-        return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-    } catch {
-        return dateStr;
-    }
-};
-
-type StudentTimeframeType = 'daily' | 'weekly' | 'monthly' | 'custom' | 'all';
-
-const addDaysToIso = (dateStr: string, days: number): string => {
-    const d = new Date(`${dateStr}T00:00:00`);
-    d.setDate(d.getDate() + days);
-    return iso(d);
-};
-
-function windowStart(offsetWeeks: number) {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7) - 7 + offsetWeeks * 7); // Monday of previous week
-    return d;
+function addDays(dateStr: string, days: number): string {
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
 }
 
 export default function AttendancePage() {
@@ -194,867 +78,740 @@ export default function AttendancePage() {
     const session = useSession();
     const { workspace, currency } = useWorkspace();
     const canMark = can(session, 'attendance.write');
-    const isInstructor = session?.session?.role === 'Instructor';
-    const today = getTodayIso();
-    const branchScoped = !!session?.session.branchId;
+    const isInstructor = session?.session.role === 'Instructor';
+    const branchScoped = Boolean(session?.session.branchId);
+    const today = new Date().toISOString().slice(0, 10);
 
-    // Hierarchical Filter States: Branch -> Course -> Batch
-    const [selectedBranchId, setSelectedBranchId] = useState<string>(() => session?.session?.branchId || session?.selectedBranchId || 'all');
-    const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
-    const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+    // Primary tabs & view mode
+    const [activeTab, setActiveTab] = useState<'student' | 'staff'>('student');
+    const [viewMode, setViewMode] = useState<'daily' | 'weekly' | 'monthly'>('daily');
 
-    // Navigation & View Mode
-    const [viewMode, setViewMode] = useState<'daily' | 'staff' | 'student' | 'matrix'>('daily');
+    // Shared persistent filters
+    const [branchFilter, setBranchFilter] = useState<string>(() => session?.session.branchId || session?.selectedBranchId || 'all');
+    const [courseFilter, setCourseFilter] = useState<string>('all');
+    const [batchFilter, setBatchFilter] = useState<string>('all');
+    const [subjectFilter, setSubjectFilter] = useState<string>('all');
+    const [departmentFilter, setDepartmentFilter] = useState<string>('all');
+    const [searchQuery, setSearchQuery] = useState<string>('');
 
-    // Mode 1: Daily Roll Call state (Students)
-    const [dailyDate, setDailyDate] = useState<string>(today);
-    const [dailyEdits, setDailyEdits] = useState<Record<string, { status: StatusKey; remarks: string }>>({});
-    const [dailySearch, setDailySearch] = useState<string>('');
+    // Date / Week / Month selectors
+    const [selectedDate, setSelectedDate] = useState<string>(today);
+    const [weekFrom, setWeekFrom] = useState<string>(() => getMondayOfWeek(today));
+    const [selectedMonth, setSelectedMonth] = useState<string>(() => today.slice(0, 7));
 
-    // Mode 2: Staff Attendance state
-    const [staffDate, setStaffDate] = useState<string>(today);
-    const [staffEdits, setStaffEdits] = useState<Record<string, { status: StatusKey; remarks: string; branchId?: string }>>({});
-    const [staffSearch, setStaffSearch] = useState<string>('');
+    // Individual selection in Monthly view
+    const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+    const [selectedStaffId, setSelectedStaffId] = useState<string>('');
 
-    // Mode 3: Student Attendance state & timeframe filters
-    const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
-    const [studentTimeframe, setStudentTimeframe] = useState<StudentTimeframeType>('monthly');
-    const [studentDailyDate, setStudentDailyDate] = useState<string>(today);
-    const [studentWeekOffset, setStudentWeekOffset] = useState<number>(0);
-    const [studentMonthOffset, setStudentMonthOffset] = useState<number>(0);
-    const [customFrom, setCustomFrom] = useState<string>(() => {
-        const d = new Date();
-        d.setDate(d.getDate() - 30);
-        return iso(d);
-    });
-    const [customTo, setCustomTo] = useState<string>(today);
-    const [studentRecordDate, setStudentRecordDate] = useState<string>(today);
-    const [studentRecordBatchId, setStudentRecordBatchId] = useState<string>('');
-    const [studentRecordStatus, setStudentRecordStatus] = useState<StatusKey>('P');
-    const [studentRecordRemarks, setStudentRecordRemarks] = useState<string>('');
+    // Reference data
+    const { data: courses } = useApi<CourseItem[]>('/courses?branchId=all');
+    const { data: batches } = useApi<BatchItem[]>('/batches?branchId=all');
+    const branches = workspace?.branches ?? [];
 
-    // Dynamic Timeframe Range Calculations for Student Attendance
-    const getWeekRange = (offset: number) => {
-        const d = new Date();
-        const day = d.getDay();
-        const diffToMonday = (day === 0 ? -6 : 1) - day + (offset * 7);
-        const monday = new Date(d);
-        monday.setDate(d.getDate() + diffToMonday);
-        const sunday = new Date(monday);
-        sunday.setDate(monday.getDate() + 6);
-        const from = iso(monday);
-        const to = iso(sunday);
-        const label = offset === 0
-            ? `This Week (${formatShortDate(from)} – ${formatShortDate(to)})`
-            : `${formatShortDate(from)} – ${formatShortDate(to)}`;
-        return { from, to, label };
-    };
+    // Derived cascading filter options
+    const courseOptions = useMemo(() => {
+        return (courses ?? []).filter(c => branchFilter === 'all' || !c.branchId || c.branchId === branchFilter);
+    }, [courses, branchFilter]);
 
-    const getMonthRange = (offset: number) => {
-        const d = new Date();
-        const target = new Date(d.getFullYear(), d.getMonth() + offset, 1);
-        const year = target.getFullYear();
-        const month = target.getMonth();
-        const firstDay = new Date(year, month, 1);
-        const lastDay = new Date(year, month + 1, 0);
-        const from = iso(firstDay);
-        const to = iso(lastDay);
-        const monthName = firstDay.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-        const label = offset === 0 ? `This Month (${monthName})` : monthName;
-        return { from, to, label };
-    };
-
-    const currentWeekRange = getWeekRange(studentWeekOffset);
-    const currentMonthRange = getMonthRange(studentMonthOffset);
-
-    let studentFrom: string | null = null;
-    let studentTo: string | null = null;
-    let studentTimeframeLabel = '';
-
-    if (studentTimeframe === 'daily') {
-        studentFrom = studentDailyDate;
-        studentTo = studentDailyDate;
-        studentTimeframeLabel = studentDailyDate === today
-            ? `Today (${formatFriendlyDate(studentDailyDate)})`
-            : formatFriendlyDate(studentDailyDate);
-    } else if (studentTimeframe === 'weekly') {
-        studentFrom = currentWeekRange.from;
-        studentTo = currentWeekRange.to;
-        studentTimeframeLabel = currentWeekRange.label;
-    } else if (studentTimeframe === 'monthly') {
-        studentFrom = currentMonthRange.from;
-        studentTo = currentMonthRange.to;
-        studentTimeframeLabel = currentMonthRange.label;
-    } else if (studentTimeframe === 'custom') {
-        studentFrom = customFrom || null;
-        studentTo = customTo || null;
-        studentTimeframeLabel = customFrom && customTo
-            ? `${formatShortDate(customFrom)} to ${formatShortDate(customTo)}`
-            : 'Custom Range';
-    } else {
-        studentFrom = null;
-        studentTo = null;
-        studentTimeframeLabel = 'All Historical Records';
-    }
-
-    // Mode 4: Matrix Register state
-    const [weekOffset, setWeekOffset] = useState(0);
-    const [matrixEdits, setMatrixEdits] = useState<Record<string, Record<string, StatusKey>>>({});
-
-    // Shared feedback & loading states
-    const [message, setMessage] = useState<string | null>(null);
-    const [messageType, setMessageType] = useState<'success' | 'error'>('success');
-    const [saving, setSaving] = useState(false);
-    const [justSaved, setJustSaved] = useState(false);
-    const [popupToast, setPopupToast] = useState<{
-        message: string;
-        type: 'success' | 'error';
-        studentName?: string;
-        date?: string;
-        statusLabel?: string;
-    } | null>(null);
-
-    const showPopup = (msg: string, type: 'success' | 'error' = 'success', extra?: { studentName?: string; date?: string; statusLabel?: string }) => {
-        setMessage(msg);
-        setMessageType(type);
-        setPopupToast({ message: msg, type, ...extra });
-        if (type === 'success') {
-            setJustSaved(true);
-            setTimeout(() => setJustSaved(false), 3000);
-        }
-        setTimeout(() => {
-            setPopupToast(current => current?.message === msg ? null : current);
-        }, 4500);
-    };
-
-    // Queries
-    const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; branchId?: string | null; isActive?: boolean }>>('/courses');
-    const { data: batches, error: batchError, loading: batchesLoading } = useApi<Array<BatchItem>>('/batches?branchId=all');
-
-    // 1. Dynamic Courses: Filter courses according to selected branch
-    const dynamicCourses = useMemo(() => {
-        if (!courses) return [];
-        if (selectedBranchId === 'all') return courses;
-        const targetBranch = workspace?.branches?.find(br => br.branchId === selectedBranchId);
-        return courses.filter(c => {
-            if (c.branchId && c.branchId === selectedBranchId) return true;
-            if (batches?.some(b => b.courseId === c.courseId && (
-                (b.branchId && b.branchId === selectedBranchId) ||
-                (targetBranch && b.branchName && b.branchName.toLowerCase() === targetBranch.name.toLowerCase())
-            ))) {
-                return true;
-            }
-            if (!c.branchId) return true;
-            return false;
-        });
-    }, [courses, selectedBranchId, batches, workspace?.branches]);
-
-    // 2. Dynamic Batches: Filter batches according to selected branch AND selected course
-    const filteredBatches = useMemo(() => {
-        if (!batches) return [];
-        const targetBranch = workspace?.branches?.find(br => br.branchId === selectedBranchId);
-        return batches.filter(b => {
-            // Branch filter
-            if (selectedBranchId !== 'all') {
-                const matchBranch = (b.branchId && b.branchId === selectedBranchId) ||
-                    (targetBranch && b.branchName && b.branchName.toLowerCase() === targetBranch.name.toLowerCase());
-                if (!matchBranch) return false;
-            }
-            // Course filter
-            if (selectedCourseId !== 'all') {
-                if (b.courseId && b.courseId !== selectedCourseId) return false;
-            }
+    const batchOptions = useMemo(() => {
+        return (batches ?? []).filter(b => {
+            if (branchFilter !== 'all' && b.branchId && b.branchId !== branchFilter) return false;
+            if (courseFilter !== 'all' && b.courseId !== courseFilter) return false;
             return true;
         });
-    }, [batches, selectedBranchId, selectedCourseId, workspace?.branches]);
+    }, [batches, branchFilter, courseFilter]);
 
-    // 3. Effective batch
-    const activeBatchId = selectedBatchId ?? filteredBatches[0]?.batchId ?? null;
-    const activeBatchObj = batches?.find(b => b.batchId === activeBatchId);
-    const activeBatchName = filteredBatches.find(b => b.batchId === activeBatchId)?.name ?? activeBatchObj?.name ?? '';
+    const subjectOptions = useMemo(() => {
+        if (courseFilter !== 'all') {
+            return courses?.find(c => c.courseId === courseFilter)?.subjects ?? [];
+        }
+        if (batchFilter !== 'all') {
+            const b = batches?.find(x => x.batchId === batchFilter);
+            if (b?.courseId) return courses?.find(c => c.courseId === b.courseId)?.subjects ?? [];
+        }
+        return [];
+    }, [courses, batches, courseFilter, batchFilter]);
 
-    // Automatically ensure activeBatchId belongs to the filtered batch list
+    // Reset invalid child filters when parent changes
     useEffect(() => {
-        if (filteredBatches.length > 0) {
-            const exists = filteredBatches.some(b => b.batchId === selectedBatchId);
-            if (!exists) {
-                setSelectedBatchId(filteredBatches[0].batchId);
-            }
-        } else {
-            setSelectedBatchId(null);
+        if (courseFilter !== 'all' && !courseOptions.some(c => c.courseId === courseFilter)) {
+            setCourseFilter('all');
         }
-    }, [filteredBatches, selectedBatchId]);
+    }, [courseOptions, courseFilter]);
 
-    // Dynamic Cascading Handlers
-    const handleBranchFilterChange = (newBranchId: string) => {
-        setSelectedBranchId(newBranchId);
-        selectBranch(newBranchId === 'all' ? null : newBranchId);
-        setMessage(null);
-
-        // Cascading reset: if active course is not in the new branch, reset course to 'all'
-        if (selectedCourseId !== 'all') {
-            const targetBranch = workspace?.branches?.find(br => br.branchId === newBranchId);
-            const courseStillValid = courses?.some(c => {
-                if (c.courseId !== selectedCourseId) return false;
-                if (newBranchId === 'all') return true;
-                if (c.branchId && c.branchId === newBranchId) return true;
-                if (batches?.some(b => b.courseId === c.courseId && (
-                    (b.branchId && b.branchId === newBranchId) ||
-                    (targetBranch && b.branchName && b.branchName.toLowerCase() === targetBranch.name.toLowerCase())
-                ))) return true;
-                if (!c.branchId) return true;
-                return false;
-            });
-            if (!courseStillValid) {
-                setSelectedCourseId('all');
-            }
+    useEffect(() => {
+        if (batchFilter !== 'all' && !batchOptions.some(b => b.batchId === batchFilter)) {
+            setBatchFilter('all');
         }
-    };
+    }, [batchOptions, batchFilter]);
 
-    const handleCourseFilterChange = (newCourseId: string) => {
-        setSelectedCourseId(newCourseId);
-        setMessage(null);
+    useEffect(() => {
+        if (subjectFilter !== 'all' && !subjectOptions.some(s => s.subjectId === subjectFilter)) {
+            setSubjectFilter('all');
+        }
+    }, [subjectOptions, subjectFilter]);
 
-        // Auto-select first batch belonging to the selected course if current batch is not in it
-        if (newCourseId !== 'all') {
-            const currentMatch = filteredBatches.some(b => b.batchId === selectedBatchId && b.courseId === newCourseId);
-            if (!currentMatch) {
-                const targetBranch = workspace?.branches?.find(br => br.branchId === selectedBranchId);
-                const firstBatch = batches?.find(b => {
-                    if (b.courseId !== newCourseId) return false;
-                    if (selectedBranchId !== 'all') {
-                        const matchBranch = (b.branchId && b.branchId === selectedBranchId) ||
-                            (targetBranch && b.branchName && b.branchName.toLowerCase() === targetBranch.name.toLowerCase());
-                        if (!matchBranch) return false;
+    // Data state
+    const DAILY_PAGE_SIZE = 6;
+    const [dailyPage, setDailyPage] = useState(1);
+    const [loading, setLoading] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+    // Daily student state
+    const [studentDailyRows, setStudentDailyRows] = useState<StudentDailyRow[]>([]);
+    const [studentDailySummary, setStudentDailySummary] = useState<SummaryCounts>({ totalMembers: 0, present: 0, absent: 0, late: 0, halfDay: 0, onLeave: 0, notMarked: 0 });
+    const [studentEdits, setStudentEdits] = useState<Record<string, { status: AttendanceStatus | null; remarks: string }>>({});
+    const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
+
+    // Daily staff state
+    const [staffDailyRows, setStaffDailyRows] = useState<StaffDailyRow[]>([]);
+    const [staffDailySummary, setStaffDailySummary] = useState<SummaryCounts>({ totalMembers: 0, present: 0, absent: 0, late: 0, halfDay: 0, onLeave: 0, notMarked: 0 });
+    const [staffEdits, setStaffEdits] = useState<Record<string, { status: AttendanceStatus | null; checkInTime: string; checkOutTime: string; remarks: string }>>({});
+    const [selectedStaffKeys, setSelectedStaffKeys] = useState<Set<string>>(new Set());
+
+    // Weekly state
+    const [studentWeekly, setStudentWeekly] = useState<StudentWeeklyResponse | null>(null);
+    const [staffWeekly, setStaffWeekly] = useState<StaffWeeklyResponse | null>(null);
+
+    // Monthly state
+    const [groupMonthDays, setGroupMonthDays] = useState<MonthlyGroupDay[]>([]);
+    const [individualStudentMonth, setIndividualStudentMonth] = useState<IndividualStudentMonthlyResponse | null>(null);
+    const [individualStaffMonth, setIndividualStaffMonth] = useState<IndividualStaffMonthlyResponse | null>(null);
+
+    const weekTo = useMemo(() => addDays(weekFrom, 6), [weekFrom]);
+
+    const loadData = useCallback(async () => {
+        setLoading(true);
+        try {
+            const qs = new URLSearchParams();
+            if (branchFilter !== 'all') qs.set('branchId', branchFilter);
+            if (activeTab === 'student') {
+                if (courseFilter !== 'all') qs.set('courseId', courseFilter);
+                if (batchFilter !== 'all') qs.set('batchId', batchFilter);
+                if (subjectFilter !== 'all') qs.set('subjectId', subjectFilter);
+
+                if (viewMode === 'daily') {
+                    qs.set('mode', 'student-daily');
+                    qs.set('date', selectedDate);
+                    const res = await api<{ date: string; summary: SummaryCounts; students: StudentDailyRow[] }>(`/attendance?${qs.toString()}`);
+                    setStudentDailyRows(res.students ?? []);
+                    setStudentDailySummary(res.summary);
+                    const init: Record<string, { status: AttendanceStatus | null; remarks: string }> = {};
+                    for (const s of res.students ?? []) {
+                        init[`${s.batchId}:${s.studentId}`] = { status: s.status, remarks: s.remarks ?? '' };
                     }
-                    return true;
-                });
-                if (firstBatch) {
-                    setSelectedBatchId(firstBatch.batchId);
+                    setStudentEdits(init);
+                    setSelectedRowKeys(new Set());
+                } else if (viewMode === 'weekly') {
+                    qs.set('mode', 'student-weekly');
+                    qs.set('from', weekFrom);
+                    qs.set('to', weekTo);
+                    const res = await api<StudentWeeklyResponse>(`/attendance?${qs.toString()}`);
+                    setStudentWeekly(res);
+                } else {
+                    qs.set('mode', 'student-monthly');
+                    qs.set('month', selectedMonth);
+                    if (selectedStudentId) qs.set('studentId', selectedStudentId);
+                    const res = await api<({ mode: 'group'; days: MonthlyGroupDay[] } | IndividualStudentMonthlyResponse)>(`/attendance?${qs.toString()}`);
+                    if (res.mode === 'individual') {
+                        setIndividualStudentMonth(res);
+                    } else {
+                        setIndividualStudentMonth(null);
+                        setGroupMonthDays(res.days ?? []);
+                    }
+                }
+            } else {
+                if (viewMode === 'daily') {
+                    qs.set('mode', 'staff-daily');
+                    qs.set('date', selectedDate);
+                    const res = await api<{ summary: SummaryCounts; staff: StaffDailyRow[] }>(`/attendance?${qs.toString()}`);
+                    setStaffDailyRows(res.staff ?? []);
+                    setStaffDailySummary(res.summary);
+                    const init: Record<string, { status: AttendanceStatus | null; checkInTime: string; checkOutTime: string; remarks: string }> = {};
+                    for (const s of res.staff ?? []) {
+                        init[s.userId] = {
+                            status: s.status,
+                            checkInTime: s.checkInTime ?? '',
+                            checkOutTime: s.checkOutTime ?? '',
+                            remarks: s.remarks ?? '',
+                        };
+                    }
+                    setStaffEdits(init);
+                    setSelectedStaffKeys(new Set());
+                } else if (viewMode === 'weekly') {
+                    qs.set('mode', 'staff-weekly');
+                    qs.set('from', weekFrom);
+                    qs.set('to', weekTo);
+                    const res = await api<StaffWeeklyResponse>(`/attendance?${qs.toString()}`);
+                    setStaffWeekly(res);
+                } else {
+                    qs.set('mode', 'staff-monthly');
+                    qs.set('month', selectedMonth);
+                    if (selectedStaffId) qs.set('userId', selectedStaffId);
+                    const res = await api<({ mode: 'group'; days: MonthlyGroupDay[] } | IndividualStaffMonthlyResponse)>(`/attendance?${qs.toString()}`);
+                    if (res.mode === 'individual') {
+                        setIndividualStaffMonth(res);
+                    } else {
+                        setIndividualStaffMonth(null);
+                        setGroupMonthDays(res.days ?? []);
+                    }
                 }
             }
+        } catch (err) {
+            setBanner({ type: 'error', text: (err as Error).message });
+        } finally {
+            setLoading(false);
         }
-    };
+    }, [activeTab, viewMode, branchFilter, courseFilter, batchFilter, subjectFilter, selectedDate, weekFrom, weekTo, selectedMonth, selectedStudentId, selectedStaffId]);
 
-    const handleBatchFilterChange = (newBatchId: string) => {
-        if (newBatchId === 'all') {
-            setSelectedBatchId(filteredBatches[0]?.batchId ?? null);
+    useEffect(() => {
+        loadData();
+    }, [loadData]);
+
+    // Keep student/staff options populated and in sync with filters for Monthly Individual dropdown
+    useEffect(() => {
+        if (viewMode === 'monthly' && activeTab === 'student') {
+            const qs = new URLSearchParams({ mode: 'student-daily', date: selectedDate });
+            if (branchFilter !== 'all') qs.set('branchId', branchFilter);
+            if (courseFilter !== 'all') qs.set('courseId', courseFilter);
+            if (batchFilter !== 'all') qs.set('batchId', batchFilter);
+            api<{ students: StudentDailyRow[] }>(`/attendance?${qs.toString()}`)
+                .then(res => setStudentDailyRows(res.students ?? []))
+                .catch(() => {});
+        }
+        if (viewMode === 'monthly' && activeTab === 'staff' && !isInstructor) {
+            const qs = new URLSearchParams({ mode: 'staff-daily', date: selectedDate });
+            if (branchFilter !== 'all') qs.set('branchId', branchFilter);
+            api<{ staff: StaffDailyRow[] }>(`/attendance?${qs.toString()}`)
+                .then(res => setStaffDailyRows(res.staff ?? []))
+                .catch(() => {});
+        }
+    }, [viewMode, activeTab, branchFilter, courseFilter, batchFilter, selectedDate, isInstructor]);
+
+    const q = searchQuery.trim().toLowerCase();
+    const filteredStudentDaily = useMemo(() => {
+        return studentDailyRows.filter(
+            s => !q || s.name.toLowerCase().includes(q) || s.enrollmentNumber.toLowerCase().includes(q)
+        );
+    }, [studentDailyRows, q]);
+
+    const paginatedStudentDaily = useMemo(() => {
+        const start = (dailyPage - 1) * DAILY_PAGE_SIZE;
+        return filteredStudentDaily.slice(start, start + DAILY_PAGE_SIZE);
+    }, [filteredStudentDaily, dailyPage]);
+
+    const staffDepartments = useMemo(() => {
+        return [...new Set(staffDailyRows.map(s => s.title || s.role).filter(Boolean))].sort();
+    }, [staffDailyRows]);
+
+    const filteredStaffDaily = useMemo(() => {
+        return staffDailyRows.filter(s => {
+            if (departmentFilter !== 'all' && (s.title || s.role) !== departmentFilter) return false;
+            if (q && !s.name.toLowerCase().includes(q) && !s.membershipId.toLowerCase().includes(q) && !s.title.toLowerCase().includes(q)) return false;
+            return true;
+        });
+    }, [staffDailyRows, departmentFilter, q]);
+
+    const paginatedStaffDaily = useMemo(() => {
+        const start = (dailyPage - 1) * DAILY_PAGE_SIZE;
+        return filteredStaffDaily.slice(start, start + DAILY_PAGE_SIZE);
+    }, [filteredStaffDaily, dailyPage]);
+
+    useEffect(() => {
+        setDailyPage(1);
+    }, [activeTab, viewMode, branchFilter, courseFilter, batchFilter, subjectFilter, departmentFilter, searchQuery, selectedDate]);
+
+    // Live summary cards based on active tab & view
+    const activeSummary: SummaryCounts = useMemo(() => {
+        if (activeTab === 'student') {
+            if (viewMode === 'daily') return studentDailySummary;
+            if (viewMode === 'monthly' && selectedStudentId && individualStudentMonth) return individualStudentMonth.summary;
+            if (viewMode === 'monthly') {
+                return groupMonthDays.reduce<SummaryCounts>(
+                    (acc, d) => ({
+                        totalMembers: Math.max(acc.totalMembers, d.totalEligible),
+                        present: acc.present + d.present,
+                        absent: acc.absent + d.absent,
+                        late: acc.late + d.late,
+                        halfDay: acc.halfDay + d.halfDay,
+                        onLeave: acc.onLeave + d.onLeave,
+                        notMarked: acc.notMarked + d.notMarked,
+                    }),
+                    { totalMembers: 0, present: 0, absent: 0, late: 0, halfDay: 0, onLeave: 0, notMarked: 0 }
+                );
+            }
+            if (viewMode === 'weekly' && studentWeekly) {
+                return studentWeekly.students.reduce<SummaryCounts>(
+                    (acc, s) => ({
+                        totalMembers: studentWeekly.students.length,
+                        present: acc.present + s.summary.present,
+                        absent: acc.absent + s.summary.absent,
+                        late: acc.late + s.summary.late,
+                        halfDay: acc.halfDay + s.summary.halfDay,
+                        onLeave: acc.onLeave + s.summary.onLeave,
+                        notMarked: acc.notMarked + s.summary.notMarked,
+                    }),
+                    { totalMembers: studentWeekly.students.length, present: 0, absent: 0, late: 0, halfDay: 0, onLeave: 0, notMarked: 0 }
+                );
+            }
+            return studentDailySummary;
         } else {
-            setSelectedBatchId(newBatchId);
-            const batchObj = batches?.find(b => b.batchId === newBatchId);
-            if (batchObj?.courseId && selectedCourseId === 'all') {
-                setSelectedCourseId(batchObj.courseId);
+            if (viewMode === 'daily') return staffDailySummary;
+            if (viewMode === 'monthly' && selectedStaffId && individualStaffMonth) return individualStaffMonth.summary;
+            if (viewMode === 'monthly') {
+                return groupMonthDays.reduce<SummaryCounts>(
+                    (acc, d) => ({
+                        totalMembers: Math.max(acc.totalMembers, d.totalEligible),
+                        present: acc.present + d.present,
+                        absent: acc.absent + d.absent,
+                        late: acc.late + d.late,
+                        halfDay: acc.halfDay + d.halfDay,
+                        onLeave: acc.onLeave + d.onLeave,
+                        notMarked: acc.notMarked + d.notMarked,
+                    }),
+                    { totalMembers: 0, present: 0, absent: 0, late: 0, halfDay: 0, onLeave: 0, notMarked: 0 }
+                );
             }
-        }
-        setMatrixEdits({});
-        setMessage(null);
-    };
-
-    const clearAllAttendanceFilters = () => {
-        setSelectedBranchId('all');
-        selectBranch(null);
-        setSelectedCourseId('all');
-        if (batches && batches.length > 0) {
-            setSelectedBatchId(batches[0].batchId);
-        }
-        setMessage(null);
-    };
-
-    // Students for the Student View, filtered on the server by branch, course and batch (enrollment-based, exact match).
-    // While batches are still loading there is no batch to filter by, so wait instead of listing every student.
-    const studentsQuery = batches
-        ? `/students?limit=200${selectedBranchId !== 'all' ? `&branchId=${selectedBranchId}` : ''}${
-            activeBatchId ? `&batchId=${activeBatchId}` : selectedCourseId !== 'all' ? `&courseId=${selectedCourseId}` : ''}`
-        : null;
-    const { data: studentsList, loading: studentsLoading } = useApi<{ students: Array<{ studentId: string; firstName: string; lastName: string; email: string; batches?: string; branchId?: string; branchName?: string }> }>(
-        studentsQuery
-    );
-    // A batch or course filter that matches no batch must show no students, not everyone.
-    const noMatchingBatch = !!batches && !activeBatchId && (selectedBranchId !== 'all' || selectedCourseId !== 'all');
-    const dynamicStudents = useMemo(
-        () => (noMatchingBatch ? [] : studentsList?.students ?? []),
-        [studentsList?.students, noMatchingBatch]
-    );
-
-    // Register query for matrix
-    const start = windowStart(weekOffset);
-    const end = new Date(start);
-    end.setUTCDate(end.getUTCDate() + 13);
-    const { data: register, error: registerError, reload: reloadRegister, loading: registerLoading } = useApi<Register>(
-        activeBatchId ? `/attendance?batchId=${activeBatchId}&from=${iso(start)}&to=${iso(end)}` : null
-    );
-
-    // Daily roll call query (students)
-    const { data: dailyData, error: dailyError, reload: reloadDaily, loading: dailyLoading } = useApi<DailyAttendanceResponse>(
-        activeBatchId && dailyDate ? `/attendance?batchId=${activeBatchId}&date=${dailyDate}` : null
-    );
-
-    // Staff Attendance query
-    const staffQueryUrl = !isInstructor && viewMode === 'staff'
-        ? `/attendance?type=staff&date=${staffDate}${selectedBranchId !== 'all' ? `&branchId=${selectedBranchId}` : ''}`
-        : null;
-    const { data: staffData, error: staffError, reload: reloadStaff, loading: staffLoading } = useApi<StaffAttendanceResponse>(staffQueryUrl);
-
-    // Student attendance query with dynamic timeframe filtering
-    const studentQueryUrl = selectedStudentId
-        ? `/attendance?studentId=${selectedStudentId}${studentFrom ? `&from=${studentFrom}` : ''}${studentTo ? `&to=${studentTo}` : ''}`
-        : null;
-
-    const { data: studentData, error: studentError, reload: reloadStudent, loading: studentLoading } = useApi<StudentAttendanceResponse>(
-        studentQueryUrl
-    );
-
-    // Sync daily edits when dailyData arrives
-    useEffect(() => {
-        if (dailyData?.students) {
-            const initial: Record<string, { status: StatusKey; remarks: string }> = {};
-            dailyData.students.forEach(s => {
-                const k = keyOf(s.status ?? undefined);
-                if (k) {
-                    initial[s.studentId] = { status: k, remarks: s.remarks || '' };
-                }
-            });
-            setDailyEdits(initial);
-        }
-    }, [dailyData]);
-
-    // Sync staff edits when staffData arrives
-    useEffect(() => {
-        if (staffData?.staff) {
-            const initial: Record<string, { status: StatusKey; remarks: string; branchId?: string }> = {};
-            staffData.staff.forEach(s => {
-                const k = keyOf(s.status ?? undefined);
-                if (k) {
-                    initial[s.userId] = { status: k, remarks: s.remarks || '', branchId: s.branchId };
-                }
-            });
-            setStaffEdits(initial);
-        }
-    }, [staffData]);
-
-    // Ensure student record batch id has default or matches student's enrolled batch
-    useEffect(() => {
-        if (studentData?.student?.enrolledBatches && studentData.student.enrolledBatches.length > 0) {
-            const firstEnrolled = studentData.student.enrolledBatches[0].batchId;
-            if (!studentRecordBatchId || !batches?.some(b => b.batchId === studentRecordBatchId)) {
-                setStudentRecordBatchId(firstEnrolled);
+            if (viewMode === 'weekly' && staffWeekly) {
+                return staffWeekly.staff.reduce<SummaryCounts>(
+                    (acc, s) => ({
+                        totalMembers: staffWeekly.staff.length,
+                        present: acc.present + s.summary.present,
+                        absent: acc.absent + s.summary.absent,
+                        late: acc.late + s.summary.late,
+                        halfDay: acc.halfDay + s.summary.halfDay,
+                        onLeave: acc.onLeave + s.summary.onLeave,
+                        notMarked: acc.notMarked + s.summary.notMarked,
+                    }),
+                    { totalMembers: staffWeekly.staff.length, present: 0, absent: 0, late: 0, halfDay: 0, onLeave: 0, notMarked: 0 }
+                );
             }
-        } else if ((activeBatchId || batches?.[0]?.batchId) && !studentRecordBatchId) {
-            setStudentRecordBatchId(activeBatchId || batches![0].batchId);
+            return staffDailySummary;
         }
-    }, [studentData, activeBatchId, studentRecordBatchId, batches]);
+    }, [activeTab, viewMode, studentDailySummary, staffDailySummary, selectedStudentId, individualStudentMonth, selectedStaffId, individualStaffMonth, groupMonthDays, studentWeekly, staffWeekly]);
 
-    // Ensure student picker defaults to first matching student
-    // Keep the selected student inside the filtered list: switch to the first match, or clear it when nobody matches.
-    useEffect(() => {
-        if (studentsLoading || (!studentsList && !noMatchingBatch)) return;
-        if (selectedStudentId && dynamicStudents.some(s => s.studentId === selectedStudentId)) return;
-        setSelectedStudentId(dynamicStudents[0]?.studentId ?? null);
-    }, [selectedStudentId, dynamicStudents, studentsList, studentsLoading, noMatchingBatch]);
-
-    // Handlers for Daily Roll Call (Students)
-    const setDailyStudentStatus = (studentId: string, status: StatusKey) => {
-        setDailyEdits(prev => ({
-            ...prev,
-            [studentId]: {
-                status,
-                remarks: prev[studentId]?.remarks || ''
-            }
-        }));
-    };
-
-    const setDailyStudentRemarks = (studentId: string, remarks: string) => {
-        setDailyEdits(prev => ({
-            ...prev,
-            [studentId]: {
-                status: prev[studentId]?.status || 'P',
-                remarks
-            }
-        }));
-    };
-
-    const markAllDaily = (status: StatusKey) => {
-        if (!dailyData?.students) return;
-        const next: Record<string, { status: StatusKey; remarks: string }> = {};
-        dailyData.students.forEach(s => {
-            next[s.studentId] = {
-                status,
-                remarks: dailyEdits[s.studentId]?.remarks || ''
-            };
-        });
-        setDailyEdits(next);
-        setMessage(`All ${L.studentsLower} marked as ${statusConfig[status].label} for ${formatFriendlyDate(dailyDate)}.`);
-        setMessageType('success');
-    };
-
-    const clearDailyMarks = () => {
-        setDailyEdits({});
-        setMessage(`${L.student} attendance cleared for this date.`);
-        setMessageType('success');
-    };
-
-    const saveDailyAttendance = async () => {
-        if (!activeBatchId) return;
+    // Save Student Daily Attendance (single row or all modified/marked rows)
+    const saveStudentRows = async (rowsToSave: StudentDailyRow[]) => {
+        if (rowsToSave.length === 0) return;
         setSaving(true);
+        setBanner(null);
         try {
-            const records = Object.entries(dailyEdits).map(([studentId, data]) => ({
-                studentId,
-                status: statusConfig[data.status].value,
-                remarks: data.remarks || null
-            }));
-
-            await api('/attendance', {
-                method: 'POST',
-                body: JSON.stringify({
-                    batchId: activeBatchId,
-                    sessionDate: dailyDate,
-                    records
-                })
-            });
-
-            setMessage(`Attendance saved for ${formatFriendlyDate(dailyDate)} (${records.length} ${L.studentsLower} recorded).`);
-            setMessageType('success');
-            reloadDaily();
-            reloadRegister();
-            if (selectedStudentId) reloadStudent();
-        } catch (err) {
-            setMessage((err as Error).message);
-            setMessageType('error');
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    // Handlers for Staff Attendance
-    const setStaffMemberStatus = (userId: string, status: StatusKey, branchId?: string) => {
-        setStaffEdits(prev => ({
-            ...prev,
-            [userId]: {
-                status,
-                remarks: prev[userId]?.remarks || '',
-                branchId: branchId || prev[userId]?.branchId
+            const byBatch = new Map<string, Array<{ studentId: string; status: string; remarks: string | null }>>();
+            for (const row of rowsToSave) {
+                const edit = studentEdits[`${row.batchId}:${row.studentId}`];
+                const status = edit?.status ?? row.status ?? 'present';
+                const remarks = edit?.remarks ?? row.remarks ?? null;
+                if (!byBatch.has(row.batchId)) byBatch.set(row.batchId, []);
+                byBatch.get(row.batchId)!.push({ studentId: row.studentId, status, remarks });
             }
-        }));
-    };
-
-    const setStaffMemberRemarks = (userId: string, remarks: string, branchId?: string) => {
-        setStaffEdits(prev => ({
-            ...prev,
-            [userId]: {
-                status: prev[userId]?.status || 'P',
-                remarks,
-                branchId: branchId || prev[userId]?.branchId
-            }
-        }));
-    };
-
-    const markAllStaff = (status: StatusKey) => {
-        if (!staffData?.staff) return;
-        const next: Record<string, { status: StatusKey; remarks: string; branchId?: string }> = {};
-        staffData.staff.forEach(s => {
-            next[s.userId] = {
-                status,
-                remarks: staffEdits[s.userId]?.remarks || '',
-                branchId: s.branchId
-            };
-        });
-        setStaffEdits(next);
-        setMessage(`All staff marked as ${statusConfig[status].label} for ${formatFriendlyDate(staffDate)}.`);
-        setMessageType('success');
-    };
-
-    const clearStaffMarks = () => {
-        setStaffEdits({});
-        setMessage('Staff attendance marks reset for this date.');
-        setMessageType('success');
-    };
-
-    const saveStaffAttendance = async () => {
-        setSaving(true);
-        try {
-            const records = Object.entries(staffEdits).map(([userId, data]) => ({
-                userId,
-                status: statusConfig[data.status].value,
-                remarks: data.remarks || null,
-                branchId: data.branchId || null
-            }));
-
-            await api('/attendance', {
-                method: 'POST',
-                body: JSON.stringify({
-                    type: 'staff',
-                    sessionDate: staffDate,
-                    records
-                })
-            });
-
-            setMessage(`Staff attendance saved for ${formatFriendlyDate(staffDate)} (${records.length} staff recorded).`);
-            setMessageType('success');
-            reloadStaff();
-        } catch (err) {
-            setMessage((err as Error).message);
-            setMessageType('error');
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    // Handlers for Particular Student Attendance Management
-    const saveStudentRecord = async () => {
-        if (!selectedStudentId) {
-            showPopup(`Please select a ${L.studentLower} first.`, 'error');
-            return;
-        }
-
-        // Determine effective batch: selected record batch, or student's enrolled batch, or active batch, or first available batch
-        const studentEnrolledBatch = studentData?.student?.enrolledBatches?.[0]?.batchId;
-        const targetBatchId = studentRecordBatchId || studentEnrolledBatch || activeBatchId || batches?.[0]?.batchId;
-
-        if (!targetBatchId) {
-            showPopup(`No ${L.batchesLower} found. Please create a ${L.batchLower} before recording attendance.`, 'error');
-            return;
-        }
-
-        if (studentRecordBatchId !== targetBatchId) {
-            setStudentRecordBatchId(targetBatchId);
-        }
-
-        setSaving(true);
-        try {
-            await api('/attendance', {
-                method: 'POST',
-                body: JSON.stringify({
-                    batchId: targetBatchId,
-                    sessionDate: studentRecordDate,
-                    studentId: selectedStudentId,
-                    status: statusConfig[studentRecordStatus].value,
-                    remarks: studentRecordRemarks || null
-                })
-            });
-
-            const statusLabel = statusConfig[studentRecordStatus].label;
-            const studentName = studentData?.student.name || 'Student';
-            const friendlyDate = formatFriendlyDate(studentRecordDate);
-
-            showPopup(
-                `Attendance recorded successfully for ${studentName} on ${friendlyDate}.`,
-                'success',
-                { studentName, date: friendlyDate, statusLabel }
-            );
-
-            setStudentRecordRemarks('');
-            reloadStudent();
-            reloadDaily();
-            reloadRegister();
-        } catch (err) {
-            showPopup((err as Error).message || 'Failed to save attendance record.', 'error');
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const cycleStudentStatus = async (record: StudentAttendanceRecord) => {
-        if (!canMark) return;
-        const currentKey = keyOf(record.status) || 'P';
-        const nextKey = KEYS[(KEYS.indexOf(currentKey) + 1) % KEYS.length];
-        try {
-            await api('/attendance', {
-                method: 'POST',
-                body: JSON.stringify({
-                    batchId: record.batchId,
-                    sessionDate: record.sessionDate,
-                    studentId: selectedStudentId,
-                    status: statusConfig[nextKey].value,
-                    remarks: record.remarks
-                })
-            });
-            reloadStudent();
-            reloadDaily();
-            reloadRegister();
-        } catch (err) {
-            setMessage((err as Error).message);
-            setMessageType('error');
-        }
-    };
-
-    const deleteStudentRecord = async (sessionDate: string) => {
-        if (!canMark) return;
-        if (!window.confirm(`Delete attendance record for ${formatFriendlyDate(sessionDate)}?`)) return;
-        try {
-            await api(`/attendance?studentId=${selectedStudentId}&sessionDate=${sessionDate}`, {
-                method: 'DELETE'
-            });
-            setMessage(`Attendance record deleted for ${formatFriendlyDate(sessionDate)}.`);
-            setMessageType('success');
-            reloadStudent();
-            reloadDaily();
-            reloadRegister();
-        } catch (err) {
-            setMessage((err as Error).message);
-            setMessageType('error');
-        }
-    };
-
-    // Handlers for Matrix Register
-    const statusAtMatrix = (studentId: string, date: string, records: Record<string, string>) =>
-        matrixEdits[date]?.[studentId] ?? keyOf(records[date]);
-
-    const cycleMatrix = (date: string, studentId: string, current: StatusKey | undefined) => {
-        const nextKey = KEYS[(current ? KEYS.indexOf(current) + 1 : 0) % KEYS.length];
-        setMatrixEdits(prev => ({
-            ...prev,
-            [date]: { ...prev[date], [studentId]: nextKey }
-        }));
-    };
-
-    const saveMatrix = async () => {
-        if (!activeBatchId) return;
-        setSaving(true);
-        try {
-            for (const [sessionDate, byStudent] of Object.entries(matrixEdits)) {
-                const records = Object.entries(byStudent).map(([studentId, key]) => ({
-                    studentId,
-                    status: statusConfig[key].value
-                }));
+            for (const [batchId, records] of byBatch.entries()) {
                 await api('/attendance', {
                     method: 'POST',
-                    body: JSON.stringify({ batchId: activeBatchId, sessionDate, records })
+                    body: JSON.stringify({
+                        batchId,
+                        sessionDate: selectedDate,
+                        subjectId: subjectFilter !== 'all' ? subjectFilter : undefined,
+                        records,
+                    }),
                 });
             }
-            setMatrixEdits({});
-            setMessage('Attendance changes saved.');
-            setMessageType('success');
-            reloadRegister();
-            reloadDaily();
-            if (selectedStudentId) reloadStudent();
+            setBanner({ type: 'success', text: `Saved attendance for ${rowsToSave.length} ${L.studentLower}(s) on ${selectedDate}.` });
+            await loadData();
         } catch (err) {
-            setMessage((err as Error).message);
-            setMessageType('error');
+            setBanner({ type: 'error', text: (err as Error).message });
         } finally {
             setSaving(false);
         }
     };
 
-    // Calculate Summary Counts depending on view mode
-    const summaryCounts: Record<StatusKey, number> = { P: 0, A: 0, L: 0, E: 0 };
-    if (viewMode === 'staff') {
-        Object.values(staffEdits).forEach(item => {
-            if (item.status) summaryCounts[item.status]++;
+    const handleBulkMarkStudents = (status: AttendanceStatus) => {
+        const targets = selectedRowKeys.size > 0
+            ? filteredStudentDaily.filter(r => selectedRowKeys.has(`${r.batchId}:${r.studentId}`))
+            : filteredStudentDaily;
+        setStudentEdits(prev => {
+            const next = { ...prev };
+            for (const r of targets) {
+                const key = `${r.batchId}:${r.studentId}`;
+                next[key] = { status, remarks: next[key]?.remarks ?? '' };
+            }
+            return next;
         });
-    } else if (viewMode === 'daily') {
-        Object.values(dailyEdits).forEach(item => {
-            if (item.status) summaryCounts[item.status]++;
-        });
-    } else if (viewMode === 'student' && studentData?.summary) {
-        summaryCounts.P = studentData.summary.present;
-        summaryCounts.A = studentData.summary.absent;
-        summaryCounts.L = studentData.summary.late;
-        summaryCounts.E = studentData.summary.excused;
-    } else if (register) {
-        register.students.forEach(s => register.sessions.forEach(d => {
-            const k = statusAtMatrix(s.studentId, d, s.records);
-            if (k) summaryCounts[k]++;
-        }));
-    }
+    };
 
-    const totalSummaryCount = Object.values(summaryCounts).reduce((a, b) => a + b, 0);
-
-    const pendingMatrixChanges = Object.values(matrixEdits).reduce((n, d) => n + Object.keys(d).length, 0);
-    const rangeLabel = `${new Date(`${iso(start)}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${new Date(`${iso(end)}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
-
-    // Quick open student profile handler
-    const openStudentAttendance = (studentId: string) => {
-        setSelectedStudentId(studentId);
-        setViewMode('student');
-        if (!studentRecordBatchId) {
-            const fallback = activeBatchId || batches?.[0]?.batchId;
-            if (fallback) setStudentRecordBatchId(fallback);
+    const saveStaffRows = async (rowsToSave: StaffDailyRow[]) => {
+        if (rowsToSave.length === 0) return;
+        setSaving(true);
+        setBanner(null);
+        try {
+            const records = rowsToSave.map(row => {
+                const edit = staffEdits[row.userId];
+                return {
+                    userId: row.userId,
+                    branchId: row.branchId,
+                    status: edit?.status ?? row.status ?? 'present',
+                    checkInTime: edit?.checkInTime || null,
+                    checkOutTime: edit?.checkOutTime || null,
+                    remarks: edit?.remarks || null,
+                };
+            });
+            await api('/attendance', {
+                method: 'POST',
+                body: JSON.stringify({ type: 'staff', sessionDate: selectedDate, records }),
+            });
+            setBanner({ type: 'success', text: `Saved attendance for ${rowsToSave.length} staff member(s) on ${selectedDate}.` });
+            await loadData();
+        } catch (err) {
+            setBanner({ type: 'error', text: (err as Error).message });
+        } finally {
+            setSaving(false);
         }
     };
 
-    // Branch → Course → Batch, shown in front of the date selection of each view (staff has no course or batch)
-    const attendanceFilters = (branchOnly = false) => (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                {/* 1. Branch Selector */}
-                <div style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '0 10px',
-                    height: '36px',
-                    borderRadius: '8px',
-                    border: `1px solid ${selectedBranchId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
-                    background: selectedBranchId !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)',
-                    transition: 'all 0.15s ease'
-                }}>
-                    <Building2 size={14} color={selectedBranchId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
-                    <select
-                        value={selectedBranchId}
-                        onChange={e => { setMatrixEdits({}); handleBranchFilterChange(e.target.value); }}
-                        style={{
-                            border: 'none',
-                            background: 'transparent',
-                            outline: 'none',
-                            fontSize: '12.5px',
-                            fontWeight: selectedBranchId !== 'all' ? 600 : 500,
-                            color: selectedBranchId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
-                            cursor: 'pointer'
-                        }}
-                        aria-label="Filter attendance by branch"
-                    >
-                        <option value="all">All Branches ({workspace?.branches?.length ?? 0})</option>
-                        {(workspace?.branches ?? []).map(b => (
-                            <option key={b.branchId} value={b.branchId}>
-                                {b.name} {b.code ? `(${b.code})` : ''}
-                            </option>
-                        ))}
-                    </select>
-                </div>
+    const handleBulkMarkStaff = (status: AttendanceStatus) => {
+        const targets = selectedStaffKeys.size > 0
+            ? filteredStaffDaily.filter(r => selectedStaffKeys.has(r.userId))
+            : filteredStaffDaily;
+        setStaffEdits(prev => {
+            const next = { ...prev };
+            for (const r of targets) {
+                next[r.userId] = {
+                    status,
+                    checkInTime: next[r.userId]?.checkInTime ?? '',
+                    checkOutTime: next[r.userId]?.checkOutTime ?? '',
+                    remarks: next[r.userId]?.remarks ?? '',
+                };
+            }
+            return next;
+        });
+    };
 
-            {!branchOnly && (
+    const exportDailyCsv = () => {
+        if (activeTab === 'student') {
+            exportToCsv(
+                `student-daily-attendance-${selectedDate}.csv`,
+                [L.student, `${L.student} ID`, L.course, L.batch, L.subjects, 'Status', 'Remarks', 'Marked By'],
+                filteredStudentDaily.map(r => {
+                    const edit = studentEdits[`${r.batchId}:${r.studentId}`];
+                    const st = edit?.status ?? r.status;
+                    return [
+                        r.name,
+                        r.enrollmentNumber,
+                        r.courseTitle,
+                        r.batchName,
+                        r.subjects.map(s => s.name).join(', '),
+                        st ? STATUS_META[st].label : 'Not Marked',
+                        edit?.remarks ?? r.remarks ?? '',
+                        r.markedByName ?? '',
+                    ];
+                })
+            );
+        } else {
+            exportToCsv(
+                `staff-daily-attendance-${selectedDate}.csv`,
+                ['Staff Name', 'Designation', 'Branch', 'Status', 'Remarks', 'Marked By'],
+                filteredStaffDaily.map(r => {
+                    const edit = staffEdits[r.userId];
+                    const st = edit?.status ?? r.status;
+                    return [
+                        r.name,
+                        r.title,
+                        r.branchName,
+                        st ? STATUS_META[st].label : 'Not Marked',
+                        edit?.remarks ?? r.remarks ?? '',
+                        r.markedByName ?? '',
+                    ];
+                })
+            );
+        }
+    };
+
+    const uniqueStudentOptions = useMemo(() => {
+        const map = new Map<string, { studentId: string; name: string; enrollmentNumber: string }>();
+        for (const s of studentDailyRows) {
+            if (!map.has(s.studentId)) {
+                map.set(s.studentId, { studentId: s.studentId, name: s.name, enrollmentNumber: s.enrollmentNumber });
+            }
+        }
+        return Array.from(map.values());
+    }, [studentDailyRows]);
+
+    const filtersBarContent = (
+        <>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1 1 135px', minWidth: '125px' }}>
+                <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                    Branch
+                </span>
+                <select
+                    className="cs-input"
+                    disabled={branchScoped}
+                    value={branchFilter}
+                    onChange={e => {
+                        setBranchFilter(e.target.value);
+                        setCourseFilter('all');
+                        setBatchFilter('all');
+                        setSubjectFilter('all');
+                        setSelectedStudentId('');
+                        setSelectedStaffId('');
+                    }}
+                    style={{
+                        width: '100%',
+                        height: '38px',
+                        fontSize: '12.5px',
+                        fontWeight: branchFilter !== 'all' ? 600 : 500,
+                        borderRadius: '9px',
+                        background: branchScoped ? 'var(--cs-surface-2)' : 'var(--cs-surface)',
+                        borderColor: branchFilter !== 'all' ? 'rgba(99, 102, 241, 0.45)' : 'var(--cs-border)',
+                    }}
+                    aria-label="Filter by Branch"
+                >
+                    <option value="all">All Branches</option>
+                    {branches.map(b => (
+                        <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                    ))}
+                </select>
+            </div>
+
+            {activeTab === 'student' ? (
                 <>
-                    {/* 2. Course Selector (Dynamically Filtered by selected Branch) */}
-                    <div style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '0 10px',
-                        height: '36px',
-                        borderRadius: '8px',
-                        border: `1px solid ${selectedCourseId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
-                        background: selectedCourseId !== 'all' ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)',
-                        transition: 'all 0.15s ease'
-                    }}>
-                        <GraduationCap size={14} color={selectedCourseId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1.15 1 155px', minWidth: '135px' }}>
+                        <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                            {L.course}
+                        </span>
                         <select
-                            value={selectedCourseId}
-                            onChange={e => { setMatrixEdits({}); handleCourseFilterChange(e.target.value); }}
-                            style={{
-                                border: 'none',
-                                background: 'transparent',
-                                outline: 'none',
-                                fontSize: '12.5px',
-                                fontWeight: selectedCourseId !== 'all' ? 600 : 500,
-                                color: selectedCourseId !== 'all' ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
-                                cursor: 'pointer'
+                            className="cs-input"
+                            value={courseFilter}
+                            onChange={e => {
+                                setCourseFilter(e.target.value);
+                                setBatchFilter('all');
+                                setSubjectFilter('all');
+                                setSelectedStudentId('');
                             }}
-                            aria-label={`Filter attendance by ${L.courseLower}`}
+                            style={{
+                                width: '100%',
+                                height: '38px',
+                                fontSize: '12.5px',
+                                fontWeight: courseFilter !== 'all' ? 600 : 500,
+                                borderRadius: '9px',
+                                borderColor: courseFilter !== 'all' ? 'rgba(99, 102, 241, 0.45)' : 'var(--cs-border)',
+                            }}
+                            aria-label={`Filter by ${L.course}`}
                         >
-                            <option value="all">
-                                {selectedBranchId !== 'all'
-                                    ? `All ${L.courses} (${dynamicCourses.length} in Branch)`
-                                    : `All ${L.courses} (${dynamicCourses.length})`}
-                            </option>
-                            {dynamicCourses.map(c => (
-                                <option key={c.courseId} value={c.courseId}>
-                                    {c.title} ({c.code})
-                                </option>
+                            <option value="all">All {L.courses}</option>
+                            {courseOptions.map(c => (
+                                <option key={c.courseId} value={c.courseId}>{c.title}</option>
                             ))}
                         </select>
                     </div>
 
-                    {/* 3. Batch Selector (Dynamically Filtered by Course & Branch) */}
-                    <div style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '0 10px',
-                        height: '36px',
-                        borderRadius: '8px',
-                        border: `1px solid ${selectedBatchId ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
-                        background: selectedBatchId ? 'rgba(108, 99, 255, 0.05)' : 'var(--cs-surface-2)',
-                        transition: 'all 0.15s ease'
-                    }}>
-                        <Calendar size={14} color={selectedBatchId ? 'var(--cs-primary)' : 'var(--cs-text-muted)'} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1.15 1 155px', minWidth: '135px' }}>
+                        <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                            {L.batch}
+                        </span>
                         <select
-                            value={activeBatchId ?? ''}
-                            onChange={e => { setMatrixEdits({}); handleBatchFilterChange(e.target.value); }}
-                            style={{
-                                border: 'none',
-                                background: 'transparent',
-                                outline: 'none',
-                                fontSize: '12.5px',
-                                fontWeight: selectedBatchId ? 600 : 500,
-                                color: selectedBatchId ? 'var(--cs-primary)' : 'var(--cs-text-primary)',
-                                cursor: 'pointer'
+                            className="cs-input"
+                            value={batchFilter}
+                            onChange={e => {
+                                setBatchFilter(e.target.value);
+                                setSubjectFilter('all');
+                                setSelectedStudentId('');
                             }}
-                            aria-label={`Select active ${L.batchLower} for attendance`}
+                            style={{
+                                width: '100%',
+                                height: '38px',
+                                fontSize: '12.5px',
+                                fontWeight: batchFilter !== 'all' ? 600 : 500,
+                                borderRadius: '9px',
+                                borderColor: batchFilter !== 'all' ? 'rgba(99, 102, 241, 0.45)' : 'var(--cs-border)',
+                            }}
+                            aria-label={`Filter by ${L.batch}`}
                         >
-                            {filteredBatches.length === 0 ? (
-                                <option value="" disabled>No {L.batchesLower} matching filters</option>
-                            ) : (
-                                filteredBatches.map(b => (
-                                    <option key={b.batchId} value={b.batchId}>
-                                        {b.name} {b.courseTitle ? `• ${b.courseTitle}` : ''} {selectedBranchId === 'all' && b.branchName ? `(${b.branchName})` : ''}
-                                    </option>
-                                ))
-                            )}
+                            <option value="all">All {L.batches}</option>
+                            {batchOptions.map(b => (
+                                <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                            ))}
                         </select>
                     </div>
+
+                    {subjectOptions.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1.15 1 155px', minWidth: '135px' }}>
+                            <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                                {L.subject}
+                            </span>
+                            <select
+                                className="cs-input"
+                                value={subjectFilter}
+                                onChange={e => setSubjectFilter(e.target.value)}
+                                style={{
+                                    width: '100%',
+                                    height: '38px',
+                                    fontSize: '12.5px',
+                                    fontWeight: subjectFilter !== 'all' ? 600 : 500,
+                                    borderRadius: '9px',
+                                    borderColor: subjectFilter !== 'all' ? 'rgba(99, 102, 241, 0.45)' : 'var(--cs-border)',
+                                }}
+                                aria-label={`Filter by ${L.subject}`}
+                            >
+                                <option value="all">All {L.subjects} (Batch-level)</option>
+                                {subjectOptions.map(s => (
+                                    <option key={s.subjectId} value={s.subjectId}>{s.name}</option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
                 </>
+            ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1.15 1 165px', minWidth: '145px' }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                        Designation
+                    </span>
+                    <select
+                        className="cs-input"
+                        value={departmentFilter}
+                        onChange={e => setDepartmentFilter(e.target.value)}
+                        style={{
+                            width: '100%',
+                            height: '38px',
+                            fontSize: '12.5px',
+                            fontWeight: departmentFilter !== 'all' ? 600 : 500,
+                            borderRadius: '9px',
+                            borderColor: departmentFilter !== 'all' ? 'rgba(99, 102, 241, 0.45)' : 'var(--cs-border)',
+                        }}
+                        aria-label="Filter by Department or Designation"
+                    >
+                        <option value="all">All Designations</option>
+                        {staffDepartments.map(dep => (
+                            <option key={dep} value={dep}>{dep}</option>
+                        ))}
+                    </select>
+                </div>
             )}
 
-            {(selectedBranchId !== 'all' || (!branchOnly && selectedCourseId !== 'all')) && (
+            {viewMode === 'daily' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '0 0 148px' }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                        Date
+                    </span>
+                    <input
+                        type="date"
+                        className="cs-input"
+                        max={today}
+                        value={selectedDate}
+                        onChange={e => e.target.value && setSelectedDate(e.target.value)}
+                        style={{ width: '148px', height: '38px', fontSize: '12.5px', borderRadius: '9px' }}
+                        aria-label="Attendance Date"
+                    />
+                </div>
+            )}
+
+            {viewMode !== 'monthly' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1.65 1 220px', minWidth: '190px' }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
+                        Search
+                    </span>
+                    <div style={{ position: 'relative' }}>
+                        <Search size={14} style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: 'var(--cs-text-muted)' }} />
+                        <input
+                            className="cs-input"
+                            placeholder={activeTab === 'student' ? `Search ${L.studentLower} name or ID…` : 'Search staff name or ID…'}
+                            value={searchQuery}
+                            onChange={e => setSearchQuery(e.target.value)}
+                            style={{
+                                paddingLeft: '32px',
+                                paddingRight: searchQuery ? '28px' : '12px',
+                                height: '38px',
+                                fontSize: '12.5px',
+                                width: '100%',
+                                borderRadius: '9px',
+                                background: 'var(--cs-surface-2)',
+                            }}
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchQuery('')}
+                                aria-label="Clear search"
+                                style={{
+                                    position: 'absolute',
+                                    right: '8px',
+                                    top: '50%',
+                                    transform: 'translateY(-50%)',
+                                    background: 'none',
+                                    border: 'none',
+                                    color: 'var(--cs-text-muted)',
+                                    cursor: 'pointer',
+                                    fontSize: '12px',
+                                    padding: '2px 4px',
+                                }}
+                            >
+                                ✕
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {((!branchScoped && branchFilter !== 'all') || courseFilter !== 'all' || batchFilter !== 'all' || subjectFilter !== 'all' || departmentFilter !== 'all' || searchQuery) && (
                 <button
                     type="button"
                     className="btn-ghost"
-                    style={{ padding: '6px', display: 'inline-flex' }}
-                    onClick={() => { setMatrixEdits({}); clearAllAttendanceFilters(); }}
-                    title="Reset filters"
-                    aria-label="Reset filters"
+                    onClick={() => {
+                        if (!branchScoped) setBranchFilter('all');
+                        setCourseFilter('all');
+                        setBatchFilter('all');
+                        setSubjectFilter('all');
+                        setDepartmentFilter('all');
+                        setSearchQuery('');
+                        setSelectedStudentId('');
+                        setSelectedStaffId('');
+                    }}
+                    style={{
+                        height: '38px',
+                        padding: '0 12px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        borderRadius: '9px',
+                        border: '1px solid var(--cs-border)',
+                        color: 'var(--cs-text-secondary)',
+                        whiteSpace: 'nowrap',
+                    }}
                 >
-                    <X size={14} />
+                    Reset
                 </button>
             )}
-        </div>
+        </>
     );
 
     return (
         <>
-
+            <style>{`.cs-time-no-icon::-webkit-calendar-picker-indicator { display: none; }`}</style>
             <Topbar
-                title={L.attendancePageTitle}
-                subtitle={isInstructor ? `Daily roll call, ${L.studentLower} attendance tracking, and ${L.batchLower} schedules` : `Daily roll call, ${L.studentLower} & staff attendance tracking, and ${L.batchLower} schedules`}
-                action={canMark ? {
-                    label: viewMode === 'staff' ? 'Mark Staff Today' : 'Mark Today',
-                    onClick: () => {
-                        if (viewMode === 'staff') {
-                            setStaffDate(today);
-                            markAllStaff('P');
-                        } else {
-                            setViewMode('daily');
-                            setDailyDate(today);
-                            markAllDaily('P');
-                        }
-                    },
-                    hint: viewMode === 'staff' ? 'Quick mark all staff present for today' : `Quick mark all ${L.studentsLower} present for today`
-                } : undefined}
+                title="Attendance Management"
+                subtitle={`Manage and monitor ${L.studentLower} and staff attendance.`}
             />
 
             <div className="page-body">
-                {/* Feedback Toast / Banner */}
-                {message && (
-                    <div style={{
-                        padding: '12px 16px',
-                        borderRadius: '10px',
-                        marginBottom: '16px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        background: messageType === 'success' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-                        border: `1px solid ${messageType === 'success' ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                        color: messageType === 'success' ? '#065F46' : '#991B1B',
-                        fontSize: '13px',
-                        fontWeight: 600
-                    }}>
+                {banner && (
+                    <div
+                        style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '10px 14px',
+                            borderRadius: '10px',
+                            marginBottom: '14px',
+                            background: banner.type === 'success' ? '#ECFDF5' : '#FEF2F2',
+                            border: `1px solid ${banner.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
+                            color: banner.type === 'success' ? '#065F46' : '#991B1B',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                        }}
+                    >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            {messageType === 'success' ? <CheckCircle2 size={16} color="#10B981" /> : <AlertCircle size={16} color="#EF4444" />}
-                            <span>{message}</span>
+                            {banner.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                            <span>{banner.text}</span>
                         </div>
-                        <button
-                            onClick={() => setMessage(null)}
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', fontSize: '13px', fontWeight: 700 }}
-                        >
+                        <button type="button" onClick={() => setBanner(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', fontWeight: 700 }}>
                             ✕
                         </button>
                     </div>
@@ -1062,1601 +819,681 @@ export default function AttendancePage() {
 
                 {canMark && <VerificationQueue currency={currency} />}
 
-                {/* View Mode Switcher Pills */}
+                {/* Top Tabs (Student / Staff) & View Switcher (Daily / Weekly / Monthly) */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
                     <div style={{ display: 'flex', gap: '6px', background: 'var(--cs-border-subtle)', padding: '4px', borderRadius: '12px' }}>
                         <button
-                            onClick={() => setViewMode('daily')}
+                            type="button"
+                            onClick={() => setActiveTab('student')}
                             style={{
-                                display: 'flex', alignItems: 'center', gap: '6px',
-                                padding: '8px 16px', borderRadius: '8px', fontSize: '13px', fontWeight: 600,
-                                border: 'none', cursor: 'pointer',
-                                background: viewMode === 'daily' ? 'var(--cs-surface)' : 'transparent',
-                                color: viewMode === 'daily' ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
-                                boxShadow: viewMode === 'daily' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                                transition: 'all 0.2s'
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '7px',
+                                padding: '8px 16px',
+                                borderRadius: '8px',
+                                fontSize: '13px',
+                                fontWeight: 700,
+                                border: 'none',
+                                cursor: 'pointer',
+                                background: activeTab === 'student' ? 'var(--cs-surface)' : 'transparent',
+                                color: activeTab === 'student' ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
+                                boxShadow: activeTab === 'student' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
                             }}
                         >
-                            <Calendar size={15} />
-                            Daily Attendance
-                        </button>
-                        {!isInstructor && (
-                        <button
-                            onClick={() => setViewMode('staff')}
-                            style={{
-                                display: 'flex', alignItems: 'center', gap: '6px',
-                                padding: '8px 16px', borderRadius: '8px', fontSize: '13px', fontWeight: 600,
-                                border: 'none', cursor: 'pointer',
-                                background: viewMode === 'staff' ? 'var(--cs-surface)' : 'transparent',
-                                color: viewMode === 'staff' ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
-                                boxShadow: viewMode === 'staff' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                                transition: 'all 0.2s'
-                            }}
-                        >
-                            <Briefcase size={15} />
-                            Staff Attendance
-                        </button>
-                        )}
-                        <button
-                            onClick={() => setViewMode('student')}
-                            style={{
-                                display: 'flex', alignItems: 'center', gap: '6px',
-                                padding: '8px 16px', borderRadius: '8px', fontSize: '13px', fontWeight: 600,
-                                border: 'none', cursor: 'pointer',
-                                background: viewMode === 'student' ? 'var(--cs-surface)' : 'transparent',
-                                color: viewMode === 'student' ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
-                                boxShadow: viewMode === 'student' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                                transition: 'all 0.2s'
-                            }}
-                        >
-                            <UserCheck size={15} />
+                            <GraduationCap size={16} />
                             {L.student} Attendance
                         </button>
-                        <button
-                            onClick={() => setViewMode('matrix')}
-                            style={{
-                                display: 'flex', alignItems: 'center', gap: '6px',
-                                padding: '8px 16px', borderRadius: '8px', fontSize: '13px', fontWeight: 600,
-                                border: 'none', cursor: 'pointer',
-                                background: viewMode === 'matrix' ? 'var(--cs-surface)' : 'transparent',
-                                color: viewMode === 'matrix' ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
-                                boxShadow: viewMode === 'matrix' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                                transition: 'all 0.2s'
-                            }}
-                        >
-                            <TableIcon size={15} />
-                            {L.batch} Matrix Register
-                        </button>
+                        {!isInstructor && (
+                            <button
+                                type="button"
+                                onClick={() => setActiveTab('staff')}
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '7px',
+                                    padding: '8px 16px',
+                                    borderRadius: '8px',
+                                    fontSize: '13px',
+                                    fontWeight: 700,
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    background: activeTab === 'staff' ? 'var(--cs-surface)' : 'transparent',
+                                    color: activeTab === 'staff' ? 'var(--cs-primary)' : 'var(--cs-text-secondary)',
+                                    boxShadow: activeTab === 'staff' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                                }}
+                            >
+                                <Briefcase size={16} />
+                                Staff Attendance
+                            </button>
+                        )}
                     </div>
 
-                    {/* Quick Mode Indicator / Context */}
-                    <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                        {viewMode === 'daily' && `${L.student} roll call for: ${formatFriendlyDate(dailyDate)}`}
-                        {viewMode === 'staff' && `Staff roll call for: ${formatFriendlyDate(staffDate)}`}
-                        {viewMode === 'student' && `Individual ${L.studentLower} attendance (${studentTimeframeLabel})`}
-                        {viewMode === 'matrix' && `2-week session overview: ${rangeLabel}`}
-                    </div>
-                </div>
-
-                {/* 4 Summary Stat Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '20px' }}>
-                    {KEYS.map(key => {
-                        const cfg = statusConfig[key];
-                        const count = summaryCounts[key] || 0;
-                        const pct = totalSummaryCount > 0 ? Math.round((count / totalSummaryCount) * 100) : 0;
-                        return (
-                            <div key={key} className="cs-card" style={{ padding: '20px', borderRadius: '16px', borderColor: cfg.border }}>
-                                <div style={{ fontSize: '28px', fontWeight: 800, color: cfg.color, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                                    {count}
-                                </div>
-                                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', marginTop: '2px', fontWeight: 600 }}>
-                                    {cfg.label}
-                                </div>
-                                <div style={{ marginTop: '10px' }}>
-                                    <div className="progress-bar">
-                                        <div className="progress-fill" style={{ width: `${pct}%`, background: cfg.color }} />
-                                    </div>
-                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                        {pct}% of {viewMode === 'staff' ? "today's staff" : viewMode === 'daily' ? "today's roll call" : viewMode === 'student' ? `${L.studentLower} ${L.sessionsLower}` : 'marks'}
-                                    </div>
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-
-                {/* MAIN CONTENT AREA */}
-
-                {/* ═══════════════════════════════════════════════════════════════
-                    VIEW 1: DAILY ATTENDANCE (STUDENT ROLL CALL)
-                    ═══════════════════════════════════════════════════════════════ */}
-                {viewMode === 'daily' && (
-                    <div className="cs-card">
-                        {/* Daily Toolbar: Date Picker & Batch Pills */}
-                        <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-                            {attendanceFilters()}
-
-                            {/* Date Picker Controls */}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <button
-                                    className="btn-ghost"
-                                    style={{ padding: '6px' }}
-                                    onClick={() => setDailyDate(d => addDaysToIso(d, -1))}
-                                    title="Previous Day"
-                                >
-                                    <ChevronLeft size={16} />
-                                </button>
-                                <input
-                                    type="date"
-                                    value={dailyDate}
-                                    max={today}
-                                    onChange={e => setDailyDate(e.target.value)}
-                                    style={{
-                                        padding: '6px 12px',
-                                        borderRadius: '8px',
-                                        border: '1px solid var(--cs-border)',
-                                        fontSize: '13px',
-                                        fontWeight: 600,
-                                        color: 'var(--cs-text-primary)',
-                                        background: 'var(--cs-surface)'
-                                    }}
-                                />
-                                <button
-                                    className="btn-ghost"
-                                    style={{ padding: '6px' }}
-                                    onClick={() => setDailyDate(d => addDaysToIso(d, 1))}
-                                    disabled={dailyDate >= today}
-                                    title="Next Day"
-                                >
-                                    <ChevronRight size={16} />
-                                </button>
-                                {dailyDate !== today && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: '4px', background: 'var(--cs-border-subtle)', padding: '4px', borderRadius: '10px' }}>
+                            {(
+                                [
+                                    { key: 'daily', label: 'Daily View', icon: Calendar },
+                                    { key: 'weekly', label: 'Weekly View', icon: CalendarRange },
+                                    { key: 'monthly', label: 'Monthly View', icon: CalendarDays },
+                                ] as const
+                            ).map(v => {
+                                const Icon = v.icon;
+                                const active = viewMode === v.key;
+                                return (
                                     <button
-                                        onClick={() => setDailyDate(today)}
+                                        key={v.key}
+                                        type="button"
+                                        onClick={() => setViewMode(v.key)}
                                         style={{
-                                            padding: '4px 10px',
-                                            borderRadius: '6px',
-                                            fontSize: '11px',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            padding: '7px 14px',
+                                            borderRadius: '7px',
+                                            fontSize: '12.5px',
                                             fontWeight: 600,
-                                            border: '1px solid var(--cs-border)',
-                                            background: 'var(--cs-surface-dim)',
-                                            color: 'var(--cs-primary)',
-                                            cursor: 'pointer'
+                                            border: 'none',
+                                            cursor: 'pointer',
+                                            background: active ? 'var(--cs-primary)' : 'transparent',
+                                            color: active ? '#FFFFFF' : 'var(--cs-text-secondary)',
                                         }}
                                     >
-                                        Today
+                                        <Icon size={14} />
+                                        {v.label}
                                     </button>
-                                )}
-                            </div>
+                                );
+                            })}
+                        </div>
+                        <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => window.print()}
+                            style={{ padding: '7px 12px', fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        >
+                            <Printer size={14} /> Print
+                        </button>
+                    </div>
+                </div>
 
-                            {/* Quick Batch Marking Actions */}
-                            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                {canMark && (
+                {/* 5 Summary Cards */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+                    <SummaryCard label="Total Members" value={activeSummary.totalMembers} icon={<Users size={18} color="#4F46E5" />} accent="#4F46E5" />
+                    <SummaryCard label="Present" value={activeSummary.present} icon={<CheckCircle2 size={18} color="#059669" />} accent="#059669" />
+                    <SummaryCard label="Absent" value={activeSummary.absent} icon={<XCircle size={18} color="#DC2626" />} accent="#DC2626" />
+                    <SummaryCard label="Excused" value={activeSummary.onLeave} icon={<Calendar size={18} color="#2563EB" />} accent="#2563EB" />
+                    <SummaryCard label="Not Marked" value={activeSummary.notMarked} icon={<Clock size={18} color="#64748B" />} accent="#64748B" />
+                </div>
+
+                {/* Persistent Filters Bar (Daily & Weekly — Monthly joins this inside Calendar toolbar) */}
+                {viewMode !== 'monthly' && (
+                    <div
+                        className="cs-card"
+                        style={{
+                            padding: '14px 16px',
+                            marginBottom: '16px',
+                            borderRadius: '14px',
+                            background: 'var(--cs-surface)',
+                            border: '1px solid var(--cs-border)',
+                            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '12px',
+                            alignItems: 'flex-end',
+                        }}
+                    >
+                        {filtersBarContent}
+                    </div>
+                )}
+
+                {/* VIEW 1: DAILY ATTENDANCE */}
+                {viewMode === 'daily' && activeTab === 'student' && (
+                    <div className="cs-card" style={{ padding: '16px 20px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                                    Daily Roll Call ({filteredStudentDaily.length})
+                                </span>
+                                {canMark && filteredStudentDaily.length > 0 && (
                                     <>
-                                        <button
-                                            onClick={() => markAllDaily('P')}
-                                            style={{
-                                                padding: '6px 12px',
-                                                borderRadius: '6px',
-                                                fontSize: '12px',
-                                                fontWeight: 600,
-                                                border: '1px solid rgba(16, 185, 129, 0.3)',
-                                                background: 'rgba(16, 185, 129, 0.1)',
-                                                color: '#065F46',
-                                                cursor: 'pointer'
-                                            }}
-                                        >
-                                            Mark All Present
-                                        </button>
-                                        <button
-                                            onClick={() => markAllDaily('A')}
-                                            style={{
-                                                padding: '6px 12px',
-                                                borderRadius: '6px',
-                                                fontSize: '12px',
-                                                fontWeight: 600,
-                                                border: '1px solid rgba(239, 68, 68, 0.3)',
-                                                background: 'rgba(239, 68, 68, 0.1)',
-                                                color: '#991B1B',
-                                                cursor: 'pointer'
-                                            }}
-                                        >
-                                            Mark All Absent
-                                        </button>
-                                        <button
-                                            onClick={clearDailyMarks}
-                                            style={{
-                                                padding: '6px',
-                                                borderRadius: '6px',
-                                                fontSize: '12px',
-                                                border: '1px solid var(--cs-border)',
-                                                background: 'transparent',
-                                                color: 'var(--cs-text-muted)',
-                                                cursor: 'pointer'
-                                            }}
-                                            title="Reset marks"
-                                        >
-                                            <RotateCcw size={14} />
-                                        </button>
+                                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
+                                            {selectedRowKeys.size > 0 ? `${selectedRowKeys.size} selected:` : 'Bulk mark all:'}
+                                        </span>
+                                        {ALL_STATUSES.map(st => (
+                                            <button
+                                                key={st}
+                                                type="button"
+                                                onClick={() => handleBulkMarkStudents(st)}
+                                                style={{
+                                                    padding: '4px 10px',
+                                                    borderRadius: '7px',
+                                                    fontSize: '11.5px',
+                                                    fontWeight: 600,
+                                                    cursor: 'pointer',
+                                                    border: `1px solid ${STATUS_META[st].border}`,
+                                                    background: STATUS_META[st].bg,
+                                                    color: STATUS_META[st].color,
+                                                }}
+                                            >
+                                                {STATUS_META[st].label}
+                                            </button>
+                                        ))}
                                     </>
                                 )}
                             </div>
+                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                <button type="button" className="btn-secondary" onClick={exportDailyCsv} style={{ padding: '7px 12px', fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    <Download size={14} /> Export CSV
+                                </button>
+                                {canMark && filteredStudentDaily.length > 0 && (
+                                    <button
+                                        type="button"
+                                        className="btn-primary"
+                                        disabled={saving}
+                                        onClick={() => saveStudentRows(filteredStudentDaily)}
+                                        style={{ padding: '7px 14px', fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <Save size={14} /> {saving ? 'Saving…' : 'Save All'}
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
-                        {/* Search and Table */}
-                        <div style={{ padding: '12px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                            <div style={{ position: 'relative', width: '280px' }}>
-                                <Search size={14} style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--cs-text-muted)' }} />
-                                <input
-                                    type="text"
-                                    placeholder={`Search ${L.studentLower} in ${L.batchLower}...`}
-                                    value={dailySearch}
-                                    onChange={e => setDailySearch(e.target.value)}
-                                    style={{
-                                        width: '100%',
-                                        padding: '6px 12px 6px 32px',
-                                        borderRadius: '8px',
-                                        border: '1px solid var(--cs-border)',
-                                        fontSize: '12px'
-                                    }}
-                                />
-                            </div>
-                            <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                Click a {L.studentLower}&apos;s name to manage their full daily attendance history.
-                            </span>
-                        </div>
-
-                        {/* Students Table */}
-                        {dailyLoading ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '14px' }}>
-                                Loading daily attendance…
-                            </div>
-                        ) : dailyError ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-danger)', fontSize: '14px' }}>
-                                <AlertCircle size={28} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.8 }} />
-                                Unable to load daily attendance: {dailyError}
-                            </div>
-                        ) : !dailyData || dailyData.students.length === 0 ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center' }}>
-                                <Users size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '15px', fontWeight: 600 }}>No {L.studentsLower} enrolled in {activeBatchName || `this ${L.batchLower}`}</div>
-                                <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    Enroll {L.studentsLower} in this {L.batchLower} from the {L.students} page to record daily attendance.
-                                </div>
-                            </div>
+                        {loading ? (
+                            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>Loading {L.studentLower} attendance…</div>
                         ) : (
                             <div style={{ overflowX: 'auto' }}>
-                                <table className="cs-table">
+                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
                                     <thead>
-                                        <tr>
-                                            <th style={{ minWidth: '220px' }}>{L.student}</th>
-                                            <th style={{ minWidth: '280px' }}>Status ({formatFriendlyDate(dailyDate)})</th>
-                                            <th style={{ minWidth: '260px' }}>Remarks / Reason</th>
-                                            <th style={{ textAlign: 'center', width: '120px' }}>Overall Rate</th>
-                                            <th style={{ textAlign: 'center', width: '100px' }}>Actions</th>
+                                        <tr style={{ borderBottom: '1px solid var(--cs-border)', color: 'var(--cs-text-muted)', fontSize: '11.5px', textTransform: 'uppercase' }}>
+                                            <th style={{ width: '34px', padding: '10px 6px', textAlign: 'center' }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={filteredStudentDaily.length > 0 && selectedRowKeys.size === filteredStudentDaily.length}
+                                                    onChange={e => {
+                                                        if (e.target.checked) setSelectedRowKeys(new Set(filteredStudentDaily.map(r => `${r.batchId}:${r.studentId}`)));
+                                                        else setSelectedRowKeys(new Set());
+                                                    }}
+                                                    aria-label="Select all students"
+                                                />
+                                            </th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px' }}>{L.student}</th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px', whiteSpace: 'nowrap' }}>
+                                                STATUS ({new Date(`${selectedDate}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).toUpperCase()})
+                                            </th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px', minWidth: '150px' }}>REMARKS / REASON</th>
+                                            <th style={{ textAlign: 'center', padding: '10px 8px', whiteSpace: 'nowrap' }}>OVERALL RATE</th>
+                                            <th style={{ textAlign: 'right', padding: '10px 8px' }}>ACTIONS</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {dailyData.students
-                                            .filter(s => !dailySearch || s.name.toLowerCase().includes(dailySearch.toLowerCase()) || s.email.toLowerCase().includes(dailySearch.toLowerCase()))
-                                            .map(s => {
-                                                const currentStatus = dailyEdits[s.studentId]?.status;
-                                                const remarks = dailyEdits[s.studentId]?.remarks ?? '';
-
+                                        {filteredStudentDaily.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={6} style={{ textAlign: 'center', padding: '36px', color: 'var(--cs-text-muted)' }}>
+                                                    No eligible {L.studentsLower} found for the selected filters.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            paginatedStudentDaily.map(row => {
+                                                const key = `${row.batchId}:${row.studentId}`;
+                                                const edit = studentEdits[key] ?? { status: row.status, remarks: row.remarks ?? '' };
                                                 return (
-                                                    <tr key={s.studentId}>
-                                                        {/* Student Name & Avatar */}
-                                                        <td>
-                                                            <div
-                                                                onClick={() => openStudentAttendance(s.studentId)}
-                                                                style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}
-                                                                title={`Manage attendance for this ${L.studentLower}`}
-                                                            >
-                                                                <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: '11px' }}>
-                                                                    {initials(s.name)}
-                                                                </div>
-                                                                <div>
-                                                                    <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-primary)' }}>
-                                                                        {s.name}
+                                                    <tr key={key} style={{ borderBottom: '1px solid var(--cs-border-subtle)' }}>
+                                                        <td style={{ padding: '12px 6px', textAlign: 'center' }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={selectedRowKeys.has(key)}
+                                                                onChange={e => {
+                                                                    setSelectedRowKeys(prev => {
+                                                                        const next = new Set(prev);
+                                                                        if (e.target.checked) next.add(key);
+                                                                        else next.delete(key);
+                                                                        return next;
+                                                                    });
+                                                                }}
+                                                                aria-label={`Select ${row.name}`}
+                                                            />
+                                                        </td>
+                                                        <td style={{ padding: '12px 8px' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                                {row.photoUrl ? (
+                                                                    // eslint-disable-next-line @next/next/no-img-element
+                                                                    <img src={row.photoUrl} alt={row.name} style={{ width: '36px', height: '36px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }} />
+                                                                ) : (
+                                                                    <div style={{ width: '36px', height: '36px', borderRadius: '50%', background: '#4F46E5', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '12.5px', flexShrink: 0 }}>
+                                                                        {initials(row.name)}
                                                                     </div>
-                                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
-                                                                        {s.email}
+                                                                )}
+                                                                <div>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setSelectedStudentId(row.studentId);
+                                                                            setViewMode('monthly');
+                                                                        }}
+                                                                        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontWeight: 700, fontSize: '13.5px', color: 'var(--cs-primary, #4F46E5)', textAlign: 'left' }}
+                                                                        title="Open monthly attendance profile"
+                                                                    >
+                                                                        {row.name}
+                                                                    </button>
+                                                                    <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>
+                                                                        {row.email || row.enrollmentNumber} • {row.batchName}
                                                                     </div>
                                                                 </div>
                                                             </div>
                                                         </td>
-
-                                                        {/* Status Selector Buttons */}
-                                                        <td>
-                                                            <div style={{ display: 'flex', gap: '6px' }}>
-                                                                {KEYS.map(k => {
-                                                                    const cfg = statusConfig[k];
-                                                                    const isSelected = currentStatus === k;
+                                                        <td style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>
+                                                            <div style={{ display: 'inline-flex', gap: '5px', flexWrap: 'nowrap' }}>
+                                                                {ALL_STATUSES.map(st => {
+                                                                    const meta = STATUS_META[st];
+                                                                    const active = edit.status === st;
                                                                     return (
                                                                         <button
-                                                                            key={k}
+                                                                            key={st}
+                                                                            type="button"
                                                                             disabled={!canMark}
-                                                                            onClick={() => setDailyStudentStatus(s.studentId, k)}
+                                                                            onClick={() => setStudentEdits(prev => ({ ...prev, [key]: { status: st, remarks: edit.remarks } }))}
                                                                             style={{
                                                                                 display: 'inline-flex',
                                                                                 alignItems: 'center',
                                                                                 gap: '4px',
-                                                                                padding: '5px 10px',
-                                                                                borderRadius: '6px',
-                                                                                fontSize: '11px',
-                                                                                fontWeight: 700,
-                                                                                cursor: 'pointer',
-                                                                                border: `1px solid ${isSelected ? cfg.color : 'var(--cs-border)'}`,
-                                                                                background: isSelected ? cfg.bg : 'var(--cs-surface)',
-                                                                                color: isSelected ? cfg.color : 'var(--cs-text-muted)',
-                                                                                transition: 'all 0.15s ease'
+                                                                                padding: '5px 9px',
+                                                                                borderRadius: '8px',
+                                                                                fontSize: '12px',
+                                                                                fontWeight: 600,
+                                                                                whiteSpace: 'nowrap',
+                                                                                cursor: canMark ? 'pointer' : 'not-allowed',
+                                                                                border: `1px solid ${active ? meta.color : '#E2E8F0'}`,
+                                                                                background: active ? meta.bg : '#FFFFFF',
+                                                                                color: active ? meta.color : '#475569',
                                                                             }}
                                                                         >
-                                                                            <span style={{
-                                                                                width: 14,
-                                                                                height: 14,
-                                                                                borderRadius: '50%',
-                                                                                display: 'inline-flex',
-                                                                                alignItems: 'center',
-                                                                                justifyContent: 'center',
-                                                                                fontSize: '9px',
-                                                                                background: isSelected ? cfg.color : 'transparent',
-                                                                                color: isSelected ? '#FFFFFF' : 'inherit'
-                                                                            }}>
-                                                                                {k}
-                                                                            </span>
-                                                                            {cfg.label}
+                                                                            <span style={{ fontSize: '10.5px', fontWeight: 800, opacity: 0.75 }}>{meta.short}</span>
+                                                                            {meta.label}
                                                                         </button>
                                                                     );
                                                                 })}
                                                             </div>
                                                         </td>
-
-                                                        {/* Remarks */}
-                                                        <td>
+                                                        <td style={{ padding: '12px 8px' }}>
                                                             <input
-                                                                type="text"
-                                                                placeholder="Add notes / remarks..."
+                                                                className="cs-input"
                                                                 disabled={!canMark}
-                                                                value={remarks}
-                                                                onChange={e => setDailyStudentRemarks(s.studentId, e.target.value)}
-                                                                style={{
-                                                                    width: '100%',
-                                                                    padding: '5px 8px',
-                                                                    fontSize: '12px',
-                                                                    borderRadius: '6px',
-                                                                    border: '1px solid var(--cs-border)',
-                                                                    background: 'var(--cs-surface)'
-                                                                }}
+                                                                placeholder="Add notes / remarks..."
+                                                                value={edit.remarks}
+                                                                onChange={e => setStudentEdits(prev => ({ ...prev, [key]: { status: edit.status, remarks: e.target.value } }))}
+                                                                style={{ height: '34px', fontSize: '12.5px' }}
                                                             />
                                                         </td>
-
-                                                        {/* Overall Rate */}
-                                                        <td style={{ textAlign: 'center' }}>
-                                                            <OverallRate marked={s.sessionsMarked} attended={s.sessionsAttended} saved={s.status} selected={dailyEdits[s.studentId]?.status} />
+                                                        <td style={{ padding: '12px 8px', textAlign: 'center', fontWeight: 700, color: (() => {
+                                                            const counts = (st: string | null) => st === 'present' || st === 'late';
+                                                            const marked = row.sessionsMarked - (row.status ? 1 : 0) + (edit.status ? 1 : 0);
+                                                            const attended = row.sessionsAttended - (counts(row.status) ? 1 : 0) + (counts(edit.status) ? 1 : 0);
+                                                            const rate = marked > 0 ? Math.round((attended / marked) * 100) : null;
+                                                            if (rate === null) return 'var(--cs-text-muted)';
+                                                            return rate >= 80 ? '#059669' : rate >= 60 ? '#D97706' : '#DC2626';
+                                                        })() }}>
+                                                            {(() => {
+                                                                const counts = (st: string | null) => st === 'present' || st === 'late';
+                                                                const marked = row.sessionsMarked - (row.status ? 1 : 0) + (edit.status ? 1 : 0);
+                                                                const attended = row.sessionsAttended - (counts(row.status) ? 1 : 0) + (counts(edit.status) ? 1 : 0);
+                                                                return marked > 0 ? `${Math.round((attended / marked) * 100)}%` : '—';
+                                                            })()}
                                                         </td>
-
-                                                        {/* Actions */}
-                                                        <td style={{ textAlign: 'center' }}>
+                                                        <td style={{ padding: '12px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                                                             <button
-                                                                onClick={() => openStudentAttendance(s.studentId)}
+                                                                type="button"
                                                                 className="btn-ghost"
-                                                                style={{ padding: '6px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                                                title={`Manage this ${L.studentLower}'s attendance`}
+                                                                onClick={() => {
+                                                                    setSelectedStudentId(row.studentId);
+                                                                    setViewMode('monthly');
+                                                                }}
+                                                                style={{ padding: '5px 10px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                                             >
-                                                                <User size={13} />
-                                                                History
+                                                                <User size={14} /> History
                                                             </button>
                                                         </td>
                                                     </tr>
                                                 );
-                                            })}
+                                            })
+                                        )}
                                     </tbody>
                                 </table>
+                                <PaginationBar
+                                    page={dailyPage}
+                                    pageSize={DAILY_PAGE_SIZE}
+                                    total={filteredStudentDaily.length}
+                                    onPageChange={setDailyPage}
+                                />
+                                {filteredStudentDaily.length > 0 && (() => {
+                                    const markedRows = filteredStudentDaily.filter(r => {
+                                        const edit = studentEdits[`${r.batchId}:${r.studentId}`];
+                                        return Boolean(edit?.status ?? r.status);
+                                    });
+                                    const activeBatchName = batchFilter !== 'all'
+                                        ? (batches?.find(b => b.batchId === batchFilter)?.name ?? 'Selected Batch')
+                                        : 'All Batches';
+                                    const friendlyDate = new Date(`${selectedDate}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+                                    return (
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', paddingTop: '14px', marginTop: '8px', borderTop: '1px solid var(--cs-border)' }}>
+                                            <div style={{ fontSize: '12.5px', color: 'var(--cs-text-muted)' }}>
+                                                {activeBatchName} • {filteredStudentDaily.length} {L.studentsLower} enrolled • {markedRows.length} marked for {friendlyDate}
+                                            </div>
+                                            {canMark && (
+                                                <button
+                                                    type="button"
+                                                    className="btn-primary"
+                                                    disabled={saving || markedRows.length === 0}
+                                                    onClick={() => saveStudentRows(markedRows)}
+                                                    style={{ padding: '9px 18px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                                >
+                                                    <CheckCircle2 size={15} /> {saving ? 'Saving…' : `Save Attendance (${markedRows.length})`}
+                                                </button>
+                                            )}
+                                        </div>
+                                    );
+                                })()}
                             </div>
                         )}
-
-                        {/* Footer / Save Bar */}
-                        <div style={{ padding: '16px 24px', borderTop: '1px solid var(--cs-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                            <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>
-                                {activeBatchName} • {dailyData?.students.length ?? 0} {L.studentsLower} enrolled • {Object.keys(dailyEdits).length} marked for {formatFriendlyDate(dailyDate)}
-                            </div>
-                            <button
-                                className="btn-primary"
-                                style={{ fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                disabled={!canMark || saving || Object.keys(dailyEdits).length === 0}
-                                onClick={saveDailyAttendance}
-                            >
-                                <Check size={14} />
-                                {saving ? 'Saving…' : `Save Attendance (${Object.keys(dailyEdits).length})`}
-                            </button>
-                        </div>
                     </div>
                 )}
 
-                {/* ═══════════════════════════════════════════════════════════════
-                    VIEW 2: STAFF ATTENDANCE (ROLL CALL BY BRANCH)
-                    ═══════════════════════════════════════════════════════════════ */}
-                {!isInstructor && viewMode === 'staff' && (
-                    <div className="cs-card">
-                        {/* Staff Toolbar: Date Picker & Actions */}
-                        <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-                            {attendanceFilters(true)}
-
-                            {/* Date Controls */}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <button
-                                    className="btn-ghost"
-                                    style={{ padding: '6px' }}
-                                    onClick={() => setStaffDate(d => addDaysToIso(d, -1))}
-                                    title="Previous Day"
-                                >
-                                    <ChevronLeft size={16} />
-                                </button>
-                                <input
-                                    type="date"
-                                    value={staffDate}
-                                    max={today}
-                                    onChange={e => setStaffDate(e.target.value)}
-                                    style={{
-                                        padding: '6px 12px',
-                                        borderRadius: '8px',
-                                        border: '1px solid var(--cs-border)',
-                                        fontSize: '13px',
-                                        fontWeight: 600,
-                                        color: 'var(--cs-text-primary)',
-                                        background: 'var(--cs-surface)'
-                                    }}
-                                />
-                                <button
-                                    className="btn-ghost"
-                                    style={{ padding: '6px' }}
-                                    onClick={() => setStaffDate(d => addDaysToIso(d, 1))}
-                                    disabled={staffDate >= today}
-                                    title="Next Day"
-                                >
-                                    <ChevronRight size={16} />
-                                </button>
-                                {staffDate !== today && (
-                                    <button
-                                        onClick={() => setStaffDate(today)}
-                                        style={{
-                                            padding: '4px 10px',
-                                            borderRadius: '6px',
-                                            fontSize: '11px',
-                                            fontWeight: 600,
-                                            border: '1px solid var(--cs-border)',
-                                            background: 'var(--cs-surface-dim)',
-                                            color: 'var(--cs-primary)',
-                                            cursor: 'pointer'
-                                        }}
-                                    >
-                                        Today
-                                    </button>
-                                )}
-                            </div>
-
-                            {/* Quick Staff Marking Actions */}
-                            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                {canMark && (
+                {viewMode === 'daily' && activeTab === 'staff' && !isInstructor && (
+                    <div className="cs-card" style={{ padding: '16px 20px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
+                                    Staff Daily Attendance ({filteredStaffDaily.length})
+                                </span>
+                                {canMark && filteredStaffDaily.length > 0 && (
                                     <>
-                                        <button
-                                            onClick={() => markAllStaff('P')}
-                                            style={{
-                                                padding: '6px 12px',
-                                                borderRadius: '6px',
-                                                fontSize: '12px',
-                                                fontWeight: 600,
-                                                border: '1px solid rgba(16, 185, 129, 0.3)',
-                                                background: 'rgba(16, 185, 129, 0.1)',
-                                                color: '#065F46',
-                                                cursor: 'pointer'
-                                            }}
-                                        >
-                                            Mark All Present
-                                        </button>
-                                        <button
-                                            onClick={() => markAllStaff('A')}
-                                            style={{
-                                                padding: '6px 12px',
-                                                borderRadius: '6px',
-                                                fontSize: '12px',
-                                                fontWeight: 600,
-                                                border: '1px solid rgba(239, 68, 68, 0.3)',
-                                                background: 'rgba(239, 68, 68, 0.1)',
-                                                color: '#991B1B',
-                                                cursor: 'pointer'
-                                            }}
-                                        >
-                                            Mark All Absent
-                                        </button>
-                                        <button
-                                            onClick={clearStaffMarks}
-                                            style={{
-                                                padding: '6px',
-                                                borderRadius: '6px',
-                                                fontSize: '12px',
-                                                border: '1px solid var(--cs-border)',
-                                                background: 'transparent',
-                                                color: 'var(--cs-text-muted)',
-                                                cursor: 'pointer'
-                                            }}
-                                            title="Reset marks"
-                                        >
-                                            <RotateCcw size={14} />
-                                        </button>
+                                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
+                                            {selectedStaffKeys.size > 0 ? `${selectedStaffKeys.size} selected:` : 'Bulk mark all:'}
+                                        </span>
+                                        {ALL_STATUSES.map(st => (
+                                            <button
+                                                key={st}
+                                                type="button"
+                                                onClick={() => handleBulkMarkStaff(st)}
+                                                style={{
+                                                    padding: '4px 10px',
+                                                    borderRadius: '7px',
+                                                    fontSize: '11.5px',
+                                                    fontWeight: 600,
+                                                    cursor: 'pointer',
+                                                    border: `1px solid ${STATUS_META[st].border}`,
+                                                    background: STATUS_META[st].bg,
+                                                    color: STATUS_META[st].color,
+                                                }}
+                                            >
+                                                {STATUS_META[st].label}
+                                            </button>
+                                        ))}
                                     </>
                                 )}
                             </div>
+                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                <button type="button" className="btn-secondary" onClick={exportDailyCsv} style={{ padding: '7px 12px', fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    <Download size={14} /> Export CSV
+                                </button>
+                                {canMark && filteredStaffDaily.length > 0 && (
+                                    <button
+                                        type="button"
+                                        className="btn-primary"
+                                        disabled={saving}
+                                        onClick={() => saveStaffRows(filteredStaffDaily)}
+                                        style={{ padding: '7px 14px', fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <Save size={14} /> {saving ? 'Saving…' : 'Save All'}
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
-                        {/* Search bar */}
-                        <div style={{ padding: '12px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                            <div style={{ position: 'relative', width: '320px' }}>
-                                <Search size={14} style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--cs-text-muted)' }} />
-                                <input
-                                    type="text"
-                                    placeholder="Search staff by name, email, or role..."
-                                    value={staffSearch}
-                                    onChange={e => setStaffSearch(e.target.value)}
-                                    style={{
-                                        width: '100%',
-                                        padding: '6px 12px 6px 32px',
-                                        borderRadius: '8px',
-                                        border: '1px solid var(--cs-border)',
-                                        fontSize: '12px'
-                                    }}
-                                />
-                            </div>
-                            <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                Mark roll call for instructors and staff members filtered by branch.
-                            </span>
-                        </div>
-
-                        {/* Staff Table */}
-                        {staffLoading ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '14px' }}>
-                                Loading staff attendance…
-                            </div>
-                        ) : staffError ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-danger)', fontSize: '14px' }}>
-                                <AlertCircle size={28} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.8 }} />
-                                Unable to load staff attendance: {staffError}
-                            </div>
-                        ) : !staffData || staffData.staff.length === 0 ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center' }}>
-                                <Briefcase size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '15px', fontWeight: 600 }}>No staff members found</div>
-                                <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    {selectedBranchId === 'all'
-                                        ? 'Add staff members from Users & Roles to manage staff attendance.'
-                                        : 'No staff members assigned to this branch.'}
-                                </div>
-                            </div>
+                        {loading ? (
+                            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>Loading staff attendance…</div>
                         ) : (
                             <div style={{ overflowX: 'auto' }}>
-                                <table className="cs-table">
+                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
                                     <thead>
-                                        <tr>
-                                            <th style={{ minWidth: '220px' }}>Staff Member</th>
-                                            <th style={{ minWidth: '150px' }}>Role & Branch</th>
-                                            <th style={{ minWidth: '160px' }}>Assigned {L.batches}</th>
-                                            <th style={{ minWidth: '280px' }}>Status ({formatFriendlyDate(staffDate)})</th>
-                                            <th style={{ minWidth: '240px' }}>Remarks / Reason</th>
-                                            <th style={{ textAlign: 'center', width: '120px' }}>Overall Rate</th>
+                                        <tr style={{ borderBottom: '1px solid var(--cs-border)', color: 'var(--cs-text-muted)', fontSize: '11.5px', textTransform: 'uppercase' }}>
+                                            <th style={{ width: '34px', padding: '10px 6px', textAlign: 'center' }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={filteredStaffDaily.length > 0 && selectedStaffKeys.size === filteredStaffDaily.length}
+                                                    onChange={e => {
+                                                        if (e.target.checked) setSelectedStaffKeys(new Set(filteredStaffDaily.map(r => r.userId)));
+                                                        else setSelectedStaffKeys(new Set());
+                                                    }}
+                                                    aria-label="Select all staff"
+                                                />
+                                            </th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px' }}>Staff Member</th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px' }}>Designation / Branch</th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px' }}>Status</th>
+                                            <th style={{ textAlign: 'left', padding: '10px 8px', minWidth: '140px' }}>Remarks</th>
+                                            <th style={{ textAlign: 'right', padding: '10px 8px' }}>Action</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {staffData.staff
-                                            .filter(s => {
-                                                if (!staffSearch) return true;
-                                                const q = staffSearch.toLowerCase();
-                                                return s.name.toLowerCase().includes(q) ||
-                                                    s.email.toLowerCase().includes(q) ||
-                                                    s.role.toLowerCase().includes(q) ||
-                                                    (s.branchName && s.branchName.toLowerCase().includes(q));
-                                            })
-                                            .map(s => {
-                                                const currentStatus = staffEdits[s.userId]?.status;
-                                                const remarks = staffEdits[s.userId]?.remarks ?? '';
-
+                                        {filteredStaffDaily.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={6} style={{ textAlign: 'center', padding: '36px', color: 'var(--cs-text-muted)' }}>
+                                                    No staff members found for the selected filters.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            paginatedStaffDaily.map(row => {
+                                                const edit = staffEdits[row.userId] ?? {
+                                                    status: row.status,
+                                                    checkInTime: row.checkInTime ?? '',
+                                                    checkOutTime: row.checkOutTime ?? '',
+                                                    remarks: row.remarks ?? '',
+                                                };
                                                 return (
-                                                    <tr key={s.userId}>
-                                                        {/* Staff Avatar & Name */}
-                                                        <td>
+                                                    <tr key={row.userId} style={{ borderBottom: '1px solid var(--cs-border-subtle)' }}>
+                                                        <td style={{ padding: '10px 6px', textAlign: 'center' }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={selectedStaffKeys.has(row.userId)}
+                                                                onChange={e => {
+                                                                    setSelectedStaffKeys(prev => {
+                                                                        const next = new Set(prev);
+                                                                        if (e.target.checked) next.add(row.userId);
+                                                                        else next.delete(row.userId);
+                                                                        return next;
+                                                                    });
+                                                                }}
+                                                                aria-label={`Select ${row.name}`}
+                                                            />
+                                                        </td>
+                                                        <td style={{ padding: '10px 8px' }}>
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                                <div className="avatar-placeholder" style={{ width: 34, height: 34, fontSize: '12px' }}>
-                                                                    {initials(s.name)}
+                                                                <div style={{ width: '34px', height: '34px', borderRadius: '50%', background: '#ECFDF5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '12px', flexShrink: 0 }}>
+                                                                    {initials(row.name)}
                                                                 </div>
                                                                 <div>
-                                                                    <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>
-                                                                        {s.name}
-                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setSelectedStaffId(row.userId);
+                                                                            setViewMode('monthly');
+                                                                        }}
+                                                                        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontWeight: 700, color: 'var(--cs-text-primary)', textAlign: 'left' }}
+                                                                        title="Open monthly staff attendance"
+                                                                    >
+                                                                        {row.name}
+                                                                    </button>
                                                                     <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
-                                                                        {s.email} {s.phone ? `• ${s.phone}` : ''}
+                                                                        {row.email}
                                                                     </div>
                                                                 </div>
                                                             </div>
                                                         </td>
-
-                                                        {/* Role & Branch */}
-                                                        <td>
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                                                                <span style={{
-                                                                    padding: '2px 8px',
-                                                                    borderRadius: '10px',
-                                                                    fontSize: '11px',
-                                                                    fontWeight: 600,
-                                                                    background: 'rgba(79, 70, 229, 0.1)',
-                                                                    color: 'var(--cs-primary)'
-                                                                }}>
-                                                                    {s.role || s.title || 'Staff'}
-                                                                </span>
-                                                                {s.branchName && (
-                                                                    <span style={{
-                                                                        padding: '2px 6px',
-                                                                        borderRadius: '6px',
-                                                                        fontSize: '10px',
-                                                                        fontWeight: 500,
-                                                                        background: 'var(--cs-border-subtle)',
-                                                                        color: 'var(--cs-text-secondary)'
-                                                                    }}>
-                                                                        {s.branchName}
-                                                                    </span>
-                                                                )}
-                                                            </div>
+                                                        <td style={{ padding: '10px 8px' }}>
+                                                            <div style={{ fontWeight: 600, fontSize: '12.5px' }}>{row.title}</div>
+                                                            <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>{row.branchName}</div>
                                                         </td>
-
-                                                        {/* Batches */}
-                                                        <td>
-                                                            <div style={{ fontSize: '12px', color: s.batches ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)' }}>
-                                                                {s.batches ? Array.from(new Set(s.batches.split(/,\s*/).map(b => b.trim()).filter(Boolean))).join(', ') : '—'}
-                                                            </div>
-                                                        </td>
-
-                                                        {/* Status Roll Call */}
-                                                        <td>
-                                                            <div style={{ display: 'flex', gap: '6px' }}>
-                                                                {KEYS.map(k => {
-                                                                    const cfg = statusConfig[k];
-                                                                    const isSelected = currentStatus === k;
+                                                        <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>
+                                                            <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'nowrap' }}>
+                                                                {ALL_STATUSES.map(st => {
+                                                                    const meta = STATUS_META[st];
+                                                                    const active = edit.status === st;
                                                                     return (
                                                                         <button
-                                                                            key={k}
+                                                                            key={st}
+                                                                            type="button"
                                                                             disabled={!canMark}
-                                                                            onClick={() => setStaffMemberStatus(s.userId, k, s.branchId)}
+                                                                            onClick={() => setStaffEdits(prev => ({ ...prev, [row.userId]: { ...edit, status: st } }))}
                                                                             style={{
-                                                                                display: 'inline-flex',
-                                                                                alignItems: 'center',
-                                                                                gap: '4px',
-                                                                                padding: '5px 10px',
+                                                                                padding: '4px 8px',
                                                                                 borderRadius: '6px',
-                                                                                fontSize: '11px',
-                                                                                fontWeight: 700,
-                                                                                cursor: 'pointer',
-                                                                                border: `1px solid ${isSelected ? cfg.color : 'var(--cs-border)'}`,
-                                                                                background: isSelected ? cfg.bg : 'var(--cs-surface)',
-                                                                                color: isSelected ? cfg.color : 'var(--cs-text-muted)',
-                                                                                transition: 'all 0.15s ease'
+                                                                                fontSize: '11.5px',
+                                                                                fontWeight: 600,
+                                                                                cursor: canMark ? 'pointer' : 'not-allowed',
+                                                                                border: `1px solid ${active ? meta.color : '#E2E8F0'}`,
+                                                                                background: active ? meta.bg : '#FFFFFF',
+                                                                                color: active ? meta.color : '#64748B',
                                                                             }}
                                                                         >
-                                                                            <span style={{
-                                                                                width: 14,
-                                                                                height: 14,
-                                                                                borderRadius: '50%',
-                                                                                display: 'inline-flex',
-                                                                                alignItems: 'center',
-                                                                                justifyContent: 'center',
-                                                                                fontSize: '9px',
-                                                                                background: isSelected ? cfg.color : 'transparent',
-                                                                                color: isSelected ? '#FFFFFF' : 'inherit'
-                                                                            }}>
-                                                                                {k}
-                                                                            </span>
-                                                                            {cfg.label}
+                                                                            {meta.label}
                                                                         </button>
                                                                     );
                                                                 })}
                                                             </div>
                                                         </td>
-
-                                                        {/* Remarks */}
-                                                        <td>
+                                                        <td style={{ padding: '10px 8px' }}>
                                                             <input
-                                                                type="text"
-                                                                placeholder="Add notes / remarks..."
+                                                                className="cs-input"
                                                                 disabled={!canMark}
-                                                                value={remarks}
-                                                                onChange={e => setStaffMemberRemarks(s.userId, e.target.value, s.branchId)}
-                                                                style={{
-                                                                    width: '100%',
-                                                                    padding: '5px 8px',
-                                                                    fontSize: '12px',
-                                                                    borderRadius: '6px',
-                                                                    border: '1px solid var(--cs-border)',
-                                                                    background: 'var(--cs-surface)'
-                                                                }}
+                                                                placeholder="Remarks…"
+                                                                value={edit.remarks}
+                                                                onChange={e => setStaffEdits(prev => ({ ...prev, [row.userId]: { ...edit, remarks: e.target.value } }))}
+                                                                style={{ height: '32px', fontSize: '12px' }}
                                                             />
                                                         </td>
-
-                                                        {/* Overall Rate */}
-                                                        <td style={{ textAlign: 'center' }}>
-                                                            <OverallRate marked={s.sessionsMarked} attended={s.sessionsAttended} saved={s.status} selected={staffEdits[s.userId]?.status} />
+                                                        <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                            <div style={{ display: 'inline-flex', gap: '4px' }}>
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn-ghost"
+                                                                    title="Monthly Profile"
+                                                                    onClick={() => {
+                                                                        setSelectedStaffId(row.userId);
+                                                                        setViewMode('monthly');
+                                                                    }}
+                                                                    style={{ padding: '5px 8px', fontSize: '12px' }}
+                                                                >
+                                                                    <User size={14} />
+                                                                </button>
+                                                                {canMark && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-secondary"
+                                                                        disabled={saving}
+                                                                        onClick={() => saveStaffRows([row])}
+                                                                        style={{ padding: '5px 10px', fontSize: '12px' }}
+                                                                    >
+                                                                        Save
+                                                                    </button>
+                                                                )}
+                                                            </div>
                                                         </td>
                                                     </tr>
                                                 );
-                                            })}
+                                            })
+                                        )}
                                     </tbody>
                                 </table>
+                                <PaginationBar
+                                    page={dailyPage}
+                                    pageSize={DAILY_PAGE_SIZE}
+                                    total={filteredStaffDaily.length}
+                                    onPageChange={setDailyPage}
+                                />
                             </div>
-                        )}
-
-                        {/* Footer / Save Bar */}
-                        <div style={{ padding: '16px 24px', borderTop: '1px solid var(--cs-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                            <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>
-                                {staffData?.staff.length ?? 0} staff members • {Object.keys(staffEdits).length} marked for {formatFriendlyDate(staffDate)}
-                            </div>
-                            <button
-                                className="btn-primary"
-                                style={{ fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                disabled={!canMark || saving || Object.keys(staffEdits).length === 0}
-                                onClick={saveStaffAttendance}
-                            >
-                                <Check size={14} />
-                                {saving ? 'Saving…' : `Save Staff Attendance (${Object.keys(staffEdits).length})`}
-                            </button>
-                        </div>
-                    </div>
-                )}
-
-                {/* ═══════════════════════════════════════════════════════════════
-                    VIEW 3: STUDENT ATTENDANCE (PARTICULAR STUDENT DAILY BASES)
-                    ═══════════════════════════════════════════════════════════════ */}
-                {viewMode === 'student' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                        {/* Student Picker & Timeframe Filter Bar */}
-                        <div className="cs-card" style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                            {attendanceFilters()}
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                                {/* Student Selector */}
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <User size={16} color="var(--cs-primary)" />
-                                        <span style={{ fontSize: '13px', fontWeight: 700 }}>Select {L.student}:</span>
-                                    </div>
-                                    <select
-                                        value={selectedStudentId ?? ''}
-                                        onChange={e => setSelectedStudentId(e.target.value)}
-                                        style={{
-                                            minWidth: '280px',
-                                            padding: '8px 12px',
-                                            borderRadius: '8px',
-                                            border: '1px solid var(--cs-border)',
-                                            fontSize: '13px',
-                                            fontWeight: 600,
-                                            color: 'var(--cs-text-primary)',
-                                            background: 'var(--cs-surface)'
-                                        }}
-                                    >
-                                        <option value="" disabled>Choose a {L.studentLower} to manage…</option>
-                                        {dynamicStudents.length === 0 ? (
-                                            <option value="" disabled>No {L.studentsLower} found for selected Branch/{L.batch} filters</option>
-                                        ) : (
-                                            dynamicStudents.map(st => (
-                                                <option key={st.studentId} value={st.studentId}>
-                                                    {st.firstName} {st.lastName} {st.branchName ? `[${st.branchName}]` : ''} {st.batches ? `(${Array.from(new Set(st.batches.split(/,\s*/).map(b => b.trim()).filter(Boolean))).join(', ')})` : ''}
-                                                </option>
-                                            ))
-                                        )}
-                                    </select>
-                                </div>
-
-                                {/* Back to daily roll call button */}
-                                <button
-                                    onClick={() => setViewMode('daily')}
-                                    className="btn-ghost"
-                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}
-                                >
-                                    <ChevronLeft size={14} /> Back to Daily Roll Call
-                                </button>
-                            </div>
-
-                            {/* Attendance Filter Controls */}
-                            <div style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '14px',
-                                paddingTop: '12px',
-                                borderTop: '1px solid var(--cs-border)',
-                                flexWrap: 'wrap'
-                            }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <Filter size={15} color="var(--cs-primary)" />
-                                    <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                                        Attendance Filter:
-                                    </span>
-                                    <select
-                                        value={studentTimeframe}
-                                        onChange={e => setStudentTimeframe(e.target.value as StudentTimeframeType)}
-                                        style={{
-                                            padding: '7px 12px',
-                                            borderRadius: '8px',
-                                            border: '1px solid var(--cs-border)',
-                                            fontSize: '13px',
-                                            fontWeight: 600,
-                                            color: 'var(--cs-primary)',
-                                            background: 'var(--cs-surface)',
-                                            cursor: 'pointer'
-                                        }}
-                                    >
-                                        <option value="daily">Daily basis</option>
-                                        <option value="weekly">Weekly basis</option>
-                                        <option value="monthly">Monthly basis</option>
-                                        <option value="custom">Custom Date Range</option>
-                                        <option value="all">All Records (All Time)</option>
-                                    </select>
-                                </div>
-
-                                {/* Dynamic Controls based on timeframe */}
-                                {studentTimeframe === 'daily' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                            <button
-                                                className="btn-ghost"
-                                                style={{ padding: '6px' }}
-                                                onClick={() => setStudentDailyDate(d => addDaysToIso(d, -1))}
-                                                title="Previous Day"
-                                            >
-                                                <ChevronLeft size={15} />
-                                            </button>
-                                            <input
-                                                type="date"
-                                                value={studentDailyDate}
-                                                max={today}
-                                                onChange={e => setStudentDailyDate(e.target.value)}
-                                                style={{
-                                                    padding: '6px 10px',
-                                                    borderRadius: '6px',
-                                                    border: '1px solid var(--cs-border)',
-                                                    fontSize: '13px',
-                                                    fontWeight: 600,
-                                                    background: 'var(--cs-surface)'
-                                                }}
-                                            />
-                                            <button
-                                                className="btn-ghost"
-                                                style={{ padding: '6px' }}
-                                                onClick={() => setStudentDailyDate(d => addDaysToIso(d, 1))}
-                                                disabled={studentDailyDate >= today}
-                                                title="Next Day"
-                                            >
-                                                <ChevronRight size={15} />
-                                            </button>
-                                        </div>
-                                        {studentDailyDate !== today ? (
-                                            <button
-                                                onClick={() => setStudentDailyDate(today)}
-                                                style={{
-                                                    padding: '4px 10px',
-                                                    borderRadius: '6px',
-                                                    fontSize: '11px',
-                                                    fontWeight: 600,
-                                                    background: 'rgba(79, 70, 229, 0.1)',
-                                                    color: 'var(--cs-primary)',
-                                                    border: 'none',
-                                                    cursor: 'pointer'
-                                                }}
-                                            >
-                                                Today
-                                            </button>
-                                        ) : (
-                                            <span style={{ fontSize: '12px', fontWeight: 600, color: '#10B981' }}>
-                                                Today
-                                            </span>
-                                        )}
-                                    </div>
-                                )}
-
-                                {studentTimeframe === 'weekly' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                        <button
-                                            className="btn-ghost"
-                                            style={{ padding: '6px' }}
-                                            onClick={() => setStudentWeekOffset(w => w - 1)}
-                                            title="Previous Week"
-                                        >
-                                            <ChevronLeft size={15} />
-                                        </button>
-                                        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
-                                            {currentWeekRange.label}
-                                        </span>
-                                        <button
-                                            className="btn-ghost"
-                                            style={{ padding: '6px' }}
-                                            onClick={() => setStudentWeekOffset(w => w + 1)}
-                                            disabled={studentWeekOffset >= 0}
-                                            title="Next Week"
-                                        >
-                                            <ChevronRight size={15} />
-                                        </button>
-                                        {studentWeekOffset !== 0 && (
-                                            <button
-                                                onClick={() => setStudentWeekOffset(0)}
-                                                style={{
-                                                    padding: '4px 10px',
-                                                    borderRadius: '6px',
-                                                    fontSize: '11px',
-                                                    fontWeight: 600,
-                                                    background: 'rgba(79, 70, 229, 0.1)',
-                                                    color: 'var(--cs-primary)',
-                                                    border: 'none',
-                                                    cursor: 'pointer'
-                                                }}
-                                            >
-                                                Current Week
-                                            </button>
-                                        )}
-                                    </div>
-                                )}
-
-                                {studentTimeframe === 'monthly' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                        <button
-                                            className="btn-ghost"
-                                            style={{ padding: '6px' }}
-                                            onClick={() => setStudentMonthOffset(m => m - 1)}
-                                            title="Previous Month"
-                                        >
-                                            <ChevronLeft size={15} />
-                                        </button>
-                                        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
-                                            {currentMonthRange.label}
-                                        </span>
-                                        <button
-                                            className="btn-ghost"
-                                            style={{ padding: '6px' }}
-                                            onClick={() => setStudentMonthOffset(m => m + 1)}
-                                            disabled={studentMonthOffset >= 0}
-                                            title="Next Month"
-                                        >
-                                            <ChevronRight size={15} />
-                                        </button>
-                                        {studentMonthOffset !== 0 && (
-                                            <button
-                                                onClick={() => setStudentMonthOffset(0)}
-                                                style={{
-                                                    padding: '4px 10px',
-                                                    borderRadius: '6px',
-                                                    fontSize: '11px',
-                                                    fontWeight: 600,
-                                                    background: 'rgba(79, 70, 229, 0.1)',
-                                                    color: 'var(--cs-primary)',
-                                                    border: 'none',
-                                                    cursor: 'pointer'
-                                                }}
-                                            >
-                                                Current Month
-                                            </button>
-                                        )}
-                                    </div>
-                                )}
-
-                                {studentTimeframe === 'custom' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-muted)' }}>
-                                                Starting Date:
-                                            </label>
-                                            <input
-                                                type="date"
-                                                value={customFrom}
-                                                max={customTo || today}
-                                                onChange={e => setCustomFrom(e.target.value)}
-                                                style={{
-                                                    padding: '6px 10px',
-                                                    borderRadius: '6px',
-                                                    border: '1px solid var(--cs-border)',
-                                                    fontSize: '13px',
-                                                    fontWeight: 600,
-                                                    background: 'var(--cs-surface)'
-                                                }}
-                                            />
-                                        </div>
-                                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>to</span>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-muted)' }}>
-                                                Ending Date:
-                                            </label>
-                                            <input
-                                                type="date"
-                                                value={customTo}
-                                                min={customFrom}
-                                                max={today}
-                                                onChange={e => setCustomTo(e.target.value)}
-                                                style={{
-                                                    padding: '6px 10px',
-                                                    borderRadius: '6px',
-                                                    border: '1px solid var(--cs-border)',
-                                                    fontSize: '13px',
-                                                    fontWeight: 600,
-                                                    background: 'var(--cs-surface)'
-                                                }}
-                                            />
-                                        </div>
-                                    </div>
-                                )}
-
-                                {studentTimeframe === 'all' && (
-                                    <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                        Showing all recorded sessions since enrollment.
-                                    </span>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Selected Student Details & Record Management */}
-                        {studentLoading ? (
-                            <div className="cs-card" style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>
-                                Loading student attendance data…
-                            </div>
-                        ) : studentError ? (
-                            <div className="cs-card" style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-danger)' }}>
-                                <AlertCircle size={28} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.8 }} />
-                                Unable to load student attendance: {studentError}
-                            </div>
-                        ) : !studentData ? (
-                            <div className="cs-card" style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>
-                                Please select a student from the dropdown above to view and manage their daily attendance.
-                            </div>
-                        ) : (
-                            <>
-                                {/* Student Profile & Attendance Overview Card */}
-                                <div className="cs-card" style={{ padding: '24px' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                                            <div className="avatar-placeholder" style={{ width: 56, height: 56, fontSize: '20px', borderRadius: '14px' }}>
-                                                {initials(studentData.student.name)}
-                                            </div>
-                                            <div>
-                                                <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--cs-text-primary)' }}>
-                                                    {studentData.student.name}
-                                                </div>
-                                                <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '2px' }}>
-                                                    {studentData.student.email} • {studentData.student.phone || 'No phone'}
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        {/* Attendance Stats Badges */}
-                                        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                                            <div style={{ padding: '10px 16px', borderRadius: '10px', background: 'var(--cs-surface-dim)', textAlign: 'center' }}>
-                                                <div style={{
-                                                    fontSize: '22px', fontWeight: 800,
-                                                    color: studentData.summary.total === 0 ? 'var(--cs-text-muted)' : rateColor(studentData.summary.rate)
-                                                }}>
-                                                    {studentData.summary.total > 0 ? `${studentData.summary.rate}%` : '—'}
-                                                </div>
-                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>Attendance Rate</div>
-                                            </div>
-                                            <div style={{ padding: '10px 16px', borderRadius: '10px', background: 'var(--cs-surface-dim)', textAlign: 'center' }}>
-                                                <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--cs-text-primary)' }}>
-                                                    {studentData.summary.total}
-                                                </div>
-                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>Total Days</div>
-                                            </div>
-                                            <div style={{ padding: '10px 16px', borderRadius: '10px', background: 'rgba(16, 185, 129, 0.1)', textAlign: 'center' }}>
-                                                <div style={{ fontSize: '22px', fontWeight: 800, color: '#10B981' }}>
-                                                    {studentData.summary.present}
-                                                </div>
-                                                <div style={{ fontSize: '11px', color: '#065F46', fontWeight: 600 }}>Present</div>
-                                            </div>
-                                            <div style={{ padding: '10px 16px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.1)', textAlign: 'center' }}>
-                                                <div style={{ fontSize: '22px', fontWeight: 800, color: '#EF4444' }}>
-                                                    {studentData.summary.absent}
-                                                </div>
-                                                <div style={{ fontSize: '11px', color: '#991B1B', fontWeight: 600 }}>Absent</div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}>
-                                        <span>Attendance metrics for:</span>
-                                        <strong style={{ color: 'var(--cs-text-primary)' }}>{studentTimeframeLabel}</strong>
-                                    </div>
-
-                                    {/* Quick Record Attendance Form for this Particular Student */}
-                                    {canMark && (
-                                        <div style={{
-                                            marginTop: '24px',
-                                            padding: '18px 20px',
-                                            borderRadius: '12px',
-                                            background: 'var(--cs-border-subtle)',
-                                            border: '1px solid var(--cs-border)'
-                                        }}>
-                                            <div style={{ fontSize: '14px', fontWeight: 700, marginBottom: '12px', color: 'var(--cs-text-primary)' }}>
-                                                Record or Update Attendance for {studentData.student.name}
-                                            </div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                                                {/* Date */}
-                                                <div>
-                                                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-muted)', marginBottom: '4px' }}>
-                                                        Date
-                                                    </label>
-                                                    <input
-                                                        type="date"
-                                                        value={studentRecordDate}
-                                                        max={today}
-                                                        onChange={e => setStudentRecordDate(e.target.value)}
-                                                        style={{
-                                                            padding: '6px 10px',
-                                                            borderRadius: '6px',
-                                                            border: '1px solid var(--cs-border)',
-                                                            fontSize: '12px',
-                                                            fontWeight: 600,
-                                                            background: 'var(--cs-surface)'
-                                                        }}
-                                                    />
-                                                </div>
-
-                                                {/* Batch */}
-                                                <div>
-                                                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-muted)', marginBottom: '4px' }}>
-                                                        Batch
-                                                    </label>
-                                                    <select
-                                                        value={studentRecordBatchId || studentData?.student?.enrolledBatches?.[0]?.batchId || activeBatchId || batches?.[0]?.batchId || ''}
-                                                        onChange={e => setStudentRecordBatchId(e.target.value)}
-                                                        style={{
-                                                            padding: '6px 12px',
-                                                            borderRadius: '6px',
-                                                            border: '1px solid var(--cs-border)',
-                                                            fontSize: '12px',
-                                                            fontWeight: 600,
-                                                            background: 'var(--cs-surface)',
-                                                            minWidth: '150px'
-                                                        }}
-                                                    >
-                                                        {batches && batches.length > 0 ? (
-                                                            <>
-                                                                {studentData?.student?.enrolledBatches?.filter(eb => !batches.some(b => b.batchId === eb.batchId)).map(eb => (
-                                                                    <option key={eb.batchId} value={eb.batchId}>{eb.name} (Enrolled)</option>
-                                                                ))}
-                                                                {batches.map(b => (
-                                                                    <option key={b.batchId} value={b.batchId}>{b.name} {b.branchName ? `(${b.branchName})` : ''}</option>
-                                                                ))}
-                                                            </>
-                                                        ) : studentData?.student?.enrolledBatches && studentData.student.enrolledBatches.length > 0 ? (
-                                                            studentData.student.enrolledBatches.map(eb => (
-                                                                <option key={eb.batchId} value={eb.batchId}>{eb.name}</option>
-                                                            ))
-                                                        ) : (
-                                                            <option value="">No {L.batches} Available</option>
-                                                        )}
-                                                    </select>
-                                                </div>
-
-                                                {/* Status Selector */}
-                                                <div>
-                                                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-muted)', marginBottom: '4px' }}>
-                                                        Status
-                                                    </label>
-                                                    <div style={{ display: 'flex', gap: '6px' }}>
-                                                        {KEYS.map(k => {
-                                                            const cfg = statusConfig[k];
-                                                            const isSelected = studentRecordStatus === k;
-                                                            return (
-                                                                <button
-                                                                    key={k}
-                                                                    type="button"
-                                                                    onClick={() => setStudentRecordStatus(k)}
-                                                                    style={{
-                                                                        padding: '5px 10px',
-                                                                        borderRadius: '6px',
-                                                                        fontSize: '11px',
-                                                                        fontWeight: 700,
-                                                                        cursor: 'pointer',
-                                                                        border: `1px solid ${isSelected ? cfg.color : 'var(--cs-border)'}`,
-                                                                        background: isSelected ? cfg.bg : 'var(--cs-surface)',
-                                                                        color: isSelected ? cfg.color : 'var(--cs-text-muted)'
-                                                                    }}
-                                                                >
-                                                                    {cfg.label}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-
-                                                {/* Remarks */}
-                                                <div style={{ flex: 1, minWidth: '180px' }}>
-                                                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-muted)', marginBottom: '4px' }}>
-                                                        Remarks (Optional)
-                                                    </label>
-                                                    <input
-                                                        type="text"
-                                                        placeholder="e.g. Doctor note, approved leave, traffic delay"
-                                                        value={studentRecordRemarks}
-                                                        onChange={e => setStudentRecordRemarks(e.target.value)}
-                                                        style={{
-                                                            width: '100%',
-                                                            padding: '6px 10px',
-                                                            borderRadius: '6px',
-                                                            border: '1px solid var(--cs-border)',
-                                                            fontSize: '12px',
-                                                            background: 'var(--cs-surface)'
-                                                        }}
-                                                    />
-                                                </div>
-
-                                                {/* Save Button */}
-                                                <div style={{ alignSelf: 'flex-end', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                    <button
-                                                        type="button"
-                                                        className="btn-primary"
-                                                        style={{ padding: '7px 18px', fontSize: '12px' }}
-                                                        disabled={saving}
-                                                        onClick={saveStudentRecord}
-                                                    >
-                                                        {saving ? 'Saving…' : 'Save Record'}
-                                                    </button>
-                                                </div>
-                                            </div>
-
-                                            {/* Confirmation Alert / Pop-up Displayed Below Save Button (Theme-Matched) */}
-                                            {popupToast && (
-                                                <div
-                                                    style={{
-                                                        marginTop: '14px',
-                                                        display: 'flex',
-                                                        alignItems: 'center',
-                                                        justifyContent: 'space-between',
-                                                        gap: '12px',
-                                                        padding: '10px 16px',
-                                                        borderRadius: '10px',
-                                                        background: popupToast.type === 'success' ? '#F0FDF4' : '#FEF2F2',
-                                                        border: `1px solid ${popupToast.type === 'success' ? '#86EFAC' : '#FECACA'}`,
-                                                        color: popupToast.type === 'success' ? '#166534' : '#991B1B',
-                                                        boxShadow: '0 2px 8px -2px rgba(16, 185, 129, 0.12)',
-                                                        animation: 'modalSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1)'
-                                                    }}
-                                                >
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-                                                        <div style={{
-                                                            width: '28px',
-                                                            height: '28px',
-                                                            borderRadius: '50%',
-                                                            background: popupToast.type === 'success' ? '#DCFCE7' : '#FEE2E2',
-                                                            display: 'flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'center',
-                                                            flexShrink: 0
-                                                        }}>
-                                                            {popupToast.type === 'success' ? (
-                                                                <CheckCircle2 size={16} color="#16A34A" />
-                                                            ) : (
-                                                                <AlertCircle size={16} color="#DC2626" />
-                                                            )}
-                                                        </div>
-                                                        <div style={{ fontSize: '13px', fontWeight: 600, lineHeight: 1.4, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                                            <span>{popupToast.message}</span>
-                                                            {popupToast.statusLabel && (
-                                                                <span style={{
-                                                                    background: popupToast.type === 'success' ? '#DCFCE7' : '#FEE2E2',
-                                                                    color: popupToast.type === 'success' ? '#166534' : '#991B1B',
-                                                                    padding: '2px 8px',
-                                                                    borderRadius: '6px',
-                                                                    fontSize: '11px',
-                                                                    fontWeight: 700
-                                                                }}>
-                                                                    {popupToast.statusLabel}
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPopupToast(null)}
-                                                        style={{
-                                                            border: 'none',
-                                                            background: 'transparent',
-                                                            color: popupToast.type === 'success' ? '#16A34A' : '#DC2626',
-                                                            cursor: 'pointer',
-                                                            padding: '4px',
-                                                            borderRadius: '6px',
-                                                            display: 'flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'center',
-                                                            fontSize: '14px',
-                                                            fontWeight: 700,
-                                                            lineHeight: 1
-                                                        }}
-                                                        title="Dismiss"
-                                                    >
-                                                        ✕
-                                                    </button>
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
-
-                                {/* Daily Attendance History Log for this Student */}
-                                <div className="cs-card">
-                                    <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                                        <div style={{ fontSize: '15px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                            <span>Attendance History ({studentData.records.length} records)</span>
-                                            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-primary)', background: 'rgba(79, 70, 229, 0.08)', padding: '2px 8px', borderRadius: '12px' }}>
-                                                {studentTimeframeLabel}
-                                            </span>
-                                        </div>
-                                        <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>
-                                            Click status badge to toggle status.
-                                        </div>
-                                    </div>
-
-                                    {studentData.records.length === 0 ? (
-                                        <div style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>
-                                            <Calendar size={32} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.5 }} />
-                                            <div style={{ fontSize: '14px', fontWeight: 600 }}>
-                                                No attendance records found for {studentTimeframeLabel}
-                                            </div>
-                                            <div style={{ fontSize: '12px', marginTop: '4px' }}>
-                                                Use the form above to record attendance for {studentData.student.name} or adjust the timeframe filter.
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        <div style={{ overflowX: 'auto' }}>
-                                            <table className="cs-table">
-                                                <thead>
-                                                    <tr>
-                                                        <th style={{ minWidth: '160px' }}>Date</th>
-                                                        <th style={{ minWidth: '140px' }}>{L.batch}</th>
-                                                        <th style={{ minWidth: '120px', textAlign: 'center' }}>Status</th>
-                                                        <th style={{ minWidth: '240px' }}>Remarks</th>
-                                                        <th style={{ width: '80px', textAlign: 'center' }}>Action</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    {studentData.records.map(rec => {
-                                                        const k = keyOf(rec.status) || 'P';
-                                                        const cfg = statusConfig[k];
-
-                                                        return (
-                                                            <tr key={rec.attendanceId}>
-                                                                <td style={{ fontWeight: 600, fontSize: '13px' }}>
-                                                                    {formatFriendlyDate(rec.sessionDate)}
-                                                                </td>
-                                                                <td>
-                                                                    <span style={{
-                                                                        padding: '3px 8px', borderRadius: '12px', fontSize: '11px', fontWeight: 600,
-                                                                        background: 'rgba(79, 70, 229, 0.08)', color: 'var(--cs-primary)'
-                                                                    }}>
-                                                                        {rec.batchName}
-                                                                    </span>
-                                                                </td>
-                                                                <td style={{ textAlign: 'center' }}>
-                                                                    <button
-                                                                        disabled={!canMark}
-                                                                        onClick={() => cycleStudentStatus(rec)}
-                                                                        title="Click to cycle status"
-                                                                        style={{
-                                                                            display: 'inline-flex',
-                                                                            alignItems: 'center',
-                                                                            gap: '6px',
-                                                                            padding: '4px 10px',
-                                                                            borderRadius: '6px',
-                                                                            fontSize: '11px',
-                                                                            fontWeight: 700,
-                                                                            cursor: canMark ? 'pointer' : 'default',
-                                                                            border: `1px solid ${cfg.border}`,
-                                                                            background: cfg.bg,
-                                                                            color: cfg.color
-                                                                        }}
-                                                                    >
-                                                                        <cfg.icon size={13} />
-                                                                        {cfg.label}
-                                                                    </button>
-                                                                </td>
-                                                                <td style={{ fontSize: '12px', color: rec.remarks ? 'var(--cs-text-secondary)' : 'var(--cs-text-muted)' }}>
-                                                                    {rec.remarks || '—'}
-                                                                </td>
-                                                                <td style={{ textAlign: 'center' }}>
-                                                                    {canMark && (
-                                                                        <button
-                                                                            onClick={() => deleteStudentRecord(rec.sessionDate)}
-                                                                            style={{
-                                                                                background: 'none',
-                                                                                border: 'none',
-                                                                                cursor: 'pointer',
-                                                                                color: 'var(--cs-danger)',
-                                                                                padding: '4px',
-                                                                                opacity: 0.8
-                                                                            }}
-                                                                            title="Delete record"
-                                                                        >
-                                                                            <Trash2 size={14} />
-                                                                        </button>
-                                                                    )}
-                                                                </td>
-                                                            </tr>
-                                                        );
-                                                    })}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    )}
-                                </div>
-                            </>
                         )}
                     </div>
                 )}
 
-                {/* ═══════════════════════════════════════════════════════════════
-                    VIEW 4: BATCH MATRIX REGISTER (COMPATIBLE MULTI-WEEK VIEW)
-                    ═══════════════════════════════════════════════════════════════ */}
-                {viewMode === 'matrix' && (
-                    <div className="cs-card">
-                        <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                            {attendanceFilters()}
+                {/* VIEW 2: WEEKLY ATTENDANCE */}
+                {viewMode === 'weekly' && (
+                    <AttendanceWeeklyView
+                        tab={activeTab}
+                        weekFrom={weekFrom}
+                        weekTo={weekTo}
+                        onPrevWeek={() => setWeekFrom(w => addDays(w, -7))}
+                        onNextWeek={() => setWeekFrom(w => addDays(w, 7))}
+                        onThisWeek={() => setWeekFrom(getMondayOfWeek(today))}
+                        onPickWeekDate={d => setWeekFrom(getMondayOfWeek(d))}
+                        onOpenDate={d => {
+                            setSelectedDate(d);
+                            setViewMode('daily');
+                        }}
+                        studentData={studentWeekly}
+                        staffData={staffWeekly}
+                        selectedSubjectId={subjectFilter}
+                        canMark={canMark}
+                        onSaved={loadData}
+                        search={searchQuery}
+                        loading={loading}
+                        studentLabel={L.student}
+                        studentIdLabel={`${L.student} ID`}
+                    />
+                )}
 
-                            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <button className="btn-ghost" style={{ padding: '6px' }} onClick={() => { setWeekOffset(w => w - 2); setMatrixEdits({}); }}><ChevronLeft size={16} /></button>
-                                <span style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>{rangeLabel}</span>
-                                <button className="btn-ghost" style={{ padding: '6px' }} onClick={() => { setWeekOffset(w => w + 2); setMatrixEdits({}); }}><ChevronRight size={16} /></button>
-                            </div>
-                        </div>
-
-                        {/* Legend */}
-                        {filteredBatches.length > 0 && register && register.students.length > 0 && (
-                            <div style={{ padding: '12px 24px', borderBottom: '1px solid var(--cs-border)', display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>Legend (click a cell to change):</span>
-                                {KEYS.map(k => {
-                                    const cfg = statusConfig[k];
-                                    return (
-                                        <div key={k} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <span style={{ width: 24, height: 24, borderRadius: '6px', background: cfg.bg, border: `1px solid ${cfg.border}`, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', fontWeight: 700, color: cfg.color }}>{k}</span>
-                                            <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>{cfg.label}</span>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )}
-
-                        {/* Matrix Content State */}
-                        {batchError ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-danger)', fontSize: '14px' }}>
-                                <AlertCircle size={28} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.8 }} />
-                                Unable to load {L.batchesLower}: {batchError}
-                            </div>
-                        ) : batchesLoading ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '14px' }}>
-                                Loading {L.batchesLower}…
-                            </div>
-                        ) : !batches || batches.length === 0 ? (
-                            <div style={{ padding: '64px 24px', textAlign: 'center' }}>
-                                <Inbox size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No {L.batches} Available</div>
-                                <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    Create a {L.batchLower} first to start recording attendance.
-                                </div>
-                            </div>
-                        ) : registerError ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-danger)', fontSize: '14px' }}>
-                                <AlertCircle size={28} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.8 }} />
-                                Unable to load attendance register: {registerError}
-                            </div>
-                        ) : registerLoading || !register ? (
-                            <div style={{ padding: '56px 24px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '14px' }}>
-                                Loading attendance register…
-                            </div>
-                        ) : register.students.length === 0 ? (
-                            <div style={{ padding: '64px 24px', textAlign: 'center' }}>
-                                <Users size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No {L.students} Enrolled</div>
-                                <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    There are no {L.studentsLower} enrolled in <strong>{activeBatchName}</strong> yet. Enroll {L.studentsLower} to track attendance.
-                                </div>
-                            </div>
-                        ) : register.sessions.length === 0 ? (
-                            <div style={{ padding: '64px 24px', textAlign: 'center' }}>
-                                <Calendar size={32} style={{ margin: '0 auto 10px', display: 'block', color: 'var(--cs-text-muted)' }} />
-                                <div style={{ fontSize: '16px', fontWeight: 700 }}>No Sessions Scheduled</div>
-                                <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                    No class sessions are scheduled for <strong>{activeBatchName}</strong> between {rangeLabel}. Use the date arrows above to navigate to scheduled weeks or switch to Daily Attendance to record attendance for any day.
-                                </div>
-                            </div>
-                        ) : (
-                            <div style={{ overflowX: 'auto' }}>
-                                <table className="cs-table">
-                                    <thead>
-                                        <tr>
-                                            <th style={{ minWidth: '180px' }}>{L.student}</th>
-                                            {register.sessions.map(d => {
-                                                const label = new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
-                                                return <th key={d} style={{ textAlign: 'center', minWidth: '56px' }}>{label}</th>;
-                                            })}
-                                            <th style={{ textAlign: 'center' }}>Present%</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {register.students.map(s => {
-                                            const marks = register.sessions.map(d => statusAtMatrix(s.studentId, d, s.records)).filter(Boolean);
-                                            const attended = marks.filter(k => k === 'P' || k === 'L').length;
-                                            const pct = marks.length > 0 ? Math.round((attended / marks.length) * 100) : null;
-
-                                            return (
-                                                <tr key={s.studentId}>
-                                                    <td>
-                                                        <div
-                                                            onClick={() => openStudentAttendance(s.studentId)}
-                                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
-                                                            title={`Click to manage attendance for this ${L.studentLower}`}
-                                                        >
-                                                            <div className="avatar-placeholder" style={{ width: 30, height: 30, fontSize: '10px' }}>
-                                                                {initials(s.name)}
-                                                            </div>
-                                                            <span style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-primary)' }}>
-                                                                {s.name}
-                                                            </span>
-                                                        </div>
-                                                    </td>
-                                                    {register.sessions.map(d => {
-                                                        const key = statusAtMatrix(s.studentId, d, s.records);
-                                                        const cfg = key ? statusConfig[key] : null;
-                                                        return (
-                                                            <td key={d} style={{ textAlign: 'center' }}>
-                                                                <button
-                                                                    disabled={!canMark}
-                                                                    onClick={() => cycleMatrix(d, s.studentId, key)}
-                                                                    style={{
-                                                                        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                                                                        width: 28, height: 28, borderRadius: '6px',
-                                                                        background: cfg?.bg ?? 'transparent',
-                                                                        border: `1px ${cfg ? 'solid' : 'dashed'} ${cfg?.border ?? 'var(--cs-border)'}`,
-                                                                        fontSize: '11px', fontWeight: 700, color: cfg?.color ?? 'var(--cs-text-muted)',
-                                                                        cursor: 'pointer'
-                                                                    }}
-                                                                >
-                                                                    {key ?? '–'}
-                                                                </button>
-                                                            </td>
-                                                        );
-                                                    })}
-                                                    <td style={{ textAlign: 'center' }}>
-                                                        <span style={{
-                                                            fontSize: '14px',
-                                                            fontWeight: 700,
-                                                            color: pct === null ? 'var(--cs-text-muted)' : pct >= 80 ? '#10B981' : pct >= 60 ? '#F59E0B' : '#EF4444'
-                                                        }}>
-                                                            {pct === null ? '—' : `${pct}%`}
-                                                        </span>
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-
-                        <div style={{ padding: '16px 24px', borderTop: '1px solid var(--cs-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <Users size={14} color="var(--cs-text-muted)" />
-                                <span style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>
-                                    {L.batch}: {activeBatchName} • {register?.students.length ?? 0} {L.studentsLower} • {register?.sessions.length ?? 0} {L.sessionsLower} shown
-                                </span>
-                            </div>
-                            <button
-                                className="btn-primary"
-                                style={{ fontSize: '13px' }}
-                                disabled={!canMark || saving || pendingMatrixChanges === 0}
-                                onClick={saveMatrix}
-                            >
-                                <Check size={14} /> {saving ? 'Saving…' : `Save Changes${pendingMatrixChanges ? ` (${pendingMatrixChanges})` : ''}`}
-                            </button>
-                        </div>
-                    </div>
+                {/* VIEW 3: MONTHLY CALENDAR VIEW */}
+                {viewMode === 'monthly' && (
+                    <AttendanceCalendarView
+                        tab={activeTab}
+                        month={selectedMonth}
+                        onMonthChange={setSelectedMonth}
+                        onOpenDate={d => {
+                            setSelectedDate(d);
+                            setViewMode('daily');
+                        }}
+                        groupDays={groupMonthDays}
+                        individualStudent={individualStudentMonth}
+                        individualStaff={individualStaffMonth}
+                        selectedStudentId={selectedStudentId}
+                        onSelectStudentId={setSelectedStudentId}
+                        studentOptions={uniqueStudentOptions}
+                        selectedStaffId={selectedStaffId}
+                        onSelectStaffId={setSelectedStaffId}
+                        staffOptions={filteredStaffDaily}
+                        selectedSubjectId={subjectFilter}
+                        canMark={canMark}
+                        loading={loading}
+                        onReload={loadData}
+                        studentLabel={L.student}
+                        studentIdLabel={`${L.student} ID`}
+                        filtersBar={filtersBarContent}
+                    />
                 )}
             </div>
         </>
+    );
+}
+
+function SummaryCard({
+    label,
+    value,
+    icon,
+    accent,
+}: {
+    label: string;
+    value: number;
+    icon: React.ReactNode;
+    accent: string;
+}) {
+    return (
+        <div className="cs-card" style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+            <div>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-muted)' }}>{label}</div>
+                <div style={{ fontSize: '24px', fontWeight: 800, color: accent, marginTop: '2px' }}>{value}</div>
+            </div>
+            <div style={{ width: '38px', height: '38px', borderRadius: '10px', background: 'var(--cs-surface-2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                {icon}
+            </div>
+        </div>
     );
 }
