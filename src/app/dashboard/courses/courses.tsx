@@ -1,15 +1,17 @@
 'use client';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import { BookOpen, Clock, Users, Tag, Calendar, Plus, X, Search, Pencil, LayoutGrid, List, Trash2, AlertTriangle, Building2, ChevronLeft, ChevronRight, Award, CheckCircle2 } from 'lucide-react';
 import { api, useApi, formatMoney } from '@/lib/api';
+import { errorDialog, promptDialog } from '@/lib/dialogs';
 import { can, selectBranch, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import CategorySelect from '@/components/CategorySelect';
+import SelectMenu from '@/components/SelectMenu';
 import { COURSE_CATALOGUE, getDomainKey, getRecommendedCategories } from '@/lib/academy';
 import { useLabels } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
@@ -82,6 +84,9 @@ interface BatchItem {
     schedules: Array<{ day: string; startTime: string; endTime: string }>;
 }
 
+/** A tag in the programs table whose text wraps, so long names are never cut off. */
+const wrapBadge: React.CSSProperties = { fontSize: '11px', padding: '3px 8px', height: 'auto', lineHeight: 1.35, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere', borderRadius: '10px' };
+
 const emptyCourse = {
     title: '',
     code: '',
@@ -148,6 +153,9 @@ export default function CoursesPage() {
     const { data: branchesData } = useApi<Array<{ branchId: string; name: string; code?: string }>>('/branches');
     const branches = branchesData ?? workspace?.branches ?? [];
     const [creating, setCreating] = useState(false);
+    // Create is guarded against double submits (a double-click used to POST twice and get a 409)
+    const [savingCreate, setSavingCreate] = useState(false);
+    const savingCreateRef = useRef(false);
     const [form, setForm] = useState(emptyCourse);
     const [subjectInput, setSubjectInput] = useState('');
     const [message, setMessage] = useState<string | null>(null);
@@ -176,7 +184,8 @@ export default function CoursesPage() {
         setMessage(null);
         setForm({
             ...emptyCourse,
-            category: Object.keys(catalogue)[0] ?? '',
+            // Sports are picked by the user: each one selected adds its row to the fee allocation
+            category: isSports ? '' : Object.keys(catalogue)[0] ?? '',
             branchId: branchScoped ? (userBranchId || '') : (branchFilter !== 'all' ? branchFilter : ''),
             isActive: statusFilter === 'draft' ? false : true
         });
@@ -248,6 +257,18 @@ export default function CoursesPage() {
     const suggestions = baseSuggestions.filter(s => !form.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
     const editSuggestions = baseEditSuggestions.filter(s => !editForm.subjects.some(sub => sub.name.toLowerCase() === s.toLowerCase()));
 
+    const syncSubjectList = <T extends { subjects: SubjectFeeRow[]; tuitionAmount: string }>(
+        prev: T,
+        nextSubjects: SubjectFeeRow[]
+    ): T => {
+        const total = Math.round(nextSubjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
+        return {
+            ...prev,
+            subjects: nextSubjects,
+            tuitionAmount: nextSubjects.length > 0 ? String(total) : prev.tuitionAmount,
+        };
+    };
+
     const addSubject = (name: string) => {
         const value = name.trim();
         if (!value) return;
@@ -256,7 +277,7 @@ export default function CoursesPage() {
             return;
         }
         setMessage(null);
-        setForm(f => ({ ...f, subjects: [...f.subjects, { name: value, feeAmount: '0' }] }));
+        setForm(f => syncSubjectList(f, [...f.subjects, { name: value, feeAmount: '0' }]));
         setSubjectInput('');
     };
 
@@ -264,21 +285,21 @@ export default function CoursesPage() {
         const value = name.trim();
         if (!value) return;
         if (editForm.subjects.some(s => s.name.toLowerCase() === value.toLowerCase())) {
-            setMessage(`Subject "${value}" is already added to this course.`);
+            setMessage(`${L.subject} "${value}" is already added to this ${L.courseLower}.`);
             return;
         }
         setMessage(null);
-        setEditForm(f => ({ ...f, subjects: [...f.subjects, { name: value, feeAmount: '0' }] }));
+        setEditForm(f => syncSubjectList(f, [...f.subjects, { name: value, feeAmount: '0' }]));
         setEditSubjectInput('');
     };
 
     const validateSubjectFees = (subjects: SubjectFeeRow[], totalFeeRaw: string, isActive: boolean): { ok: true; payload: Array<{ name: string; feeAmount: number }> } | { ok: false; error: string } => {
         const totalFee = Math.round((Number(totalFeeRaw) || 0) * 100) / 100;
         if (!Number.isFinite(totalFee) || totalFee < 0) {
-            return { ok: false, error: 'Total course fee cannot be negative.' };
+            return { ok: false, error: `Total ${L.courseLower} fee cannot be negative.` };
         }
         if (subjects.length === 0) {
-            return { ok: false, error: 'Add at least one subject to the course.' };
+            return { ok: false, error: `Add at least one ${L.subjectLower} to the ${L.courseLower}.` };
         }
         const seen = new Set<string>();
         const payload: Array<{ name: string; feeAmount: number }> = [];
@@ -286,7 +307,7 @@ export default function CoursesPage() {
             const name = s.name.trim();
             if (!name) continue;
             if (seen.has(name.toLowerCase())) {
-                return { ok: false, error: `Duplicate subject "${name}" is not allowed.` };
+                return { ok: false, error: `Duplicate ${L.subjectLower} "${name}" is not allowed.` };
             }
             seen.add(name.toLowerCase());
             const fee = Number(s.feeAmount || 0);
@@ -299,7 +320,7 @@ export default function CoursesPage() {
         if (isActive && allocated !== totalFee) {
             return {
                 ok: false,
-                error: `Allocated subject fees (${formatMoney(allocated, currency)}) must equal total course fee (${formatMoney(totalFee, currency)}) before publishing.`
+                error: `Allocated ${L.subjectLower} fees (${formatMoney(allocated, currency)}) must equal total ${L.courseLower} fee (${formatMoney(totalFee, currency)}) before publishing.`
             };
         }
         return { ok: true, payload };
@@ -307,23 +328,29 @@ export default function CoursesPage() {
 
     const submit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (savingCreateRef.current) return;
         setMessage(null);
 
         const cleanCode = form.code.trim().toUpperCase();
         if (!cleanCode) {
-            setMessage('Course Code is required.');
+            setMessage(`${L.course} Code is required.`);
             return;
         }
         if (cleanCode.length > 30) {
-            setMessage('Course Code cannot exceed 30 characters.');
+            setMessage(`${L.course} Code cannot exceed 30 characters.`);
             return;
         }
         if (!/^[A-Z0-9_\-\.\/]+$/.test(cleanCode)) {
-            setMessage('Course Code can only contain letters, numbers, hyphens (-), underscores (_), dots (.), and slashes (/).');
+            setMessage(`${L.course} Code can only contain letters, numbers, hyphens (-), underscores (_), dots (.), and slashes (/).`);
             return;
         }
         if (form.level && form.level.trim().length > 50) {
             setMessage('Level cannot exceed 50 characters.');
+            return;
+        }
+
+        if (isSports && parseSportsList(form.category).length === 0) {
+            setMessage('Select at least one sport.');
             return;
         }
 
@@ -345,6 +372,8 @@ export default function CoursesPage() {
             return;
         }
 
+        savingCreateRef.current = true;
+        setSavingCreate(true);
         try {
             await api('/courses', {
                 method: 'POST',
@@ -370,6 +399,9 @@ export default function CoursesPage() {
             reload();
         } catch (err) {
             setMessage((err as Error).message);
+        } finally {
+            savingCreateRef.current = false;
+            setSavingCreate(false);
         }
     };
 
@@ -400,15 +432,15 @@ export default function CoursesPage() {
 
         const cleanCode = editForm.code.trim().toUpperCase();
         if (!cleanCode) {
-            setMessage('Course Code is required.');
+            setMessage(`${L.course} Code is required.`);
             return;
         }
         if (cleanCode.length > 30) {
-            setMessage('Course Code cannot exceed 30 characters.');
+            setMessage(`${L.course} Code cannot exceed 30 characters.`);
             return;
         }
         if (!/^[A-Z0-9_\-\.\/]+$/.test(cleanCode)) {
-            setMessage('Course Code can only contain letters, numbers, hyphens (-), underscores (_), dots (.), and slashes (/).');
+            setMessage(`${L.course} Code can only contain letters, numbers, hyphens (-), underscores (_), dots (.), and slashes (/).`);
             return;
         }
         if (editForm.level && editForm.level.trim().length > 50) {
@@ -468,13 +500,13 @@ export default function CoursesPage() {
     };
 
     const addSubjectToCourse = async (course: Course) => {
-        const subject = prompt(`New subject for ${course.title}`);
-        if (!subject?.trim()) return;
+        const subject = await promptDialog(`Add ${L.subjectLower}`, `New ${L.subjectLower} for ${course.title}`, `Add ${L.subjectLower}`);
+        if (!subject) return;
         try {
             await api('/courses', { method: 'PUT', body: JSON.stringify({ courseId: course.courseId, subject }) });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message, `Could not add the ${L.subjectLower}`);
         }
     };
 
@@ -596,7 +628,7 @@ export default function CoursesPage() {
                         {!branchScoped && branches.length > 1 && (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                                 <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-secondary)', whiteSpace: 'nowrap' }}>
-                                    To view courses by branch, please select a branch:
+                                    To view {L.coursesLower} by branch, please select a branch:
                                 </span>
                                 <div
                                     style={{
@@ -753,17 +785,17 @@ export default function CoursesPage() {
                             <table className="cs-table" style={{ width: '100%', tableLayout: 'fixed' }}>
                                 <thead>
                                     <tr>
-                                        <th style={{ width: '16%', padding: '10px 6px 10px 12px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColCourse}</th>
-                                        <th style={{ width: '10%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Code</th>
-                                        <th style={{ width: '10%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColCategory}</th>
-                                        <th style={{ width: '9%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColLevel}</th>
-                                        <th style={{ width: '9%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Branch</th>
-                                        <th style={{ width: '8%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColFee}</th>
-                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Billing</th>
-                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Duration</th>
-                                        <th style={{ width: '13%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColBatches}</th>
-                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Status</th>
-                                        <th style={{ width: '7%', padding: '10px 10px 10px 6px', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '10.5px', letterSpacing: '0.03em' }}>Action</th>
+                                        <th style={{ width: '17.5%', padding: '10px 6px 10px 12px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColCourse}</th>
+                                        <th style={{ width: '8%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>Code</th>
+                                        <th style={{ width: '11%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColCategory}</th>
+                                        <th style={{ width: '8%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColLevel}</th>
+                                        <th style={{ width: '10.5%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>Branch</th>
+                                        <th style={{ width: '8%', padding: '10px 6px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColFee}</th>
+                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>Billing</th>
+                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>Duration</th>
+                                        <th style={{ width: '12%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>{L.coursesColBatches}</th>
+                                        <th style={{ width: '6%', padding: '10px 6px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>Status</th>
+                                        <th style={{ width: '7%', padding: '10px 10px 10px 6px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.3, fontSize: '10.5px', letterSpacing: '0.03em' }}>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -774,8 +806,8 @@ export default function CoursesPage() {
                                                     {courses.length === 0
                                                         ? L.coursesEmptyState
                                                         : branchFilter !== 'all'
-                                                            ? `No courses found for ${branches.find(b => b.branchId === branchFilter)?.name || 'the selected branch'}.`
-                                                            : 'No courses match your search or filter.'}
+                                                            ? `No ${L.coursesLower} found for ${branches.find(b => b.branchId === branchFilter)?.name || 'the selected branch'}.`
+                                                            : `No ${L.coursesLower} match your search or filter.`}
                                                 </div>
                                                 {canManage && (
                                                     <button
@@ -798,34 +830,39 @@ export default function CoursesPage() {
                                                             <BookOpen size={14} color="#6C63FF" />
                                                         </div>
                                                         <div style={{ minWidth: 0, flex: 1 }}>
-                                                            <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.title}>{c.title}</div>
+                                                            <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--cs-text-primary)', lineHeight: 1.35, overflowWrap: 'anywhere' }}>{c.title}</div>
                                                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '1px' }}>
                                                                 {c.startDate && (
                                                                     <span style={{ fontSize: '10.5px', color: 'var(--cs-primary)', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
                                                                         <Calendar size={10} /> Starts: {new Date(c.startDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
                                                                     </span>
                                                                 )}
-                                                                {c.subjects.slice(0, 2).map(s => (
+                                                                {!isSports && c.subjects.slice(0, 2).map(s => (
                                                                     <span key={s.subjectId} style={{ fontSize: '10px', background: 'var(--cs-surface-2)', padding: '1px 5px', borderRadius: '4px', color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>{s.name}</span>
                                                                 ))}
-                                                                {c.subjects.length > 2 && <span style={{ fontSize: '10px', color: 'var(--cs-text-muted)' }}>+{c.subjects.length - 2}</span>}
+                                                                {!isSports && c.subjects.length > 2 && <span style={{ fontSize: '10px', color: 'var(--cs-text-muted)' }}>+{c.subjects.length - 2}</span>}
                                                             </div>
                                                         </div>
                                                     </div>
                                                 </td>
-                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    <code style={{ fontSize: '11px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', padding: '2px 5px', borderRadius: '4px' }}>{c.code}</code>
+                                                <td style={{ padding: '10px 6px' }}>
+                                                    <code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '11px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', padding: '2px 5px', borderRadius: '4px' }}>{c.code}</code>
                                                 </td>
-                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    <span className="badge badge-secondary" style={{ fontSize: '11px', padding: '2px 7px', display: 'inline-flex', alignItems: 'center', gap: '4px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                        <Tag size={10} style={{ flexShrink: 0 }} />{c.category}
-                                                    </span>
+                                                <td style={{ padding: '10px 6px' }}>
+                                                    {/* One tag per sport; names wrap instead of being cut off */}
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                                        {(isSports ? parseSportsList(c.category) : [c.category]).map(name => (
+                                                            <span key={name} className="badge badge-secondary" style={wrapBadge}>
+                                                                <Tag size={10} style={{ flexShrink: 0 }} />{name}
+                                                            </span>
+                                                        ))}
+                                                    </div>
                                                 </td>
-                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
+                                                <td style={{ padding: '10px 6px', overflowWrap: 'anywhere', fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
                                                     {c.level || '—'}
                                                 </td>
-                                                <td style={{ padding: '10px 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    <span className="badge badge-secondary" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                <td style={{ padding: '10px 6px' }}>
+                                                    <span className="badge badge-secondary" style={wrapBadge}>
                                                         <Building2 size={10} style={{ flexShrink: 0 }} /> {c.branchName || 'All Branches'}
                                                     </span>
                                                 </td>
@@ -855,9 +892,6 @@ export default function CoursesPage() {
                                                             gap: '3px',
                                                             padding: 0,
                                                             maxWidth: '100%',
-                                                            overflow: 'hidden',
-                                                            textOverflow: 'ellipsis',
-                                                            whiteSpace: 'nowrap',
                                                         }}
                                                         title={`Click to view ${L.batchesLower} for this ${L.courseLower}`}
                                                     >
@@ -1039,8 +1073,8 @@ export default function CoursesPage() {
                                         {courses.length === 0
                                             ? L.coursesEmptyState
                                             : branchFilter !== 'all'
-                                                ? `No courses found for ${branches.find(b => b.branchId === branchFilter)?.name || 'the selected branch'}.`
-                                                : 'No courses match your search or filter.'}
+                                                ? `No ${L.coursesLower} found for ${branches.find(b => b.branchId === branchFilter)?.name || 'the selected branch'}.`
+                                                : `No ${L.coursesLower} match your search or filter.`}
                                     </div>
                                     {canManage && (
                                         <button
@@ -1182,9 +1216,9 @@ export default function CoursesPage() {
                                                         fontWeight: 600,
                                                         textDecoration: 'none'
                                                     }}
-                                                    title={`View ${c.title} batches in Batches & Schedule`}
+                                                    title={`View ${c.title} ${L.batchesLower} in ${L.navBatches}`}
                                                 >
-                                                    <Calendar size={12} /> Batches
+                                                    <Calendar size={12} /> {L.batches}
                                                 </Link>
                                             </div>
                                         </div>
@@ -1301,7 +1335,7 @@ export default function CoursesPage() {
 
             {/* Quick-view Batches Modal */}
             {viewingBatchesCourse && (
-                <Modal title={`Batches: ${viewingBatchesCourse.title}`} onClose={() => setViewingBatchesCourse(null)}>
+                <Modal title={`${L.batches}: ${viewingBatchesCourse.title}`} onClose={() => setViewingBatchesCourse(null)}>
                     {(() => {
                         const courseBatches = allBatches?.filter(b => (
                             (b.courseId && b.courseId === viewingBatchesCourse.courseId) ||
@@ -1310,11 +1344,11 @@ export default function CoursesPage() {
                         return (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                                 <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
-                                    {courseBatches.length} {courseBatches.length === 1 ? 'batch' : 'batches'} scheduled for this course.
+                                    {courseBatches.length} {courseBatches.length === 1 ? L.batchLower : L.batchesLower} scheduled for this {L.courseLower}.
                                 </div>
                                 {courseBatches.length === 0 ? (
                                     <div className="cs-card" style={{ padding: '24px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>
-                                        No active batches found for this course.
+                                        No active {L.batchesLower} found for this {L.courseLower}.
                                     </div>
                                 ) : (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -1359,7 +1393,7 @@ export default function CoursesPage() {
                                         style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                         onClick={() => setViewingBatchesCourse(null)}
                                     >
-                                        Open in Batches & Schedule →
+                                        Open in {L.navBatches} →
                                     </Link>
                                 </div>
                             </div>
@@ -1464,16 +1498,9 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">{L.standard}</label>
-                                        <select
-                                            className="cs-input"
-                                            value={form.ageGroup}
-                                            onChange={e => setForm({ ...form, ageGroup: e.target.value })}
-                                        >
-                                            <option value="">Select {L.standard}</option>
-                                            {(L.standardOptions || []).map(opt => (
-                                                <option key={opt} value={opt}>{opt}</option>
-                                            ))}
-                                        </select>
+                                        <SelectMenu label={L.standard} placeholder={`Select ${L.standard}`} value={form.ageGroup}
+                                            options={(L.standardOptions || []).map(opt => ({ value: opt, label: /\d/.test(opt) ? `${opt} years` : opt }))}
+                                            onChange={ageGroup => setForm(f => ({ ...f, ageGroup }))} />
                                     </div>
                                 </div>
 
@@ -1489,7 +1516,7 @@ export default function CoursesPage() {
                                 )}
 
                                 {/* 5. Fee (total of all sports), Billing & Duration */}
-                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 110px', gap: '10px', alignItems: 'start' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 135px', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">Fee ({currency})</label>
                                         <input
@@ -1512,7 +1539,7 @@ export default function CoursesPage() {
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="cs-label">Duration (Mo)</label>
+                                        <label className="cs-label">Duration (Months)</label>
                                         <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
@@ -1533,7 +1560,7 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">Status</label>
-                                        <div style={{ display: 'flex', gap: '14px', alignItems: 'center', height: '38px' }}>
+                                        <div style={{ display: 'flex', gap: '18px', alignItems: 'center', height: '42px', padding: '0 12px', border: '1px solid var(--cs-border)', borderRadius: '10px', background: 'var(--cs-surface)' }}>
                                             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: form.isActive ? 600 : 400 }}>
                                                 <input
                                                     type="radio"
@@ -1558,7 +1585,37 @@ export default function CoursesPage() {
                             </>
                         ) : (
                             <>
-                                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+                                {/* 1. Branch */}
+                                <div>
+                                    <label className="cs-label">Branch</label>
+                                    {branchScoped ? (
+                                        <input
+                                            className="cs-input"
+                                            disabled
+                                            value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
+                                            style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
+                                        />
+                                    ) : (
+                                        <select
+                                            className="cs-input"
+                                            value={form.branchId || 'all'}
+                                            onChange={e => setForm({ ...form, branchId: e.target.value === 'all' ? '' : e.target.value })}
+                                        >
+                                            <option value="all">— All Branches —</option>
+                                            {branches.map(b => (
+                                                <option key={b.branchId} value={b.branchId}>
+                                                    {b.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                        {branchScoped ? `${L.course} will be created for your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
+                                    </div>
+                                </div>
+
+                                {/* 2. Course Title & Code */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">{L.course} Title</label>
                                         <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
@@ -1581,11 +1638,14 @@ export default function CoursesPage() {
                                                 setForm({ ...form, code: clean });
                                             }}
                                         />
-
                                     </div>
+                                </div>
+
+                                {/* 3. Category & Level */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label" htmlFor="course-categories">{L.coursesColCategory}</label>
-                                        <CategorySelect id="course-categories" value={form.category} options={categories} multi={isSports} onChange={category => setForm(f => syncSportsCategory(f, category))} />
+                                        <CategorySelect id="course-categories" value={form.category} options={categories} multi={false} onChange={category => setForm(f => syncSportsCategory(f, category))} />
                                     </div>
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1610,53 +1670,26 @@ export default function CoursesPage() {
                                                 {L.levelOptions.map(opt => <option key={opt} value={opt} />)}
                                             </datalist>
                                         )}
-
                                     </div>
                                 </div>
 
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                                    <div>
-                                        <label className="cs-label">Branch</label>
-                                        {branchScoped ? (
-                                            <input
-                                                className="cs-input"
-                                                disabled
-                                                value={`${branches.find(b => b.branchId === userBranchId)?.name || 'Your'} Branch`}
-                                                style={{ background: 'var(--cs-surface-2)', cursor: 'not-allowed' }}
-                                            />
-                                        ) : (
-                                            <select
-                                                className="cs-input"
-                                                value={form.branchId || 'all'}
-                                                onChange={e => setForm({ ...form, branchId: e.target.value === 'all' ? '' : e.target.value })}
-                                            >
-                                                <option value="all">— All Branches —</option>
-                                                {branches.map(b => (
-                                                    <option key={b.branchId} value={b.branchId}>
-                                                        {b.name}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        )}
-                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                            {branchScoped ? `${L.course} will be created for your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <label className="cs-label">Start Date</label>
-                                        <input
-                                            type="date"
-                                            className="cs-input"
-                                            value={form.startDate}
-                                            onChange={e => setForm({ ...form, startDate: e.target.value })}
-                                        />
-                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                            Select the date when this {L.courseLower} starts
-                                        </div>
-                                    </div>
-                                </div>
+                                {/* 4. Subjects & Fee Allocation */}
+                                <SubjectFeeAllocator
+                                    subjects={form.subjects}
+                                    currency={currency}
+                                    input={subjectInput}
+                                    onInputChange={setSubjectInput}
+                                    onAdd={addSubject}
+                                    onRemove={name => setForm(f => syncSubjectList(f, f.subjects.filter(x => x.name !== name)))}
+                                    onFeeChange={(name, feeAmount) => setForm(f => syncSubjectList(
+                                        f,
+                                        f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
+                                    ))}
+                                    suggestions={suggestions}
+                                />
 
-                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 90px', gap: '10px' }}>
+                                {/* 5. Fee, Billing & Duration */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 135px', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">Fee ({currency})</label>
                                         <input
@@ -1664,8 +1697,8 @@ export default function CoursesPage() {
                                             type="number"
                                             min="0"
                                             required
-                                            readOnly={isSports && parseSportsList(form.category).length >= 2}
-                                            style={isSports && parseSportsList(form.category).length >= 2 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
+                                            readOnly={form.subjects.length >= 1}
+                                            style={form.subjects.length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
                                             value={form.tuitionAmount}
                                             onChange={e => setForm({ ...form, tuitionAmount: e.target.value })}
                                         />
@@ -1679,54 +1712,53 @@ export default function CoursesPage() {
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="cs-label">Months</label>
+                                        <label className="cs-label">Duration (Months)</label>
                                         <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
 
-                                <div>
-                                    <label className="cs-label">Status</label>
-                                    <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginTop: '6px' }}>
-                                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: form.isActive ? 600 : 400 }}>
-                                            <input
-                                                type="radio"
-                                                name="createCourseStatus"
-                                                checked={form.isActive === true}
-                                                onChange={() => setForm({ ...form, isActive: true })}
-                                            />
-                                            Active
-                                        </label>
-                                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !form.isActive ? 600 : 400 }}>
-                                            <input
-                                                type="radio"
-                                                name="createCourseStatus"
-                                                checked={form.isActive === false}
-                                                onChange={() => setForm({ ...form, isActive: false })}
-                                            />
-                                            Draft
-                                        </label>
+                                {/* 6. Start Date & Status */}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'start' }}>
+                                    <div>
+                                        <label className="cs-label">Start Date</label>
+                                        <input
+                                            type="date"
+                                            className="cs-input"
+                                            value={form.startDate}
+                                            onChange={e => setForm({ ...form, startDate: e.target.value })}
+                                        />
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
+                                            Select the date when this {L.courseLower} starts
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="cs-label">Status</label>
+                                        <div style={{ display: 'flex', gap: '18px', alignItems: 'center', height: '42px', padding: '0 12px', border: '1px solid var(--cs-border)', borderRadius: '10px', background: 'var(--cs-surface)' }}>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: form.isActive ? 600 : 400 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="createCourseStatus"
+                                                    checked={form.isActive === true}
+                                                    onChange={() => setForm({ ...form, isActive: true })}
+                                                />
+                                                Active
+                                            </label>
+                                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: !form.isActive ? 600 : 400 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="createCourseStatus"
+                                                    checked={form.isActive === false}
+                                                    onChange={() => setForm({ ...form, isActive: false })}
+                                                />
+                                                Draft
+                                            </label>
+                                        </div>
                                     </div>
                                 </div>
                             </>
                         )}
                         {!isSports && (
                             <>
-                                <SubjectFeeAllocator
-                                    subjects={form.subjects}
-                                    totalFee={form.tuitionAmount}
-                                    currency={currency}
-                                    input={subjectInput}
-                                    onInputChange={setSubjectInput}
-                                    onAdd={addSubject}
-                                    onRemove={name => setForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
-                                    onFeeChange={(name, feeAmount) => setForm(f => ({
-                                        ...f,
-                                        subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
-                                    }))}
-                                    onSetAll={rows => setForm(f => ({ ...f, subjects: rows }))}
-                                    suggestions={suggestions}
-                                />
-
                                 {/* Course Completion Settings */}
                                 <div style={{
                                     border: '1px solid var(--cs-border, #e2e8f0)',
@@ -1895,8 +1927,8 @@ export default function CoursesPage() {
                         )}
 
                         {message && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{message}</div>}
-                        <button className="btn-primary" type="submit" disabled={!isSports && form.subjects.length === 0} style={{ alignSelf: 'flex-end' }}>
-                            {form.isActive ? L.coursesCreateButton : `Save Draft ${L.course}`}
+                        <button className="btn-primary" type="submit" disabled={savingCreate || (!isSports && form.subjects.length === 0)} style={{ alignSelf: 'flex-end' }}>
+                            {savingCreate ? 'Saving…' : form.isActive ? L.coursesCreateButton : `Save Draft ${L.course}`}
                         </button>
                     </form>
                 </Modal>
@@ -1904,7 +1936,7 @@ export default function CoursesPage() {
 
             {/* Edit Course Modal */}
             {editingCourse && (
-                <Modal title={`Edit Course: ${editingCourse.title}`} onClose={() => setEditingCourse(null)} maxWidth="660px">
+                <Modal title={`Edit ${L.course}: ${editingCourse.title}`} onClose={() => setEditingCourse(null)} maxWidth="660px">
                     <form onSubmit={submitEdit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                         {isSports ? (
                             <>
@@ -1933,7 +1965,7 @@ export default function CoursesPage() {
                                         </select>
                                     )}
                                     <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                        {branchScoped ? 'Course belongs to your assigned branch' : 'Select the branch offering this course, or leave as All Branches'}
+                                        {branchScoped ? `${L.course} belongs to your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
                                     </div>
                                 </div>
 
@@ -1991,16 +2023,9 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">{L.standard}</label>
-                                        <select
-                                            className="cs-input"
-                                            value={editForm.ageGroup}
-                                            onChange={e => setEditForm({ ...editForm, ageGroup: e.target.value })}
-                                        >
-                                            <option value="">Select {L.standard}</option>
-                                            {(L.standardOptions || []).map(opt => (
-                                                <option key={opt} value={opt}>{opt}</option>
-                                            ))}
-                                        </select>
+                                        <SelectMenu label={L.standard} placeholder={`Select ${L.standard}`} value={editForm.ageGroup}
+                                            options={(L.standardOptions || []).map(opt => ({ value: opt, label: /\d/.test(opt) ? `${opt} years` : opt }))}
+                                            onChange={ageGroup => setEditForm(f => ({ ...f, ageGroup }))} />
                                     </div>
                                 </div>
 
@@ -2016,7 +2041,7 @@ export default function CoursesPage() {
                                 )}
 
                                 {/* 5. Fee (total of all sports), Billing & Duration */}
-                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 110px', gap: '10px', alignItems: 'start' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.3fr 135px', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">Fee ({currency})</label>
                                         <input
@@ -2039,7 +2064,7 @@ export default function CoursesPage() {
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="cs-label">Duration (Mo)</label>
+                                        <label className="cs-label">Duration (Months)</label>
                                         <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
@@ -2159,7 +2184,7 @@ export default function CoursesPage() {
                                             </select>
                                         )}
                                         <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>
-                                            {branchScoped ? 'Course belongs to your assigned branch' : 'Select the branch offering this course, or leave as All Branches'}
+                                            {branchScoped ? `${L.course} belongs to your assigned branch` : `Select the branch offering this ${L.courseLower}, or leave as All Branches`}
                                         </div>
                                     </div>
                                     <div>
@@ -2184,6 +2209,8 @@ export default function CoursesPage() {
                                             type="number"
                                             min="0"
                                             required
+                                            readOnly={editForm.subjects.length >= 1}
+                                            style={editForm.subjects.length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
                                             value={editForm.tuitionAmount}
                                             onChange={e => setEditForm({ ...editForm, tuitionAmount: e.target.value })}
                                         />
@@ -2197,7 +2224,7 @@ export default function CoursesPage() {
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="cs-label">Months</label>
+                                        <label className="cs-label">Duration (Months)</label>
                                         <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
@@ -2228,17 +2255,15 @@ export default function CoursesPage() {
 
                                 <SubjectFeeAllocator
                                     subjects={editForm.subjects}
-                                    totalFee={editForm.tuitionAmount}
                                     currency={currency}
                                     input={editSubjectInput}
                                     onInputChange={setEditSubjectInput}
                                     onAdd={addEditSubject}
-                                    onRemove={name => setEditForm(f => ({ ...f, subjects: f.subjects.filter(x => x.name !== name) }))}
-                                    onFeeChange={(name, feeAmount) => setEditForm(f => ({
-                                        ...f,
-                                        subjects: f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
-                                    }))}
-                                    onSetAll={rows => setEditForm(f => ({ ...f, subjects: rows }))}
+                                    onRemove={name => setEditForm(f => syncSubjectList(f, f.subjects.filter(x => x.name !== name)))}
+                                    onFeeChange={(name, feeAmount) => setEditForm(f => syncSubjectList(
+                                        f,
+                                        f.subjects.map(x => x.name === name ? { ...x, feeAmount } : x)
+                                    ))}
                                     suggestions={editSuggestions}
                                 />
 
@@ -2391,7 +2416,7 @@ export default function CoursesPage() {
                                                         onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, checkDuration: e.target.checked } }))}
                                                         style={{ accentColor: '#4f46e5' }}
                                                     />
-                                                    <span>Require course duration ({editForm.durationMonths || '12'} mo) to elapse</span>
+                                                    <span>Require {L.courseLower} duration ({editForm.durationMonths || '12'} mo) to elapse</span>
                                                 </label>
                                                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                                                     <input
@@ -2499,7 +2524,7 @@ export default function CoursesPage() {
                                     <strong style={{ color: 'var(--cs-text-primary)' }}>{deletingCourse.category}</strong>
                                 </div>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <span style={{ color: 'var(--cs-text-muted)' }}>Associated Batches:</span>
+                                    <span style={{ color: 'var(--cs-text-muted)' }}>Associated {L.batches}:</span>
                                     <strong style={{ color: deletingCourse.batchCount > 0 ? '#EF4444' : 'var(--cs-text-primary)' }}>
                                         {deletingCourse.batchCount} batch(es)
                                     </strong>
@@ -2522,7 +2547,7 @@ export default function CoursesPage() {
                                 }}>
                                     <AlertTriangle size={16} style={{ flexShrink: 0 }} />
                                     <span>
-                                        This course currently has <strong>{deletingCourse.batchCount} active batch(es)</strong> assigned. Please reassign or delete those batches first, or set this course status to <strong>Draft</strong>.
+                                        This {L.courseLower} currently has <strong>{deletingCourse.batchCount} active {L.batchLower}(es)</strong> assigned. Please reassign or delete those {L.batchesLower} first, or set this {L.courseLower} status to <strong>Draft</strong>.
                                     </span>
                                 </div>
                             )}
@@ -2569,7 +2594,7 @@ export default function CoursesPage() {
                                     }}
                                 >
                                     <Trash2 size={14} />
-                                    {deleteLoading ? 'Deleting...' : 'Delete Course'}
+                                    {deleteLoading ? 'Deleting...' : `Delete ${L.course}`}
                                 </button>
                             </div>
                         </div>
@@ -2580,97 +2605,37 @@ export default function CoursesPage() {
     );
 }
 
+/** Per-subject fee allocation; total auto-syncs to the course Fee field just like SportsFeeAllocator. */
 function SubjectFeeAllocator({
-    subjects, totalFee, currency, input, onInputChange, onAdd, onRemove, onFeeChange, onSetAll, suggestions,
+    subjects, currency, input, onInputChange, onAdd, onRemove, onFeeChange, suggestions,
 }: {
     subjects: SubjectFeeRow[];
-    totalFee: string;
     currency: string;
     input: string;
     onInputChange: (v: string) => void;
     onAdd: (name: string) => void;
     onRemove: (name: string) => void;
     onFeeChange: (name: string, fee: string) => void;
-    onSetAll: (rows: SubjectFeeRow[]) => void;
     suggestions: string[];
 }) {
     const L = useLabels();
-    const courseTotal = Math.round(Number(totalFee) || 0);
-    const allocated = Math.round(subjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
-    const remaining = courseTotal - allocated;
-    const isBalanced = subjects.length > 0 && remaining === 0;
-    // Once the whole course fee is allocated there is no fee left for another subject.
-    const isFullyAllocated = subjects.length > 0 && courseTotal > 0 && remaining <= 0;
-    // Subjects added in this form session (not ones already saved on the course).
-    const [addedHere, setAddedHere] = useState<Set<string>>(() => new Set());
-    const [droppedNote, setDroppedNote] = useState<string | null>(null);
-    const tryAdd = (name: string) => {
-        if (isFullyAllocated) return;
-        const value = name.trim().toLowerCase();
-        if (value && !subjects.some(s => s.name.toLowerCase() === value)) {
-            setAddedHere(prev => new Set(prev).add(value));
-        }
-        setDroppedNote(null);
-        onAdd(name);
-    };
-    const isEmptyFee = (s: SubjectFeeRow) => !(Number(s.feeAmount) > 0);
-    // When editing a fee makes the allocation equal to the course fee, newly added rows
-    // that still have no fee have nothing left to receive, so they are removed.
-    // Subject fees can never add up to more than the course fee: each fee is capped at what is left.
-    const [capNote, setCapNote] = useState<string | null>(null);
-    const maxFeeFor = (name: string) =>
-        Math.max(0, courseTotal - Math.round(subjects.filter(s => s.name !== name).reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0)));
-    const changeFee = (name: string, rawFee: string) => {
-        let fee = rawFee;
-        if (courseTotal > 0 && fee !== '') {
-            const cap = maxFeeFor(name);
-            if (Number(fee) > cap) {
-                fee = String(cap);
-                setCapNote(`"${name}" can be at most ${formatMoney(cap, currency)}, the amount of the course fee still unallocated.`);
-            } else {
-                setCapNote(null);
-            }
-        } else {
-            setCapNote(null);
-        }
-        const next = subjects.map(s => s.name === name ? { ...s, feeAmount: fee } : s);
-        const nextAllocated = Math.round(next.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
-        const dropped = courseTotal > 0 && nextAllocated === courseTotal
-            ? next.filter(s => s.name !== name && isEmptyFee(s) && addedHere.has(s.name.toLowerCase()))
-            : [];
-        if (dropped.length === 0) {
-            onFeeChange(name, fee);
-            return;
-        }
-        onSetAll(next.filter(s => !dropped.includes(s)));
-        setDroppedNote(`${dropped.map(s => `"${s.name}"`).join(', ')} ${dropped.length === 1 ? 'was' : 'were'} removed because the course fee is now fully allocated.`);
-    };
-
-    const distributeEqually = () => {
-        if (subjects.length === 0) return;
-        const base = Math.floor(courseTotal / subjects.length);
-        const rem = courseTotal - base * subjects.length;
-        onSetAll(subjects.map((s, idx) => ({
-            ...s,
-            feeAmount: String(idx === subjects.length - 1 ? base + rem : base),
-        })));
-    };
+    const total = Math.round(subjects.reduce((sum, s) => sum + (Number(s.feeAmount) || 0), 0));
 
     return (
         <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px', background: 'var(--cs-surface-2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
                 <label className="cs-label" style={{ marginBottom: 0 }}>{L.subjects} &amp; Fee Allocation</label>
-                {subjects.length > 0 && courseTotal > 0 && (
-                    <button type="button" className="btn-ghost" onClick={distributeEqually} style={{ fontSize: '11.5px', padding: '3px 8px', color: 'var(--cs-primary)' }}>
-                        Distribute Equally
-                    </button>
+                {subjects.length > 0 && (
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cs-primary, #4F46E5)' }}>
+                        Total: {formatMoney(total, currency)}
+                    </span>
                 )}
             </div>
 
             {subjects.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' }}>
                     {subjects.map(s => (
-                        <div key={s.name} style={{ display: 'grid', gridTemplateColumns: '1fr 130px 28px', gap: '8px', alignItems: 'center', background: 'var(--cs-surface)', padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--cs-border)' }}>
+                        <div key={s.name} style={{ display: 'grid', gridTemplateColumns: '1fr 140px 28px', gap: '8px', alignItems: 'center', background: 'var(--cs-surface)', padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--cs-border)' }}>
                             <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--cs-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {s.name}
                             </span>
@@ -2680,65 +2645,46 @@ function SubjectFeeAllocator({
                                 min="0"
                                 step="1"
                                 aria-label={`Fee for ${s.name}`}
-                                max={courseTotal > 0 ? maxFeeFor(s.name) : undefined}
                                 placeholder="0"
-                                value={s.feeAmount === '' ? '' : String(Math.trunc(Number(s.feeAmount) || 0))}
+                                value={s.feeAmount === '' || s.feeAmount === '0' ? '' : String(Math.trunc(Number(s.feeAmount) || 0))}
                                 onKeyDown={e => {
                                     if (['.', ',', '-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
                                 }}
                                 onChange={e => {
-                                    const raw = e.target.value;
-                                    if (raw === '') {
-                                        changeFee(s.name, '');
-                                        return;
-                                    }
-                                    const whole = Math.max(0, Math.trunc(Number(raw) || 0));
-                                    changeFee(s.name, String(whole));
+                                    const digits = e.target.value.replace(/\D/g, '');
+                                    onFeeChange(s.name, digits === '' ? '0' : String(parseInt(digits, 10)));
                                 }}
                                 style={{ height: '32px', fontSize: '12.5px', padding: '0 8px', textAlign: 'right' }}
                             />
-                            <button type="button" aria-label={`Remove ${s.name}`} onClick={() => onRemove(s.name)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--cs-text-muted)', display: 'flex', justifyContent: 'center' }}>
-                                <X size={14} />
+                            <button
+                                type="button"
+                                className="btn-ghost"
+                                aria-label={`Remove ${s.name}`}
+                                onClick={() => onRemove(s.name)}
+                                style={{ padding: '4px', color: 'var(--cs-text-muted)' }}
+                            >
+                                <X size={13} />
                             </button>
                         </div>
                     ))}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', padding: '6px 8px', borderRadius: '6px', background: isBalanced ? 'rgba(16,185,129,0.08)' : 'rgba(245,158,11,0.08)', color: isBalanced ? '#059669' : '#B45309', fontWeight: 600, flexWrap: 'wrap', gap: '8px' }}>
-                        <span>{L.course} Fee: {formatMoney(courseTotal, currency)}</span>
-                        <span>Allocated: {formatMoney(allocated, currency)}</span>
-                        <span>{remaining === 0 ? 'Balanced' : remaining > 0 ? `Unallocated: ${formatMoney(remaining, currency)}` : `${L.course} fee lowered — reduce ${L.subjectLower} fees by ${formatMoney(Math.abs(remaining), currency)}`}</span>
-                    </div>
                 </div>
             )}
 
             <div style={{ display: 'flex', gap: '8px' }}>
-                <input className="cs-input"
-                    placeholder={isFullyAllocated ? `${L.course} fee fully allocated` : `Type a ${L.subjectLower} and press Enter`}
+                <input
+                    className="cs-input"
+                    placeholder={`Type a ${L.subjectLower} and press Enter`}
                     value={input}
-                    disabled={isFullyAllocated}
                     onChange={e => onInputChange(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); tryAdd(input); } }}
-                    style={isFullyAllocated ? { cursor: 'not-allowed', opacity: 0.6 } : undefined} />
-                <button type="button" className="btn-secondary" onClick={() => tryAdd(input)} disabled={isFullyAllocated}
-                    style={isFullyAllocated ? { cursor: 'not-allowed', opacity: 0.6 } : undefined}>Add</button>
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onAdd(input); } }}
+                />
+                <button type="button" className="btn-secondary" onClick={() => onAdd(input)}>Add</button>
             </div>
-            {capNote && (
-                <div style={{ fontSize: '11.5px', color: '#B45309', marginTop: '6px' }}>{capNote}</div>
-            )}
-            {droppedNote && (
-                <div style={{ fontSize: '11.5px', color: '#B45309', marginTop: '6px' }}>{droppedNote}</div>
-            )}
-            {isFullyAllocated && (
-                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '6px' }}>
-                    {remaining === 0
-                        ? `The full ${L.courseLower} fee is already allocated. Lower a ${L.subjectLower}’s fee or raise the ${L.courseLower} fee to add another ${L.subjectLower}.`
-                        : `Allocated fees exceed the ${L.courseLower} fee. Lower a ${L.subjectLower}’s fee or raise the ${L.courseLower} fee before adding another ${L.subjectLower}.`}
-                </div>
-            )}
-            {!isFullyAllocated && suggestions.length > 0 && (
+            {suggestions.length > 0 && (
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' }}>
                     <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>Suggested:</span>
                     {suggestions.map(s => (
-                        <button type="button" key={s} className="badge badge-secondary" style={{ cursor: 'pointer', border: '1px dashed var(--cs-border)' }} onClick={() => tryAdd(s)}>
+                        <button type="button" key={s} className="badge badge-secondary" style={{ cursor: 'pointer', border: '1px dashed var(--cs-border)' }} onClick={() => onAdd(s)}>
                             <Plus size={10} /> {s}
                         </button>
                     ))}

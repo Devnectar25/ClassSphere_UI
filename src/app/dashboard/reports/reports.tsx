@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { jsPDF } from 'jspdf';
+import { getSession } from '@/lib/session';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
@@ -118,18 +119,31 @@ function downloadPdf(
     const colW = usableW / colCount;
     const rowH = 7;
 
-    // Header
+    // Header in the shared document look (lib/print-theme): colour band, academy, report badge
+    const band: Array<[number, number, number]> = [[30, 58, 138], [79, 70, 229], [14, 165, 233]];
+    band.forEach((c, i) => { pdf.setFillColor(...c); pdf.rect((pageW / 3) * i, 0, pageW / 3 + 0.5, 2.5, 'F'); });
+    const academy = getSession()?.session?.tenantName ?? '';
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(14);
-    pdf.setTextColor(15, 23, 42);
-    pdf.text(title, margin, 16);
-
+    pdf.setFontSize(9);
+    pdf.setTextColor(79, 70, 229);
+    if (academy) pdf.text(academy.toUpperCase(), margin, 11);
+    pdf.setFontSize(15);
+    pdf.setTextColor(30, 58, 138);
+    pdf.text(title, margin, 18);
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(8.5);
     pdf.setTextColor(100, 116, 139);
-    pdf.text(`Generated on ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, margin, 21.5);
+    pdf.text(`Generated on ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, margin, 23.5);
+    pdf.setFillColor(238, 242, 255);
+    pdf.roundedRect(pageW - margin - 24, 9, 24, 6.5, 3.2, 3.2, 'F');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(7);
+    pdf.setTextColor(55, 48, 163);
+    pdf.text('REPORT', pageW - margin - 12, 13.3, { align: 'center' });
+    pdf.setDrawColor(226, 232, 240);
+    pdf.line(margin, 27, pageW - margin, 27);
 
-    let y = 26;
+    let y = 31;
 
     // Optional summary strip
     if (summary && summary.length > 0) {
@@ -139,21 +153,23 @@ function downloadPdf(
             const x = margin + idx * (boxW + 3);
             pdf.setFillColor(248, 250, 252);
             pdf.setDrawColor(226, 232, 240);
-            pdf.roundedRect(x, y, boxW, 13, 1.5, 1.5, 'FD');
+            pdf.roundedRect(x, y, boxW, 13, 2.5, 2.5, 'FD');
+            pdf.setFillColor(79, 70, 229);
+            pdf.rect(x, y + 2, 0.9, 9, 'F');
             pdf.setFont('helvetica', 'normal');
             pdf.setFontSize(7.5);
             pdf.setTextColor(100, 116, 139);
             pdf.text(String(s.label).slice(0, 26), x + 2.5, y + 4.5);
             pdf.setFont('helvetica', 'bold');
             pdf.setFontSize(10);
-            pdf.setTextColor(15, 23, 42);
+            pdf.setTextColor(30, 58, 138);
             pdf.text(String(s.value).slice(0, 24), x + 2.5, y + 10.5);
         });
         y += 17;
     }
 
     const drawTableHeader = (startY: number) => {
-        pdf.setFillColor(30, 41, 59);
+        pdf.setFillColor(30, 58, 138);
         pdf.rect(margin, startY, usableW, rowH, 'F');
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(8);
@@ -199,6 +215,18 @@ function downloadPdf(
         });
     }
 
+    // Footer on every page
+    const pages = pdf.getNumberOfPages();
+    for (let p = 1; p <= pages; p++) {
+        pdf.setPage(p);
+        pdf.setDrawColor(226, 232, 240);
+        pdf.line(margin, pageH - 9, pageW - margin, pageH - 9);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(7.5);
+        pdf.setTextColor(148, 163, 184);
+        pdf.text(`${academy ? `${academy} · ` : ''}${title}`, margin, pageH - 5);
+        pdf.text(`Page ${p} of ${pages}`, pageW - margin, pageH - 5, { align: 'right' });
+    }
     pdf.save(filename);
 }
 

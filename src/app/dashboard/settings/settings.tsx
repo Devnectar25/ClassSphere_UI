@@ -73,23 +73,23 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
     // Late Fee Rules State
     const { data: rulesData, reload: reloadRules } = useApi<{
-        tenant_rule?: {
-            rule_id: string;
-            calc_method: 'flat' | 'percent' | 'per_day';
+        tenantRule?: {
+            ruleId: string;
+            calcMethod: 'flat' | 'percent' | 'per_day';
             value: number;
-            grace_days: number;
-            cap_amount: number | null;
-            is_active: boolean;
+            graceDays: number;
+            capAmount: number | null;
+            isActive: boolean;
         } | null;
-        branch_rules?: Array<{
-            rule_id: string;
-            branch_id: string;
-            branch_name: string;
-            calc_method: 'flat' | 'percent' | 'per_day';
+        branchRules?: Array<{
+            ruleId: string;
+            branchId: string;
+            branchName: string;
+            calcMethod: 'flat' | 'percent' | 'per_day';
             value: number;
-            grace_days: number;
-            cap_amount: number | null;
-            is_active: boolean;
+            graceDays: number;
+            capAmount: number | null;
+            isActive: boolean;
         }>;
     }>('/billing/late-fee-rules');
 
@@ -110,27 +110,27 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         if (!rulesData) return;
         if (!ruleBranch) {
             // Academy default
-            if (rulesData.tenant_rule) {
-                setCalcMethod(rulesData.tenant_rule.calc_method || 'flat');
-                setRuleValue(String(rulesData.tenant_rule.value ?? 200));
-                setGraceDays(String(rulesData.tenant_rule.grace_days ?? 5));
-                setCapAmount(rulesData.tenant_rule.cap_amount !== null && rulesData.tenant_rule.cap_amount !== undefined ? String(rulesData.tenant_rule.cap_amount) : '');
-                setRuleActive(rulesData.tenant_rule.is_active ?? true);
+            if (rulesData.tenantRule) {
+                setCalcMethod(rulesData.tenantRule.calcMethod || 'flat');
+                setRuleValue(String(rulesData.tenantRule.value ?? 200));
+                setGraceDays(String(rulesData.tenantRule.graceDays ?? 5));
+                setCapAmount(rulesData.tenantRule.capAmount !== null && rulesData.tenantRule.capAmount !== undefined ? String(rulesData.tenantRule.capAmount) : '');
+                setRuleActive(rulesData.tenantRule.isActive ?? true);
             }
         } else {
             // Branch override
-            const match = (rulesData.branch_rules || []).find(b => b.branch_id === ruleBranch);
+            const match = (rulesData.branchRules || []).find(b => b.branchId === ruleBranch);
             if (match) {
-                setCalcMethod(match.calc_method || 'flat');
+                setCalcMethod(match.calcMethod || 'flat');
                 setRuleValue(String(match.value ?? 200));
-                setGraceDays(String(match.grace_days ?? 5));
-                setCapAmount(match.cap_amount !== null && match.cap_amount !== undefined ? String(match.cap_amount) : '');
-                setRuleActive(match.is_active ?? true);
-            } else if (rulesData.tenant_rule) {
-                setCalcMethod(rulesData.tenant_rule.calc_method || 'flat');
-                setRuleValue(String(rulesData.tenant_rule.value ?? 200));
-                setGraceDays(String(rulesData.tenant_rule.grace_days ?? 5));
-                setCapAmount(rulesData.tenant_rule.cap_amount !== null && rulesData.tenant_rule.cap_amount !== undefined ? String(rulesData.tenant_rule.cap_amount) : '');
+                setGraceDays(String(match.graceDays ?? 5));
+                setCapAmount(match.capAmount !== null && match.capAmount !== undefined ? String(match.capAmount) : '');
+                setRuleActive(match.isActive ?? true);
+            } else if (rulesData.tenantRule) {
+                setCalcMethod(rulesData.tenantRule.calcMethod || 'flat');
+                setRuleValue(String(rulesData.tenantRule.value ?? 200));
+                setGraceDays(String(rulesData.tenantRule.graceDays ?? 5));
+                setCapAmount(rulesData.tenantRule.capAmount !== null && rulesData.tenantRule.capAmount !== undefined ? String(rulesData.tenantRule.capAmount) : '');
                 setRuleActive(true);
             }
         }
@@ -162,14 +162,18 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         }
     };
 
-    const parsedPhone = parsePhoneCountryAndNumber(org.settings.phone);
+    // Registration stores the academy contact under settings.contact; later saves write settings.email / settings.phone
+    const contact = (org.settings as { contact?: { email?: string; phone?: string } }).contact;
+    const savedEmail = org.settings.email || contact?.email || '';
+    const savedPhone = org.settings.phone || contact?.phone || '';
+    const parsedPhone = parsePhoneCountryAndNumber(savedPhone);
     const initialCurrency = (typeof org.currency === 'string' && /^[A-Za-z]{3}$/.test(org.currency.trim()))
         ? org.currency.trim().toUpperCase()
         : 'INR';
     const [general, setGeneral] = useState({
         name: org.name,
-        category: org.settings.category ?? '',
-        email: org.settings.email ?? '',
+        category: org.settings.category || org.academyType || '',
+        email: savedEmail,
         city: org.settings.city ?? '',
         timezone: org.timezone,
         currency: initialCurrency,
@@ -190,7 +194,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         tagline: org.branding.tagline ?? '',
         logoUrl: org.branding.logoUrl ?? '',
         academyAddress: org.branding.academyAddress ?? org.settings.address ?? org.settings.city ?? '',
-        academyPhone: org.branding.academyPhone ?? org.settings.phone ?? '',
+        academyPhone: org.branding.academyPhone ?? (savedPhone || ''),
         signatoryName: org.branding.signatoryName ?? '',
         signatoryDesignation: org.branding.signatoryDesignation ?? '',
         signatorySignatureUrl: org.branding.signatorySignatureUrl ?? '',
@@ -202,6 +206,12 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
     const pickLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        // The file picker's accept filter can be bypassed ("All files"), so check the type as well
+        if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) {
+            setStatus('Logo must be a PNG, JPG, WEBP or SVG image.');
+            e.target.value = '';
+            return;
+        }
         if (file.size > 512 * 1024) {
             setStatus('Logo must be 512 KB or smaller.');
             return;
@@ -933,13 +943,13 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                         )}
 
                         {/* Active Branch Overrides Overview */}
-                        {rulesData?.branch_rules && rulesData.branch_rules.length > 0 && (
+                        {rulesData?.branchRules && rulesData.branchRules.length > 0 && (
                             <div style={{ marginTop: '32px', paddingTop: '20px', borderTop: '1px solid var(--cs-border)' }}>
                                 <div style={{ fontWeight: 600, fontSize: '13px', marginBottom: '8px' }}>Configured Branch Overrides</div>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                    {rulesData.branch_rules.map(b => (
+                                    {rulesData.branchRules.map(b => (
                                         <div
-                                            key={b.rule_id}
+                                            key={b.ruleId}
                                             style={{
                                                 background: 'var(--cs-surface-2)',
                                                 border: '1px solid var(--cs-border)',
@@ -951,13 +961,13 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                             }}
                                         >
                                             <div>
-                                                <span style={{ fontWeight: 600, fontSize: '13px' }}>{b.branch_name}</span>
+                                                <span style={{ fontWeight: 600, fontSize: '13px' }}>{b.branchName}</span>
                                                 <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginLeft: '10px' }}>
-                                                    Method: <strong>{b.calc_method}</strong> • Value: <strong>{b.value}{b.calc_method === 'percent' ? '%' : ''}</strong> • Grace: <strong>{b.grace_days}d</strong> {b.cap_amount ? `• Cap: ${b.cap_amount}` : ''}
+                                                    Method: <strong>{b.calcMethod}</strong> • Value: <strong>{b.value}{b.calcMethod === 'percent' ? '%' : ''}</strong> • Grace: <strong>{b.graceDays}d</strong> {b.capAmount ? `• Cap: ${b.capAmount}` : ''}
                                                 </span>
                                             </div>
-                                            <span className={`badge ${b.is_active ? 'badge-success' : 'badge-secondary'}`}>
-                                                {b.is_active ? 'Active' : 'Disabled'}
+                                            <span className={`badge ${b.isActive ? 'badge-success' : 'badge-secondary'}`}>
+                                                {b.isActive ? 'Active' : 'Disabled'}
                                             </span>
                                         </div>
                                     ))}

@@ -6,7 +6,9 @@ import BadgeList from '@/components/BadgeList';
 import PaymentMethodSelect from '@/components/PaymentMethodSelect';
 import React, { useState } from 'react';
 import { Search, CreditCard, CheckCircle, Clock, XCircle, AlertCircle, Download, Loader2, ChevronLeft, ChevronRight, Plus, FileText } from 'lucide-react';
+import { localToday } from '@/lib/installments';
 import { api, useApi, formatMoney, formatDate, initials } from '@/lib/api';
+import { confirmDialog, errorDialog } from '@/lib/dialogs';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { downloadInvoicePdf } from '@/lib/invoice-pdf';
@@ -91,6 +93,7 @@ export default function InvoicesPage() {
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [collecting, setCollecting] = useState<Invoice | null>(null);
     const [payment, setPayment] = useState({ amount: '', paymentMethod: 'Cash' });
+    const [payError, setPayError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
 
@@ -131,7 +134,8 @@ export default function InvoicesPage() {
     };
 
     
-    const downloadInvoice = async (inv: Invoice) => {
+    /** Builds and saves the invoice PDF (which lists every receipt received on it). Returns false when it failed. */
+    const downloadInvoice = async (inv: Invoice, opts: { afterPayment?: string } = {}): Promise<boolean> => {
         const invId = inv.invoiceId || inv.invoiceNumber;
         setDownloadingId(invId);
         try {
@@ -146,28 +150,35 @@ export default function InvoicesPage() {
             await downloadInvoicePdf(installment, course, {
                 academy: record.academy, studentName: record.student.fullName, studentCode: record.student.enrollmentNumber,
                 branchName: record.student.branchName, guardianName: record.guardians[0]?.fullName ?? null, currency,
-            });
-            setNotice(`Invoice ${inv.invoiceNumber} downloaded successfully.`);
+            }, L);
+            setNotice(opts.afterPayment
+                ? `${opts.afterPayment} Invoice ${inv.invoiceNumber} with the receipt has been downloaded.`
+                : `Invoice ${inv.invoiceNumber} downloaded successfully.`);
+            return true;
         } catch (err) {
             console.error('Invoice download error:', err);
             const msg = (err as Error).message || 'Failed to generate and download invoice';
-            setNotice(`Failed to download invoice: ${msg}`);
-            if (typeof window !== 'undefined') {
-                window.alert(`Could not download invoice: ${msg}`);
+            if (opts.afterPayment) {
+                // The payment itself succeeded: say so, and that the PDF can be downloaded from the list
+                setNotice(`${opts.afterPayment} The invoice PDF could not be downloaded (${msg}); use Download on the invoice to try again.`);
+            } else {
+                setNotice(`Failed to download invoice: ${msg}`);
+                void errorDialog(msg, 'Could not download the invoice');
             }
+            return false;
         } finally {
             setDownloadingId(null);
         }
     };
 
     const generateCycle = async () => {
-        if (!confirm(`Generate this month's ${L.tuitionFee.toLowerCase()} invoices for all actively enrolled ${L.studentsLower}?`)) return;
+        if (!(await confirmDialog('Generate invoices?', `This creates this month's ${L.tuitionFee.toLowerCase()} invoices for all actively enrolled ${L.studentsLower}.`, 'Generate'))) return;
         setBusy(true);
         try {
             const res = await api<{ invoicesGenerated: number; totalBilled: number }>('/invoices', {
                 method: 'POST',
                 headers: { 'Idempotency-Key': crypto.randomUUID() },
-                body: JSON.stringify({ cycleDate: new Date().toISOString().split('T')[0] }),
+                body: JSON.stringify({ cycleDate: localToday() }),
             });
             setNotice(`${res.invoicesGenerated} invoices generated totalling ${money(res.totalBilled)}.`);
             reload();
@@ -180,23 +191,52 @@ export default function InvoicesPage() {
 
     const submitPayment = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!collecting) return;
+        if (!collecting || busy) return;
+        const amount = Number(payment.amount);
+        if (!payment.amount.trim() || !Number.isFinite(amount) || amount <= 0) {
+            setPayError('Enter an amount greater than zero.');
+            return;
+        }
+        if (Math.round(amount * 100) !== amount * 100) {
+            setPayError('The amount can have at most 2 decimal places.');
+            return;
+        }
+        if (amount > collecting.balanceAmount) {
+            setPayError(`The amount can't be more than the outstanding balance of ${money(collecting.balanceAmount)}.`);
+            return;
+        }
+        setPayError(null);
         setBusy(true);
+        const paid = collecting;
         try {
             const res = await api<{ message: string }>('/payments', {
                 method: 'POST',
                 headers: { 'Idempotency-Key': crypto.randomUUID() },
-                body: JSON.stringify({ invoiceId: collecting.invoiceId, amount: Number(payment.amount), paymentMethod: payment.paymentMethod }),
+                body: JSON.stringify({ invoiceId: paid.invoiceId, amount, paymentMethod: payment.paymentMethod }),
             });
-            setNotice(`${collecting.invoiceNumber}: ${res.message}`);
+            const recorded = `${paid.invoiceNumber}: ${res.message}`;
+            setNotice(recorded);
             setCollecting(null);
             reload();
+            // The invoice PDF now includes this payment's receipt
+            await downloadInvoice(paid, { afterPayment: recorded });
         } catch (err) {
-            setNotice((err as Error).message);
+            setPayError((err as Error).message);
         } finally {
             setBusy(false);
         }
     };
+
+    /** "Installment 3 of 3" from the invoice itself, not from how many payments were made. */
+    const termOf = (inv: Invoice) => {
+        const m = /installment\s+(\d+)\s+of\s+(\d+)/i.exec(inv.designation || '');
+        return m ? `Installment ${m[1]} of ${m[2]}` : (inv.designation ? formatFeeDesignation(inv.designation, category) : 'this invoice');
+    };
+    /** Unpaid invoices of the same student that fall due before this one. */
+    const earlierUnpaid = (inv: Invoice) => (data?.invoices ?? []).filter(o =>
+        o.studentId === inv.studentId && o.invoiceId !== inv.invoiceId && o.balanceAmount > 0
+        && !['paid', 'void', 'waived'].includes(o.status) && o.dueDate < inv.dueDate,
+    ).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
     const filtered = data?.invoices.filter(inv => {
         const matchesSearch = inv.studentName.toLowerCase().includes(search.toLowerCase()) ||
@@ -809,7 +849,7 @@ export default function InvoicesPage() {
                                                                             cursor: 'pointer',
                                                                             transition: 'all 0.15s ease'
                                                                         }}
-                                                                        onClick={() => { setCollecting(inv); setPayment({ amount: String(inv.balanceAmount), paymentMethod: 'Cash' }); }}
+                                                                        onClick={() => { setCollecting(inv); setPayError(null); setPayment({ amount: String(inv.balanceAmount), paymentMethod: 'Cash' }); }}
                                                                         title={`Collect payment for ${inv.studentName}`}
                                                                     >
                                                                         <CreditCard size={13} /> Collect
@@ -963,7 +1003,7 @@ export default function InvoicesPage() {
 
             {collecting && (
                 <Modal title={`Collect Term Payment — ${collecting.invoiceNumber}`} onClose={() => setCollecting(null)}>
-                    <form onSubmit={submitPayment} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    <form onSubmit={submitPayment} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '10px 12px', borderRadius: '8px' }}>
                             <div style={{ fontWeight: 600, color: 'var(--cs-text-primary)' }}>{collecting.studentName}</div>
                             <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '2px' }}>
@@ -971,10 +1011,19 @@ export default function InvoicesPage() {
                             </div>
                             {collecting.payments && collecting.payments.length > 0 && (
                                 <div style={{ fontSize: '11.5px', color: '#10B981', marginTop: '4px', fontWeight: 600 }}>
-                                    ✓ {collecting.payments.length} Term(s) already paid ({money(collecting.totalAmount - collecting.balanceAmount)})
+                                    ✓ {collecting.payments.length} payment(s) already received ({money(collecting.totalAmount - collecting.balanceAmount)})
                                 </div>
                             )}
                         </div>
+                        {(() => {
+                            const earlier = earlierUnpaid(collecting);
+                            if (earlier.length === 0) return null;
+                            return (
+                                <div role="alert" style={{ fontSize: '12px', color: 'var(--cs-warning, #B45309)', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.35)', padding: '8px 12px', borderRadius: '8px' }}>
+                                    {earlier.length === 1 ? 'An earlier invoice is' : `${earlier.length} earlier invoices are`} still unpaid for this {L.studentLower}: {earlier[0].invoiceNumber} ({termOf(earlier[0])}, due {formatDate(earlier[0].dueDate)}). This payment is recorded on {collecting.invoiceNumber} only.
+                                </div>
+                            );
+                        })()}
 
                         <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
@@ -1014,7 +1063,7 @@ export default function InvoicesPage() {
                             </div>
 
                             <input className="cs-input" type="number" min="0.01" step="0.01" max={collecting.balanceAmount} required
-                                value={payment.amount} onChange={e => setPayment({ ...payment, amount: e.target.value })} />
+                                value={payment.amount} onChange={e => { setPayment({ ...payment, amount: e.target.value }); setPayError(null); }} />
                         </div>
 
                         <div>
@@ -1026,9 +1075,10 @@ export default function InvoicesPage() {
                             />
                         </div>
 
+                        {payError && <div role="alert" style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{payError}</div>}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
                             <span style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>
-                                Paying Term {((collecting.payments?.length || 0) + 1)} • Receipt & invoice will download automatically
+                                Paying {termOf(collecting)} • The invoice PDF with the receipt downloads after payment
                             </span>
                             <button className="btn-primary" type="submit" disabled={busy}>
                                 {busy ? 'Recording…' : 'Record Term Payment'}

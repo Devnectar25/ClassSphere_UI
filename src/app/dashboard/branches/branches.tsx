@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
@@ -52,7 +52,9 @@ export default function BranchesPage() {
     const L = useLabels();
     const { workspace, reload, currency } = useWorkspace();
     const session = useSession();
-    const { data: staffList } = useApi<StaffDropdownItem[]>('/staff?branchId=all');
+    const { data: allStaff } = useApi<StaffDropdownItem[]>('/staff?branchId=all');
+    // Only Branch Managers can head a branch (the API refuses other roles rather than silently changing them)
+    const staffList = useMemo(() => allStaff?.filter(s => s.role === 'BranchManager') ?? null, [allStaff]);
     const { data: allBatches } = useApi<BatchItem[]>('/batches?branchId=all');
     const { data: allCourses } = useApi<CourseItem[]>('/courses?branchId=all');
     const branchCount = workspace?.branches.length;

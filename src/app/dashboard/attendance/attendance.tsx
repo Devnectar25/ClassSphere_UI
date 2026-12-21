@@ -20,6 +20,7 @@ import {
     History,
     User,
 } from 'lucide-react';
+import { localToday } from '@/lib/installments';
 import { api, useApi, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
@@ -80,7 +81,7 @@ export default function AttendancePage() {
     const canMark = can(session, 'attendance.write');
     const isInstructor = session?.session.role === 'Instructor';
     const branchScoped = Boolean(session?.session.branchId);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localToday();
 
     // Primary tabs & view mode
     const [activeTab, setActiveTab] = useState<'student' | 'staff'>('student');

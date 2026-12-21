@@ -8,6 +8,7 @@ import {
     FileImage, FileText, Phone, MapPin,
 } from 'lucide-react';
 import { useLabels } from '@/academy-categories/labels';
+import { errorDialog } from '@/lib/dialogs';
 
 export type IdCardStatus = 'pending' | 'active' | 'expired' | 'suspended' | 'replaced' | 'revoked';
 
@@ -238,7 +239,8 @@ export async function renderCardSideToDataUrl(card: StudentIdCardData, side: 'fr
         ctx.fill();
         ctx.fillStyle = statusMeta.color;
         ctx.font = '800 12px Inter, Arial, sans-serif';
-        ctx.fillText(statusMeta.label.toUpperCase(), W / 2, badgeY + 17);
+        // The badge is the card's state, not the student's (that is the "Enrollment" row)
+        ctx.fillText((status === 'pending' ? 'Card pending' : statusMeta.label).toUpperCase(), W / 2, badgeY + 17);
 
         // 5. Student Photograph centered below header
         const photoW = 166;
@@ -270,7 +272,7 @@ export async function renderCardSideToDataUrl(card: StudentIdCardData, side: 'fr
             ctx.font = '700 16px Inter, Arial, sans-serif';
             ctx.fillText('PHOTO', W / 2, photoY + 94);
             ctx.font = '600 13px Inter, Arial, sans-serif';
-            ctx.fillText('PENDING', W / 2, photoY + 116);
+            ctx.fillText('NOT ADDED', W / 2, photoY + 116);
         }
 
         // 6. Student Full Name
@@ -301,7 +303,7 @@ export async function renderCardSideToDataUrl(card: StudentIdCardData, side: 'fr
             ['Course', card.student.courseName || 'Unassigned'],
             ['Batch', card.student.batchName || 'Unassigned'],
             ['Academic Session', card.academicSession],
-            ['Student Status', (card.student.status || 'active').toUpperCase()],
+            ['Enrollment', (card.student.status || 'active').toUpperCase()],
         ];
 
         rows.forEach(([label, val], idx) => {
@@ -576,33 +578,42 @@ export async function downloadBulkIdCardsPdf(cards: StudentIdCardData[], filenam
     pdf.save(filename);
 }
 
+/**
+ * Prints front and back side by side at true CR80 size on one A4 sheet, with cutting lines. A card-sized page cannot be
+ * used here: the margins chosen in the print window shrink it and the card spills over. The PDF export has card-sized pages.
+ */
 export async function printIdCard(card: StudentIdCardData) {
     const [frontUrl, backUrl] = await Promise.all([
         renderCardSideToDataUrl(card, 'front'),
         renderCardSideToDataUrl(card, 'back'),
     ]);
-    const win = window.open('', '_blank', 'width=520,height=780');
-    if (!win) return;
+    const win = window.open('', '_blank', 'width=820,height=760');
+    if (!win) {
+        void errorDialog('Allow pop-ups for this site, then try again.', 'The print window was blocked');
+        return;
+    }
     win.document.write(`
         <!doctype html>
         <html>
         <head>
-            <title>${card.cardNumber} — Student ID Card</title>
+            <title>${card.cardNumber} — ${card.student.fullName.replace(/[<>&]/g, '')}</title>
             <style>
-                @page { size: 53.98mm 85.60mm; margin: 0; }
-                * { box-sizing: border-box; margin: 0; padding: 0; }
-                body { background: #f8fafc; display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 16px; font-family: system-ui, sans-serif; }
-                .card-page { width: 53.98mm; height: 85.60mm; page-break-after: always; break-after: page; overflow: hidden; }
-                .card-page img { width: 100%; height: 100%; display: block; object-fit: contain; }
-                @media print {
-                    body { background: #fff; padding: 0; gap: 0; }
-                    .no-print { display: none !important; }
-                }
+                @page { size: A4 portrait; margin: 12mm; }
+                * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                body { background: #fff; color: #64748b; font: 9pt 'Segoe UI', system-ui, sans-serif; text-align: center; }
+                .cards { display: table; margin: 6mm auto 0; border-spacing: 6mm 0; break-inside: avoid; }
+                .side { display: table-cell; }
+                .cut { border: 0.3mm dashed #94a3b8; line-height: 0; margin-top: 2mm; }
+                .cut img { width: 53.98mm; height: 85.6mm; }
+                p { margin-top: 5mm; }
             </style>
         </head>
         <body>
-            <div class="card-page"><img src="${frontUrl}" alt="Front" /></div>
-            <div class="card-page"><img src="${backUrl}" alt="Back" /></div>
+            <div class="cards">
+                <div class="side">Front<div class="cut"><img src="${frontUrl}" alt="Front" /></div></div>
+                <div class="side">Back<div class="cut"><img src="${backUrl}" alt="Back" /></div></div>
+            </div>
+            <p>Print at 100% (actual size). Cut along the dashed lines.</p>
             <script>window.onload = () => { setTimeout(() => window.print(), 200); };</script>
         </body>
         </html>
@@ -709,7 +720,7 @@ export default function StudentIdCard({
                                 className="mt-1 rounded-full px-2.5 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider shadow-xs"
                                 style={{ backgroundColor: statusMeta.bg, color: statusMeta.color }}
                             >
-                                {statusMeta.label}
+                                {card.effectiveStatus === 'pending' ? 'Card pending' : statusMeta.label}
                             </span>
                         </div>
 
@@ -729,7 +740,7 @@ export default function StudentIdCard({
                                         />
                                     ) : (
                                         <div className="text-center px-1 text-[9px] font-semibold text-slate-400 leading-tight">
-                                            PHOTO<br />PENDING
+                                            NO<br />PHOTO
                                         </div>
                                     )}
                                 </div>
@@ -767,7 +778,7 @@ export default function StudentIdCard({
                                     <span className="font-bold text-slate-800 truncate">{card.academicSession}</span>
                                 </div>
                                 <div className={`flex items-center justify-between gap-2 ${compact ? 'py-0.5' : 'py-1'}`}>
-                                    <span className="font-bold uppercase text-slate-400 shrink-0">Status</span>
+                                    <span className="font-bold uppercase text-slate-400 shrink-0">Enrollment</span>
                                     <span className="font-bold uppercase text-slate-800 truncate">{card.student.status}</span>
                                 </div>
                             </div>

@@ -8,7 +8,7 @@ import { confirmDialog, successDialog } from '@/lib/dialogs';
 import { useAcademyCategory } from '../CategoryContext';
 import {
     Empty, Field, FormError, LoadError, Loading, ModalActions, Pill, PrimaryButton,
-    check, firstError, localDate, studentName, useActiveStudents, useCan, useMoney, useSubmit,
+    BranchField, check, firstError, localDate, studentName, useActiveStudents, useCan, useDefaultBranch, useMoney, useSubmit,
 } from './shared';
 
 export type InventoryKind = 'equipment' | 'uniform' | 'costume' | 'instrument' | 'kit';
@@ -17,6 +17,7 @@ interface Issue { issueId: string; studentId: string; studentName: string; enrol
 interface Item {
     itemId: string; kind: InventoryKind; name: string; category: string | null; sizeSpec: string | null; totalQuantity: number;
     unitCost: number; condition: Condition; notes: string | null; issuedQuantity: number; availableQuantity: number; issues: Issue[];
+    branchId?: string | null; canEdit?: boolean;
 }
 
 const NOUN: Record<InventoryKind, string> = { equipment: 'Equipment', uniform: 'Uniform', costume: 'Costume', instrument: 'Instrument', kit: 'Kit' };
@@ -98,7 +99,8 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
                                 <div className="flex items-center gap-2">
                                     {item.availableQuantity === 0 && item.totalQuantity > 0 && <Pill tone="amber">All issued</Pill>}
                                     <Pill tone={CONDITION_TONE[item.condition]}>{item.condition}</Pill>
-                                    {canWrite && (
+                                    {canWrite && item.canEdit === false && <span className="text-[11px] text-slate-400" title="Academy-wide item: an administrator manages it">Academy-wide</span>}
+                                    {canWrite && item.canEdit !== false && (
                                         <>
                                             <PrimaryButton onClick={() => setIssuing(item)} disabled={item.availableQuantity < 1 || item.condition === 'damaged'}
                                                 title={item.condition === 'damaged' ? 'Damaged items cannot be issued' : item.availableQuantity < 1 ? 'None available' : undefined}>
@@ -120,7 +122,7 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
                                                 {x.quantity} × {x.studentName} ({x.enrollmentNumber}) · since {formatDate(x.issuedOn)}
                                                 {x.dueOn ? ` · due ${formatDate(x.dueOn)}` : ''}
                                             </span>
-                                            {canWrite && (
+                                            {canWrite && item.canEdit !== false && (
                                                 <span className="flex gap-2">
                                                     <button type="button" className="font-bold text-emerald-600 hover:underline" disabled={action.busy} onClick={() => close(item, x, 'return')}><Undo2 size={12} className="inline" /> Returned</button>
                                                     <button type="button" className="font-bold text-red-500 hover:underline" disabled={action.busy} onClick={() => close(item, x, 'lost')}>Lost</button>
@@ -143,9 +145,11 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
 function ItemModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; item: Item | null; onClose: () => void; onSaved: () => void }) {
     const noun = NOUN[kind];
     const submit = useSubmit();
+    const defaultBranch = useDefaultBranch();
     const [f, setF] = useState({
         name: item?.name ?? '', category: item?.category ?? '', sizeSpec: item?.sizeSpec ?? '', totalQuantity: item ? String(item.totalQuantity) : '',
         unitCost: item && Number(item.unitCost) ? String(Number(item.unitCost)) : '', condition: item?.condition ?? 'new', notes: item?.notes ?? '',
+        branchId: item ? (item.branchId ?? '') : defaultBranch,
     });
     const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF(v => ({ ...v, [k]: e.target.value }));
     const issued = Number(item?.issuedQuantity ?? 0);
@@ -161,7 +165,7 @@ function ItemModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; item
             check.money(f.unitCost, 'Unit cost'),
         );
         if (err) { submit.setError(err); return; }
-        const body = { kind, ...f, ...(item ? { itemId: item.itemId } : {}) };
+        const body = { kind, ...f, branchId: f.branchId || null, ...(item ? { itemId: item.itemId } : {}) };
         if (await submit.run('/inventory', item ? 'PUT' : 'POST', body)) {
             void successDialog(item ? 'Item updated' : 'Item added');
             onSaved();
@@ -188,6 +192,7 @@ function ItemModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; item
                         </select>
                     </Field>
                 </div>
+                <BranchField value={f.branchId} onChange={branchId => setF(v => ({ ...v, branchId }))} />
                 <Field label="Notes"><input className="cs-input" maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
                 <FormError error={submit.error} />
                 <ModalActions busy={submit.busy} onCancel={onClose} submitLabel={item ? 'Save Changes' : `Add ${noun}`} />

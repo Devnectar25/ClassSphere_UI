@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useMemo } from 'react';
 import { ChevronLeft, ChevronRight, Download, Calendar, CheckCircle2, AlertCircle } from 'lucide-react';
+import { localToday } from '@/lib/installments';
 import { api } from '@/lib/api';
 import PaginationBar from './PaginationBar';
 import {
@@ -73,7 +74,7 @@ export default function AttendanceWeeklyView({
 }: Props) {
     const WEEKLY_PAGE_SIZE = 6;
     const [page, setPage] = useState(1);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localToday();
     const [edits, setEdits] = useState<Record<string, AttendanceStatus>>({});
     const [saving, setSaving] = useState(false);
     const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);

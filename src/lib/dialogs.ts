@@ -6,6 +6,8 @@ const AppSwal = Swal.mixin({
     buttonsStyling: false,
     reverseButtons: true,
     customClass: {
+        // Above every app modal (they use z-index 9999), so a confirmation opened from a modal is clickable (QA S-001)
+        container: 'cs-swal-container',
         popup: 'cs-swal-popup',
         confirmButton: 'btn-primary',
         cancelButton: 'btn-secondary',

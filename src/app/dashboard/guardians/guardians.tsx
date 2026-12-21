@@ -22,6 +22,7 @@ import {
     Search,
 } from 'lucide-react';
 import { api, useApi, initials } from '@/lib/api';
+import { confirmDialog, errorDialog } from '@/lib/dialogs';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 
@@ -76,6 +77,7 @@ function GuardiansContent() {
     const [editingGuardian, setEditingGuardian] = useState<RawGuardian | null>(null);
     const [resettingGuardian, setResettingGuardian] = useState<UIGuardian | null>(null);
     const [credentials, setCredentials] = useState<GuardianCredentials | null>(null);
+    const [inviteResults, setInviteResults] = useState<GuardianCredentials[] | null>(null);
     const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
     const [bulkBusy, setBulkBusy] = useState<'reminder' | 'invite' | null>(null);
 
@@ -227,27 +229,30 @@ function GuardiansContent() {
         setBulkBusy('invite');
         try {
             const results = await Promise.allSettled(
-                ids.map(guardianId =>
-                    api<{ credentials: GuardianCredentials }>('/guardians/portal-access', {
+                ids.map(async guardianId => {
+                    const res = await api<{ credentials: Omit<GuardianCredentials, 'name'> }>('/guardians/portal-access', {
                         method: 'POST',
                         body: JSON.stringify({ guardianId }),
-                    })
-                )
+                    });
+                    const g = rawGuardians?.find(rg => rg.guardianId === guardianId);
+                    return { ...res.credentials, name: g ? `${g.firstName} ${g.lastName}`.trim() : res.credentials.email };
+                })
             );
-            const succeeded = results.filter((r): r is PromiseFulfilledResult<{ credentials: GuardianCredentials }> => r.status === 'fulfilled');
+            const succeeded = results.filter((r): r is PromiseFulfilledResult<GuardianCredentials> => r.status === 'fulfilled');
             const failedCount = results.length - succeeded.length;
             reload();
             setSelectedIds(new Set());
             if (succeeded.length === 1 && failedCount === 0) {
-                setCredentials(succeeded[0].value.credentials);
+                setCredentials(succeeded[0].value);
                 setActionBanner({
                     type: 'success',
-                    text: `Portal invite generated for ${succeeded[0].value.credentials.email}.`,
+                    text: `Portal invite ready for ${succeeded[0].value.name}.`,
                 });
             } else if (succeeded.length > 0) {
+                setInviteResults(succeeded.map(r => r.value));
                 setActionBanner({
                     type: failedCount > 0 ? 'info' : 'success',
-                    text: `Portal invites generated for ${succeeded.length} parent(s)${failedCount > 0 ? ` (${failedCount} failed)` : ''}.`,
+                    text: `Portal invites ready for ${succeeded.length} parent(s)${failedCount > 0 ? ` (${failedCount} failed)` : ''}.`,
                 });
             } else {
                 const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
@@ -269,35 +274,30 @@ function GuardiansContent() {
 
     const handleResendInvite = async (g: UIGuardian) => {
         try {
-            const res = await api<{ credentials: GuardianCredentials }>('/guardians/portal-access', {
+            const res = await api<{ credentials: Omit<GuardianCredentials, 'name'> }>('/guardians/portal-access', {
                 method: 'POST',
                 body: JSON.stringify({ guardianId: g.guardianId }),
             });
             reload();
-            setCredentials(res.credentials);
+            setCredentials({ ...res.credentials, name: g.fullName });
             setActionBanner({
                 type: 'success',
-                text: `Portal invite & credentials generated for ${g.fullName}.`,
+                text: `Portal invite ready for ${g.fullName}.`,
             });
         } catch (err) {
             setActionBanner({ type: 'error', text: (err as Error).message });
         }
     };
 
-    const handleDisableLogin = (g: UIGuardian) => {
-        if (!confirm(`Disable parent portal access for ${g.fullName}?`)) return;
-        setActionBanner({
-            type: 'info',
-            text: `Portal access disabled for ${g.fullName}.`,
-        });
+    // The API has no endpoint for these two yet: say so instead of reporting a change that did not happen
+    const handleDisableLogin = async (g: UIGuardian) => {
+        if (!(await confirmDialog('Disable portal login?', `${g.fullName} will no longer be able to sign in to the parent portal.`, 'Disable login', { icon: 'warning', cancelText: 'Keep it' }))) return;
+        await errorDialog(`Disabling a login isn't available yet, so nothing was changed. ${g.fullName} can still sign in.`, 'Login not disabled');
     };
 
-    const handleRemoveParent = (g: UIGuardian) => {
-        if (!confirm(`Are you sure you want to remove ${g.fullName}?`)) return;
-        setActionBanner({
-            type: 'info',
-            text: `Parent record for ${g.fullName} removed.`,
-        });
+    const handleRemoveParent = async (g: UIGuardian) => {
+        if (!(await confirmDialog('Remove this parent?', `${g.fullName} will be removed from your academy.`, 'Remove parent', { icon: 'warning', cancelText: 'Keep it' }))) return;
+        await errorDialog(`Removing a parent isn't available yet, so nothing was changed. ${g.fullName} is still in your list.`, 'Parent not removed');
     };
 
     const handleStatCardClick = (target: 'all' | 'overdue' | 'invited' | 'multi_child') => {
@@ -668,10 +668,14 @@ function GuardiansContent() {
                         setResettingGuardian(null);
                         setCredentials(creds);
                         reload();
-                        setActionBanner({ type: 'success', text: `Portal credentials generated for ${creds.name}.` });
+                        setActionBanner(creds.password
+                            ? { type: 'success', text: creds.reset ? `Password reset for ${creds.name}.` : `Portal login created for ${creds.name}.` }
+                            : { type: 'info', text: `${creds.name} keeps their existing password.` });
                     }}
                 />
             )}
+
+            {inviteResults && <InviteResultsDialog invites={inviteResults} onClose={() => setInviteResults(null)} />}
 
             {/* Preserved Credentials Dialog */}
             {credentials && (
@@ -803,7 +807,7 @@ function AddParent({
         const finalPhone = `${phoneCountry.dialCode} ${phoneDigits}`.trim();
 
         try {
-            const res = await api<{ credentials?: { email: string; password: string } }>('/guardians', {
+            const res = await api<{ credentials?: { email: string; password: string | null; existingAccount?: boolean } }>('/guardians', {
                 method: 'POST',
                 body: JSON.stringify({
                     firstName: form.firstName.trim(),
@@ -989,20 +993,22 @@ function ResetPasswordModal({
 
         setSaving(true);
         try {
-            const body: { guardianId: string; password?: string } = {
+            const body: { guardianId: string; reset: boolean; password?: string } = {
                 guardianId: guardian.guardianId,
+                reset: isReset,
             };
             if (useCustom && customPassword.trim()) {
                 body.password = customPassword.trim();
             }
 
-            const res = await api<{ credentials: { email: string; password: string } }>('/guardians/portal-access', {
+            const res = await api<{ credentials: { email: string; password: string | null; existingAccount?: boolean } }>('/guardians/portal-access', {
                 method: 'POST',
                 body: JSON.stringify(body),
             });
 
             onSuccess({
                 name: guardian.fullName,
+                reset: isReset,
                 ...res.credentials,
             });
         } catch (err) {
@@ -1072,7 +1078,7 @@ function ResetPasswordModal({
 
                 <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', lineHeight: 1.5 }}>
                     {isReset
-                        ? `Are you sure you want to reset the portal login password for ${guardian.fullName}? A new password will be generated, and you will be able to copy or email the credentials immediately.`
+                        ? `Are you sure you want to reset the portal login password for ${guardian.fullName}? Their current password will stop working. You can then email or copy the new password to them.`
                         : `Generate parent portal login access for ${guardian.fullName}. They will be able to log in to view their linked children's academic records, fees, and attendance.`
                     }
                 </div>
@@ -1133,6 +1139,69 @@ function ResetPasswordModal({
     );
 }
 
+function portalLoginUrl() {
+    return typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
+}
+
+/** Emails one parent through the academy's server; without a password the email says to use the existing one. */
+function emailCredentials(c: GuardianCredentials) {
+    return api('/guardians/send-credentials', {
+        method: 'POST',
+        body: JSON.stringify({ to: c.email, password: c.password, reset: Boolean(c.reset && c.password), portalUrl: portalLoginUrl() }),
+    });
+}
+
+/** Result of inviting several parents: new passwords are shown only now, and everyone can be emailed at once. */
+function InviteResultsDialog({ invites, onClose }: { invites: GuardianCredentials[]; onClose: () => void }) {
+    const [status, setStatus] = useState<Record<string, 'sent' | string>>({});
+    const [sending, setSending] = useState(false);
+    const unsent = invites.filter(c => status[c.email] !== 'sent');
+
+    const sendAll = async () => {
+        setSending(true);
+        // One at a time: mail providers throttle parallel sends
+        for (const c of unsent) {
+            const result = await emailCredentials(c).then(() => 'sent', err => (err as Error).message);
+            setStatus(prev => ({ ...prev, [c.email]: result }));
+        }
+        setSending(false);
+    };
+
+    return (
+        <Modal title="Parent portal invites" onClose={onClose}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
+                    Nothing has been emailed yet. New passwords are shown only now. Parents who already had a login keep their password.
+                </div>
+                <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', maxHeight: '320px', overflowY: 'auto' }}>
+                    {invites.map((c, i) => (
+                        <div key={c.email} style={{ padding: '10px 12px', fontSize: '13px', borderTop: i ? '1px solid var(--cs-border)' : 'none' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 600 }}>{c.name}</span>
+                                {c.password
+                                    ? <code style={{ fontWeight: 700, color: 'var(--cs-primary)' }}>{c.password}</code>
+                                    : <span style={{ color: 'var(--cs-text-muted)' }}>Existing password (unchanged)</span>}
+                            </div>
+                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere' }}>{c.email}</div>
+                            {status[c.email] && (
+                                <div style={{ fontSize: '12px', marginTop: '2px', color: status[c.email] === 'sent' ? '#059669' : '#DC2626' }}>
+                                    {status[c.email] === 'sent' ? 'Email sent' : status[c.email]}
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                </div>
+                <div className="cs-modal-actions" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                    <button type="button" className="btn-secondary" onClick={onClose} disabled={sending}>Close</button>
+                    <button type="button" className="btn-primary" onClick={sendAll} disabled={sending || unsent.length === 0}>
+                        <Send size={14} /> {sending ? 'Sending…' : unsent.length === 0 ? 'All emails sent' : `Email ${unsent.length} parent${unsent.length === 1 ? '' : 's'}`}
+                    </button>
+                </div>
+            </div>
+        </Modal>
+    );
+}
+
 function CredentialsDialog({
     credentials,
     onClose,
@@ -1143,8 +1212,13 @@ function CredentialsDialog({
     const { workspace } = useWorkspace();
     const [copied, setCopied] = useState(false);
     const academy = workspace?.organization.name ?? 'our academy';
-    const portalUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
-    const text = `Dear ${credentials.name},\n\nYour parent portal for ${academy} is ready. Sign in to see your children's attendance, fees, payment slips, test results and notices.\n\nPortal: ${portalUrl}\nEmail: ${credentials.email}\nTemporary password: ${credentials.password}\n\nRegards,\n${academy}`;
+    const [sending, setSending] = useState(false);
+    const [sent, setSent] = useState(false);
+    const [sendError, setSendError] = useState<string | null>(null);
+    const portalUrl = portalLoginUrl();
+    const isReset = Boolean(credentials.reset && credentials.password);
+    const intro = isReset ? `Your parent portal password for ${academy} has been reset. Your old password no longer works.` : `Your parent portal for ${academy} is ready.`;
+    const text = `Dear ${credentials.name},\n\n${intro} Sign in to see your children's attendance, fees, payment slips, test results and notices.\n\nPortal: ${portalUrl}\nEmail: ${credentials.email}\n${credentials.password ? `${isReset ? 'New password' : 'Temporary password'}: ${credentials.password}` : 'Password: use your existing ClassSphere password'}\n\nRegards,\n${academy}`;
 
     const copy = async () => {
         try {
@@ -1156,12 +1230,29 @@ function CredentialsDialog({
         }
     };
 
+    const send = async () => {
+        setSending(true);
+        setSendError(null);
+        try {
+            await emailCredentials(credentials);
+            setSent(true);
+        } catch (err) {
+            setSendError((err as Error).message);
+        } finally {
+            setSending(false);
+        }
+    };
+
     return (
-        <Modal title="Parent portal login" onClose={onClose}>
+        <Modal title={isReset ? 'Send the new password' : 'Parent portal login'} onClose={onClose}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
-                    Share these details with {credentials.name}. The password is shown only now — use <b>Reset password</b>{' '}
-                    to issue a new one later.
+                    {credentials.password ? (
+                        <>{isReset ? `The password was reset. Send it to ${credentials.name} now.` : `Share these details with ${credentials.name}.`}{' '}
+                        The password is shown only now. Use <b>Reset password</b> to issue a new one later.</>
+                    ) : credentials.existingAccount
+                        ? 'This parent also uses this sign-in elsewhere, so their password was not changed. They sign in with their existing password.'
+                        : <>This parent already has a login, so their password was not changed. If they have forgotten it, use <b>Reset password</b>.</>}
                 </div>
                 <div
                     style={{
@@ -1181,22 +1272,27 @@ function CredentialsDialog({
                     <span style={{ fontWeight: 600 }}>{credentials.email}</span>
                     <span style={{ color: 'var(--cs-text-muted)' }}>Password</span>
                     <code style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-primary)' }}>
-                        {credentials.password}
+                        {credentials.password ?? 'Existing password (unchanged)'}
                     </code>
                 </div>
-                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                {sent && (
+                    <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#065F46', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '8px 12px' }}>
+                        Email sent to {credentials.email}.
+                    </div>
+                )}
+                {sendError && (
+                    <div style={{ fontSize: '12.5px', color: '#991B1B', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '8px 12px' }}>
+                        {sendError}
+                    </div>
+                )}
+                <div className="cs-modal-actions" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px', flexWrap: 'wrap' }}>
                     <button type="button" className="btn-secondary" onClick={copy}>
                         {copied ? <Check size={14} color="#10B981" /> : <Copy size={14} />}
                         {copied ? 'Copied' : 'Copy message'}
                     </button>
-                    <a
-                        className="btn-primary"
-                        href={`mailto:${credentials.email}?subject=${encodeURIComponent(
-                            `Your ${academy} parent portal login`
-                        )}&body=${encodeURIComponent(text)}`}
-                    >
-                        <Send size={14} /> Email to parent
-                    </a>
+                    <button type="button" className="btn-primary" onClick={send} disabled={sending || sent}>
+                        <Send size={14} /> {sending ? 'Sending…' : sent ? 'Email sent' : 'Email to parent'}
+                    </button>
                 </div>
             </div>
         </Modal>

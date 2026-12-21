@@ -15,6 +15,9 @@ import {
 import { useApi, formatMoney, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+import { ActivityAnalyticsView, useActivitySummary } from '@/academy-categories/modules/ActivityAnalytics';
+import { dateInDays } from '@/lib/installments';
 
 interface DashboardSummary {
     stats: {
@@ -41,7 +44,17 @@ interface Aging {
 }
 
 const PIE_COLORS = ['#4F46E5', '#06B6D4', '#F59E0B', '#10B981', '#EC4899'];
-const EVENT_COLORS: Record<string, string> = { test: '#6C63FF', session: '#06B6D4', fee: '#F59E0B', event: '#10B981' };
+const EVENT_COLORS: Record<string, string> = { test: '#6C63FF', session: '#06B6D4', fee: '#F59E0B', event: '#10B981', match: '#EF4444', tournament: '#8B5CF6' };
+
+/** One row of the "Upcoming" panel: core events (tests, fees, …) and scheduled activity events (matches, tournaments, …). */
+interface UpcomingItem { key: string; title: string; type: string; date: Date; sortKey: string; detail?: string; href?: string }
+
+/** Builds a local Date from YYYY-MM-DD (+ optional HH:MM) so the day isn't shifted by time zone. */
+function localDateTime(day: string, time?: string | null): Date {
+    const [y, m, d] = day.slice(0, 10).split('-').map(Number);
+    const [hh, mm] = (time ?? '').split(':').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1, Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0);
+}
 
 function describeActivity(a: DashboardSummary['recentActivity'][0], money: (v: number) => string) {
     const d = a.details ?? {};
@@ -145,7 +158,12 @@ const CustomTooltip = ({ active, payload, label, money }: CustomTooltipProps) =>
 export default function DashboardPage() {
     const { workspace, currency } = useWorkspace();
     const L = useLabels();
+    const { category } = useAcademyCategory();
     const { data, error } = useApi<DashboardSummary>('/reports?type=dashboard');
+    // Sports (and other non-tuition) academies: matches, tournaments, memberships and bookings from GET /reports?type=activities.
+    // The hook only fetches when the academy type has activity modules.
+    const activity = useActivitySummary();
+    const showActivity = category !== 'tuition' && activity.modules.size > 0;
     const { data: aging } = useApi<Aging>('/reports?type=aging');
     const money = (v: number) => formatMoney(v, currency);
 
@@ -165,6 +183,30 @@ export default function DashboardPage() {
         value: modesTotal > 0 ? Math.round((m.value / modesTotal) * 100) : 0,
         color: PIE_COLORS[i % PIE_COLORS.length],
     })) ?? [];
+
+    // "Upcoming · Next 30 days": core events plus the activity events scheduled in that window
+    const until = dateInDays(30);
+    const activityRoute = (kind: string) => kind === 'match'
+        ? activity.modules.get('matches')?.route
+        : activity.modules.get('events')?.route;
+    const upcomingItems: UpcomingItem[] = [
+        ...(data?.upcoming ?? []).map(ev => ({
+            key: ev.eventId, title: ev.title, type: ev.eventType, date: new Date(ev.startsAt), sortKey: new Date(ev.startsAt).toISOString(),
+        })),
+        ...(showActivity ? (activity.data?.events.upcoming ?? []) : [])
+            .filter(ev => ev.eventDate.slice(0, 10) <= until)
+            .map(ev => {
+                const date = localDateTime(ev.eventDate, ev.startTime);
+                const vs = ev.kind === 'match' && ev.opponent ? `${ev.teamName ? `${ev.teamName} ` : ''}vs ${ev.opponent}` : null;
+                return {
+                    key: `act-${ev.eventId}`, title: ev.title, type: ev.kind, date, sortKey: date.toISOString(),
+                    detail: [vs, ev.startTime ? ev.startTime.slice(0, 5) : null, ev.venue].filter(Boolean).join(' · ') || undefined,
+                    href: activityRoute(ev.kind),
+                };
+            }),
+    ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    const classesTodayLabel = category === 'tuition' ? L.dashClassesToday : `${L.batches} Today`;
+    const classesTodaySub = category === 'tuition' ? L.dashScheduledBatchSessions : `Sessions scheduled across ${L.batchesLower}`;
 
     return (
         <>
@@ -220,8 +262,11 @@ export default function DashboardPage() {
                             <StatCard label="Collected This Month" value={money(s.revenueThisMonth)} trend={revenueTrend} icon={TrendingUp} color="#4F46E5" sub={`vs ${money(s.revenueLastMonth)} last month`} />
                             <StatCard label="Outstanding Dues" value={money(s.outstandingAmount)} icon={AlertCircle} color="#EF4444" sub={`${s.outstandingCount} invoices pending`} />
                             <StatCard label={L.dashActiveStudents} value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
-                            <StatCard label={L.dashClassesToday} value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub={L.dashScheduledBatchSessions} />
+                            <StatCard label={classesTodayLabel} value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub={classesTodaySub} />
                         </div>
+
+                        {/* Sports / activity overview: upcoming matches & tournaments, results due, expiring memberships, today's bookings */}
+                        {showActivity && <ActivityAnalyticsView variant="dashboard" {...activity} />}
 
                         {/* Charts row */}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: '20px' }}>
@@ -374,12 +419,12 @@ export default function DashboardPage() {
                                 <div className="section-title" style={{ marginBottom: '4px' }}>Upcoming</div>
                                 <div className="section-subtitle" style={{ marginBottom: '16px' }}>Next 30 days</div>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                    {data.upcoming.length === 0 && <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>Nothing scheduled.</div>}
-                                    {data.upcoming.map(ev => {
-                                        const color = EVENT_COLORS[ev.eventType] ?? '#10B981';
-                                        const date = new Date(ev.startsAt);
-                                        return (
-                                            <div key={ev.eventId} style={{
+                                    {upcomingItems.length === 0 && <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>Nothing scheduled.</div>}
+                                    {upcomingItems.map(ev => {
+                                        const color = EVENT_COLORS[ev.type] ?? '#10B981';
+                                        const date = ev.date;
+                                        const row = (
+                                            <div key={ev.key} style={{
                                                 display: 'flex', alignItems: 'center', gap: '12px',
                                                 background: '#F8FAFC', borderRadius: '8px', padding: '12px 14px',
                                                 border: '1px solid #E2E8F0'
@@ -394,14 +439,16 @@ export default function DashboardPage() {
                                                         {date.toLocaleDateString(undefined, { month: 'short' })}
                                                     </div>
                                                 </div>
-                                                <div>
+                                                <div style={{ minWidth: 0 }}>
                                                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)', lineHeight: 1.3 }}>{ev.title}</div>
-                                                    <span className={`badge badge-${ev.eventType === 'fee' ? 'warning' : ev.eventType === 'test' ? 'primary' : ev.eventType === 'event' ? 'success' : 'info'}`} style={{ marginTop: '4px', fontSize: '10px', padding: '2px 8px' }}>
-                                                        {ev.eventType}
+                                                    {ev.detail && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ev.detail}</div>}
+                                                    <span className={`badge badge-${ev.type === 'fee' ? 'warning' : ev.type === 'test' ? 'primary' : ev.type === 'event' ? 'success' : ev.type === 'match' ? 'danger' : 'info'}`} style={{ marginTop: '4px', fontSize: '10px', padding: '2px 8px' }}>
+                                                        {ev.type}
                                                     </span>
                                                 </div>
                                             </div>
                                         );
+                                        return ev.href ? <Link key={ev.key} href={ev.href} style={{ textDecoration: 'none' }}>{row}</Link> : row;
                                     })}
                                 </div>
 

@@ -1,24 +1,28 @@
 'use client';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import {
     Percent, Tag, Pencil, Users, Check, ChevronLeft, ChevronRight, Plus, Layers,
     Calendar, DollarSign, AlertCircle, Search, RefreshCw, Shield, Download, Printer,
-    CreditCard, CheckCircle, User, ArrowRight, Loader2, FileText, Trash2, Power
+    CreditCard, CheckCircle, User, ArrowRight, Loader2, FileText, Trash2, Power, HelpCircle
 } from 'lucide-react';
 import { api, useApi, formatMoney, formatDate, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import { can, useSession } from '@/lib/session';
-import { promptDialog } from '@/lib/dialogs';
-import { dateInDays } from '@/lib/installments';
+import { confirmDialog, errorDialog, promptDialog } from '@/lib/dialogs';
+import { dateInDays, localToday } from '@/lib/installments';
 import { useLabels, formatFeeDesignation } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
-import { courseInvoiceHtml, installmentInvoiceHtml, printDocument, receiptHtml, type DocContext } from '@/lib/fee-documents';
+import { courseInvoiceHtml, docDesignation, installmentInvoiceHtml, printDocument, receiptHtml, type DocContext } from '@/lib/fee-documents';
 import { CourseInvoicePreview, InstallmentInvoicePreview } from '@/components/InvoicePreview';
 import ScheduleDialog, { CreatePlanDialog } from './schedule-dialog';
 import TransfersTab, { StudentCreditPanel } from './transfers-tab';
+import RazorpayTestCheckout, { RAZORPAY_TEST_ENABLED, type TestGatewayResult } from './razorpay-test-checkout';
+
+/** Methods paid through the Razorpay checkout (test mode outside production). */
+const ONLINE_METHODS = ['Razorpay', 'Razorpay AutoPay'];
 
 interface FeeHead {
     feeHeadId: string;
@@ -100,6 +104,19 @@ interface OverdueData {
     };
 }
 
+/** "How this page works" can be hidden; the choice is kept in this browser. */
+const GUIDE_KEY = 'cs.duesGuideHidden';
+const GUIDE_EVENT = 'cs:dues-guide';
+const subscribeGuide = (cb: () => void) => { window.addEventListener(GUIDE_EVENT, cb); return () => window.removeEventListener(GUIDE_EVENT, cb); };
+const readGuideHidden = () => localStorage.getItem(GUIDE_KEY) === '1';
+
+/** Whole days from a YYYY-MM-DD due date to today (0 when not past due). */
+function daysSince(due: string): number {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(due)) return 0;
+    const diff = (Date.parse(`${localToday()}T00:00:00Z`) - Date.parse(`${due.slice(0, 10)}T00:00:00Z`)) / 86_400_000;
+    return Number.isFinite(diff) ? Math.max(0, Math.round(diff)) : 0;
+}
+
 export default function FeesPage() {
     const L = useLabels();
     const { category } = useAcademyCategory();
@@ -110,6 +127,8 @@ export default function FeesPage() {
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string }>>('/courses');
 
     const [activeTab, setActiveTab] = useState<'overdue' | 'collection' | 'transfers' | 'plans'>('overdue');
+    const guideHidden = useSyncExternalStore(subscribeGuide, readGuideHidden, () => false);
+    const setGuideHidden = (hidden: boolean) => { localStorage.setItem(GUIDE_KEY, hidden ? '1' : '0'); window.dispatchEvent(new Event(GUIDE_EVENT)); };
     const [creditVersion, setCreditVersion] = useState(0);
     const [scheduleFor, setScheduleFor] = useState<string | null>(null);
     const [planFor, setPlanFor] = useState<string | null>(null);
@@ -143,6 +162,7 @@ export default function FeesPage() {
     } | null>(null);
     const [offlineAmount, setOfflineAmount] = useState('');
     const [offlineMethod, setOfflineMethod] = useState('Cash');
+    const [checkoutOpen, setCheckoutOpen] = useState(false);
     const [offlineReference, setOfflineReference] = useState('');
     const [offlineDate, setOfflineDate] = useState(() => dateInDays());
     const [recordingBusy, setRecordingBusy] = useState(false);
@@ -191,6 +211,8 @@ export default function FeesPage() {
             const res = await api<any>(`/payments?studentId=${encodeURIComponent(studId)}`);
             setStudentBreakdown(res);
             setSelectedStudent(res.student);
+            // Bring the chosen student's fees into view (e.g. after Collect on the Overdue list)
+            setTimeout(() => document.getElementById('fee-student-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
             setCreditVersion(v => v + 1);
         } catch (err) {
             setCollectionNotice((err as Error).message);
@@ -213,7 +235,31 @@ export default function FeesPage() {
             setRecordError('Please enter a positive payment amount.');
             return;
         }
+        // Paying more than is due is allowed (the excess becomes advance credit), but a typo must not slip through silently
+        if (numAmt > recordingModal.balanceAmount) {
+            const excess = numAmt - recordingModal.balanceAmount;
+            const ok = await confirmDialog(
+                'Record more than is due?',
+                `${formatMoney(numAmt, currency)} is ${formatMoney(excess, currency)} more than the ${formatMoney(recordingModal.balanceAmount, currency)} due. The excess will be kept as advance credit for this student.`,
+                'Yes, record it',
+                { icon: 'warning', cancelText: 'Check amount' },
+            );
+            if (!ok) return;
+        }
+        // Razorpay: take the payment in the checkout first; it records the payment on success
+        if (ONLINE_METHODS.includes(offlineMethod)) {
+            setRecordError(null);
+            setCheckoutOpen(true);
+            return;
+        }
+        await recordPayment(null);
+    };
 
+    /** Posts the payment; `gw` carries the Razorpay (test) ids when paid online. */
+    const recordPayment = async (gw: TestGatewayResult | null) => {
+        if (!recordingModal || !selectedStudent) return;
+        const numAmt = Number(offlineAmount);
+        setCheckoutOpen(false);
         setRecordingBusy(true);
         setRecordError(null);
         try {
@@ -239,8 +285,9 @@ export default function FeesPage() {
                     invoiceId: recordingModal.invoiceId,
                     amount: numAmt,
                     paymentMethod: offlineMethod,
-                    paymentReference: offlineReference || `OFFLINE-${Date.now()}`,
-                    paymentDate: offlineDate
+                    paymentReference: gw ? (gw.mandateId ? `${gw.mandateId} / ${gw.paymentId}` : gw.paymentId) : (offlineReference || `OFFLINE-${Date.now()}`),
+                    paymentDate: gw ? localToday() : offlineDate,
+                    ...(gw ? { gatewayOrderId: gw.orderId, gatewayPaymentId: gw.paymentId } : {})
                 })
             });
 
@@ -309,12 +356,12 @@ export default function FeesPage() {
         currency,
     });
     const printHtml = (html: string) => {
-        if (!printDocument(html)) alert('Please allow pop-ups for this site to print documents.');
+        if (!printDocument(html)) void errorDialog('Allow pop-ups for this site, then try again.', 'The print window was blocked');
     };
     const printReceiptByNumber = (receiptNumber: string) => {
         const courseOf = studentBreakdown?.courses?.find((c: any) => (c.payments || []).some((p: any) => p.receiptNumber === receiptNumber));
         const payment = courseOf?.payments.find((p: any) => p.receiptNumber === receiptNumber);
-        if (payment) printHtml(receiptHtml({ ...payment, createdAt: payment.paidAt, courseTitle: courseOf.courseTitle }, documentContext()));
+        if (payment) printHtml(receiptHtml({ ...payment, createdAt: payment.paidAt, courseTitle: courseOf.courseTitle }, documentContext(), L));
     };
 
     // Overdue tab state & API hooks
@@ -528,17 +575,17 @@ export default function FeesPage() {
             });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message);
         }
     };
 
     const deleteFeeHead = async (head: FeeHead) => {
-        if (!confirm(`Delete fee head "${head.name}"?`)) return;
+        if (!(await confirmDialog('Delete this fee head?', `"${head.name}" will be deleted. This can't be undone.`, 'Delete', { icon: 'warning', cancelText: 'Keep it' }))) return;
         try {
             await api(`/fees?feeHeadId=${encodeURIComponent(head.feeHeadId)}`, { method: 'DELETE' });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message);
         }
     };
 
@@ -550,7 +597,7 @@ export default function FeesPage() {
             });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message);
         }
     };
 
@@ -705,46 +752,65 @@ export default function FeesPage() {
                     </div>
                 )}
 
-                {/* Top Tabs */}
-                <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'overdue' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('overdue')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <AlertCircle size={14} color="#EF4444" /> Overdue Fees
-                        {overdueData?.items && overdueData.items.length > 0 && (
-                            <span className="badge badge-danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>
-                                {overdueData.items.length}
-                            </span>
-                        )}
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'collection' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('collection')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <DollarSign size={14} /> Fee Collection & Receipts
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'transfers' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('transfers')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <ArrowRight size={14} /> {L.course} Transfers &amp; Credit
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'plans' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('plans')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <Layers size={14} /> Fee Heads & Plans
-                    </button>
+                {/* Tabs: who owes money first, then collect, then set up */}
+                <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {([
+                        { key: 'overdue', label: 'Overdue', icon: <AlertCircle size={14} color="#EF4444" />, count: overdueData?.items?.length ?? 0 },
+                        { key: 'collection', label: 'Collect Payment', icon: <DollarSign size={14} /> },
+                        { key: 'plans', label: 'Fee Setup', icon: <Layers size={14} /> },
+                        { key: 'transfers', label: `${L.course} Changes`, icon: <ArrowRight size={14} /> },
+                    ] as const).map(t => (
+                        <button
+                            key={t.key}
+                            type="button"
+                            className={`tab-trigger${activeTab === t.key ? ' active' : ''}`}
+                            onClick={() => setActiveTab(t.key)}
+                            style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        >
+                            {t.icon} {t.label}
+                            {'count' in t && t.count > 0 && (
+                                <span className="badge badge-danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>{t.count}</span>
+                            )}
+                        </button>
+                    ))}
+                    {guideHidden && (
+                        <button type="button" className="btn-ghost" onClick={() => setGuideHidden(false)}
+                            style={{ marginLeft: 'auto', fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--cs-primary)' }}>
+                            <HelpCircle size={14} /> How this page works
+                        </button>
+                    )}
                 </div>
+
+                {/* How this page works: three steps, each opens its tab */}
+                {!guideHidden && (
+                    <div className="cs-card" style={{ padding: '16px 18px', marginBottom: '20px', background: 'linear-gradient(135deg, #EEF2FF, #F0F9FF)', border: '1px solid #C7D2FE' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
+                            <div style={{ fontSize: '14px', fontWeight: 700, color: '#1E1B4B', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <HelpCircle size={16} color="#4F46E5" /> How this page works
+                            </div>
+                            <button type="button" className="btn-ghost" onClick={() => setGuideHidden(true)} style={{ fontSize: '12px', padding: '4px 10px' }}>Hide</button>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '12px' }}>
+                            {([
+                                { n: 1, tab: 'plans', title: 'Set up fees', text: `Create a fee plan for each ${L.courseLower}. When a ${L.studentLower} enrolls, their invoices (one per installment) are created automatically.` },
+                                { n: 2, tab: 'collection', title: 'Collect payment', text: `Find the ${L.studentLower}, choose the installment and record the payment. A receipt is created that you can print or share.` },
+                                { n: 3, tab: 'overdue', title: 'Follow up', text: 'Installments not paid by their due date show under Overdue. Late fees are added after the grace days; you can waive them.' },
+                            ] as const).map(s => (
+                                <button key={s.n} type="button" onClick={() => setActiveTab(s.tab)}
+                                    style={{ textAlign: 'left', background: activeTab === s.tab ? '#FFFFFF' : 'rgba(255,255,255,0.6)', border: `1px solid ${activeTab === s.tab ? '#818CF8' : '#E0E7FF'}`, borderRadius: '10px', padding: '12px 14px', cursor: 'pointer', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+                                    <span style={{ width: 26, height: 26, borderRadius: '50%', background: '#4F46E5', color: '#fff', fontSize: '13px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{s.n}</span>
+                                    <span>
+                                        <span style={{ display: 'block', fontSize: '13.5px', fontWeight: 700, color: '#1E1B4B' }}>{s.title}</span>
+                                        <span style={{ display: 'block', fontSize: '12.5px', color: '#475569', marginTop: '2px', lineHeight: 1.45 }}>{s.text}</span>
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#64748B', marginTop: '10px' }}>
+                            {L.course} Changes: when a {L.studentLower} moves to another {L.courseLower}, review the unused fee there and set up the new {L.courseLower}&apos;s fee plan.
+                        </div>
+                    </div>
+                )}
 
                 {collectionNotice && (
                     <div className="cs-card" style={{ padding: '12px 16px', fontSize: '13px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', background: '#F0FDF4', border: '1px solid #BBF7D0', color: '#166534' }}>
@@ -762,10 +828,10 @@ export default function FeesPage() {
                         {/* Student Search & Quick Select */}
                         <div className="cs-card" style={{ padding: '20px' }}>
                             <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text)', marginBottom: '4px' }}>
-                                {L.student} Fee Search &amp; Counter Collection
+                                Collect a payment
                             </div>
                             <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', marginBottom: '14px' }}>
-                                Search {L.studentLower} by name, {L.studentLower} code (e.g. {L.studentIdPrefix}-01), phone, or guardian to view {L.courseLower} enrollments, separate installment schedules, and record offline fee collections.
+                                Search the {L.studentLower} by name, {L.studentLower} code, phone or guardian. Then click <b>Record payment</b> on the installment they are paying; the receipt is ready to print straight after.
                             </div>
 
                             <div style={{ position: 'relative', maxWidth: '600px' }}>
@@ -830,6 +896,59 @@ export default function FeesPage() {
                             </div>
                         </div>
 
+                        {/* Before a student is chosen: the steps, and students who owe money, one click away */}
+                        {!selectedStudent && !loadingBreakdown && (() => {
+                            const owing = new Map<string, { id: string; name: string; amount: number; count: number; days: number }>();
+                            for (const raw of overdueData?.items ?? []) {
+                                const r = raw as unknown as Record<string, unknown>;
+                                const id = String(r.student_id ?? r.studentId ?? '');
+                                if (!id) continue;
+                                const due = String(r.due_date ?? r.dueDate ?? '');
+                                const days = Math.max(Number(r.days_overdue ?? r.daysOverdue ?? 0), daysSince(due));
+                                const cur = owing.get(id) ?? { id, name: String(r.student_name ?? r.studentName ?? ''), amount: 0, count: 0, days: 0 };
+                                cur.amount += Number(r.balance_amount ?? r.balanceAmount ?? 0);
+                                cur.count += 1;
+                                cur.days = Math.max(cur.days, days);
+                                owing.set(id, cur);
+                            }
+                            const list = [...owing.values()].sort((a, b) => b.days - a.days || b.amount - a.amount).slice(0, 8);
+                            return (
+                                <div className="cs-card" style={{ padding: '20px' }}>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: list.length ? '18px' : 0 }}>
+                                        {['Find the ' + L.studentLower, 'Choose the installment', 'Record payment', 'Print the receipt'].map((step, i) => (
+                                            <span key={step} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', borderRadius: '999px', background: '#F1F5F9', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                                                    <span style={{ width: 18, height: 18, borderRadius: '50%', background: '#4F46E5', color: '#fff', fontSize: '11px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{i + 1}</span>
+                                                    {step}
+                                                </span>
+                                                {i < 3 && <ArrowRight size={13} color="#94A3B8" />}
+                                            </span>
+                                        ))}
+                                    </div>
+                                    {list.length > 0 && (
+                                        <>
+                                            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text)', marginBottom: '10px' }}>
+                                                {L.students} with overdue fees <span style={{ fontWeight: 500, color: 'var(--cs-text-muted)' }}>· click to collect</span>
+                                            </div>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '10px' }}>
+                                                {list.map(s => (
+                                                    <button key={s.id} type="button" onClick={() => loadBreakdownForStudent(s.id)}
+                                                        style={{ textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--cs-border)', background: '#fff', cursor: 'pointer' }}>
+                                                        <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: '12px', flexShrink: 0 }}>{initials(s.name)}</div>
+                                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                                            <div style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</div>
+                                                            <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>{s.count} installment{s.count === 1 ? '' : 's'} · {s.days > 0 ? `${s.days} day${s.days === 1 ? '' : 's'} late` : 'due today'}</div>
+                                                        </div>
+                                                        <div style={{ fontSize: '13px', fontWeight: 800, color: '#DC2626', whiteSpace: 'nowrap' }}>{formatMoney(s.amount, currency)}</div>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            );
+                        })()}
+
                         {loadingBreakdown && (
                             <div className="cs-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--cs-text-secondary)' }}>
                                 <Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 8px auto' }} />
@@ -840,7 +959,7 @@ export default function FeesPage() {
                         {/* Selected Student Details Card */}
                         {selectedStudent && studentBreakdown && !loadingBreakdown && (
                             <>
-                                <div className="cs-card" style={{ padding: '20px' }}>
+                                <div id="fee-student-card" className="cs-card" style={{ padding: '20px', scrollMarginTop: '16px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', borderBottom: '1px solid var(--cs-border)', paddingBottom: '16px', marginBottom: '16px' }}>
                                         <div>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -969,6 +1088,7 @@ export default function FeesPage() {
                                                                     });
                                                                     setOfflineAmount(String(c.balanceAmount));
                                                                     setOfflineMethod('Cash');
+                                                                    setCheckoutOpen(false);
                                                                     setOfflineReference('');
                                                                     setRecordError(null);
                                                                 }}
@@ -987,7 +1107,7 @@ export default function FeesPage() {
                                                     )}
                                                     {c.feePlanPending && (
                                                         <div style={{ fontSize: '12.5px', color: '#92400E', marginBottom: '10px' }}>
-                                                            This {L.courseLower} was transferred in. Create its fee plan under <button type="button" className="btn-ghost" style={{ padding: 0, color: 'var(--cs-primary)', fontSize: '12.5px' }} onClick={() => setActiveTab('transfers')}>{L.course} Transfers &amp; Credit</button>.
+                                                            This {L.courseLower} was transferred in. Create its fee plan under <button type="button" className="btn-ghost" style={{ padding: 0, color: 'var(--cs-primary)', fontSize: '12.5px' }} onClick={() => setActiveTab('transfers')}>{L.course} Changes</button>.
                                                         </div>
                                                     )}
                                                     <table className="cs-table" style={{ width: '100%', fontSize: '12.5px' }}>
@@ -1071,6 +1191,7 @@ export default function FeesPage() {
                                                                                             });
                                                                                             setOfflineAmount(String(payable));
                                                                                             setOfflineMethod('Cash');
+                                                                    setCheckoutOpen(false);
                                                                                             setOfflineReference('');
                                                                                             setRecordError(null);
                                                                                         }}
@@ -1749,7 +1870,7 @@ export default function FeesPage() {
                                     paid_amount: Number(r.paid_amount ?? r.paidAmount ?? 0),
                                     balance_amount: Number(r.balance_amount ?? r.balanceAmount ?? 0),
                                     due_date: String(r.due_date ?? r.dueDate ?? ''),
-                                    days_overdue: Number(r.days_overdue ?? r.daysOverdue ?? 0),
+                                    days_overdue: Math.max(Number(r.days_overdue ?? r.daysOverdue ?? 0), daysSince(String(r.due_date ?? r.dueDate ?? ''))),
                                     overdue_status: (r.overdue_status ?? r.overdueStatus ?? 'overdue') as OverdueItem['overdue_status'],
                                     status: String(r.status ?? ''),
                                     waived_reason: (r.waived_reason ?? r.waivedReason) as string | null | undefined,
@@ -1782,32 +1903,32 @@ export default function FeesPage() {
                                             <div style={{ fontSize: '24px', fontWeight: 800, color: '#EF4444', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
                                                 {formatMoney(totalOverdue, currency)}
                                             </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Total Overdue Amount</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Across {overdueList.length} overdue invoice(s)</div>
+                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Total overdue</div>
+                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Across {overdueList.length} unpaid installment{overdueList.length === 1 ? '' : 's'}</div>
                                         </div>
 
                                         <div className="cs-card" style={{ padding: '20px' }}>
                                             <div style={{ fontSize: '24px', fontWeight: 800, color: '#6C63FF', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
                                                 {overdueList.length}
                                             </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Overdue Invoices</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Requiring follow-up or collection</div>
+                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Installments to follow up</div>
+                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Past their due date and not fully paid</div>
                                         </div>
 
                                         <div className="cs-card" style={{ padding: '20px' }}>
                                             <div style={{ fontSize: '24px', fontWeight: 800, color: '#F59E0B', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
                                                 {formatMoney(totalLateFees, currency)}
                                             </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Assessed Late Fees</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Applied past grace periods</div>
+                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Late fees added</div>
+                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Added after the grace days</div>
                                         </div>
 
                                         <div className="cs-card" style={{ padding: '20px' }}>
                                             <div style={{ fontSize: '24px', fontWeight: 800, color: '#10B981', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
                                                 {inGraceCount}
                                             </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>In Grace Period</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>{waivedCount} late fee(s) waived</div>
+                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>In grace period</div>
+                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>No late fee yet · {waivedCount} waived</div>
                                         </div>
                                     </div>
 
@@ -1847,7 +1968,7 @@ export default function FeesPage() {
                                                         value={selectedCourse}
                                                         onChange={e => setSelectedCourse(e.target.value)}
                                                     >
-                                                        <option value="">All Courses</option>
+                                                        <option value="">All {L.courses}</option>
                                                         {courses.map(c => (
                                                             <option key={c.courseId} value={c.courseId}>{c.title}</option>
                                                         ))}
@@ -1890,11 +2011,12 @@ export default function FeesPage() {
                                                     type="button"
                                                     className="btn-secondary"
                                                     onClick={handleRecalculate}
+                                                    title="Recounts days overdue and adds late fees where the grace days have passed"
                                                     disabled={recalculating}
                                                     style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', padding: '6px 14px' }}
                                                 >
                                                     <RefreshCw size={13} className={recalculating ? 'spin' : ''} />
-                                                    {recalculating ? 'Recalculating...' : 'Recalculate Late Fees'}
+                                                    {recalculating ? 'Updating…' : 'Update late fees'}
                                                 </button>
                                             )}
                                         </div>
@@ -1961,10 +2083,10 @@ export default function FeesPage() {
                                                                     <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                                                         {inv.days_overdue > 0 ? (
                                                                             <span style={{ fontWeight: 700, color: '#EF4444', fontSize: '12px' }}>
-                                                                                {inv.days_overdue} days
+                                                                                {inv.days_overdue} day{inv.days_overdue === 1 ? '' : 's'}
                                                                             </span>
                                                                         ) : (
-                                                                            <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>0 days</span>
+                                                                            <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>Due today</span>
                                                                         )}
                                                                     </td>
                                                                     <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 600, whiteSpace: 'nowrap' }}>
@@ -1999,6 +2121,15 @@ export default function FeesPage() {
                                                                     </td>
                                                                     {canEdit && (
                                                                         <td style={{ padding: '10px 14px 10px 8px', textAlign: 'right', verticalAlign: 'middle' }}>
+                                                                            <button
+                                                                                type="button"
+                                                                                className="btn-primary"
+                                                                                onClick={() => { setActiveTab('collection'); loadBreakdownForStudent(inv.student_id); }}
+                                                                                title={`Open ${inv.student_name}'s fees to record a payment`}
+                                                                                style={{ fontSize: '11.5px', padding: '5px 12px', marginBottom: hasLateFee ? '6px' : 0 }}
+                                                                            >
+                                                                                Collect
+                                                                            </button>
                                                                             {hasLateFee && (
                                                                                 <button
                                                                                     type="button"
@@ -2818,13 +2949,13 @@ export default function FeesPage() {
                                 <span style={{ fontWeight: 600, color: '#0F172A' }}>{selectedStudent.fullName} ({selectedStudent.enrollmentNumber})</span>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                <span style={{ color: '#64748B' }}>Course:</span>
+                                <span style={{ color: '#64748B' }}>{L.course}:</span>
                                 <span style={{ fontWeight: 600, color: '#0F172A' }}>{recordingModal.courseTitle}</span>
                             </div>
                             {recordingModal.installmentDesignation && (
                                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                                     <span style={{ color: '#64748B' }}>Installment:</span>
-                                    <span style={{ color: '#334155' }}>{recordingModal.installmentDesignation}</span>
+                                    <span style={{ color: '#334155' }}>{docDesignation(recordingModal.installmentDesignation, L)}</span>
                                 </div>
                             )}
                             <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #E2E8F0', paddingTop: '6px', marginTop: '2px', fontWeight: 700 }}>
@@ -2878,6 +3009,12 @@ export default function FeesPage() {
                                     <option value="UPI">UPI / QR</option>
                                     <option value="Bank Transfer">Bank Transfer / NEFT</option>
                                     <option value="Cheque">Cheque / Demand Draft</option>
+                                    {RAZORPAY_TEST_ENABLED && (
+                                        <optgroup label="Online: Razorpay (test mode)">
+                                            <option value="Razorpay">Razorpay (UPI / Card / Netbanking)</option>
+                                            <option value="Razorpay AutoPay">Razorpay AutoPay (e-mandate)</option>
+                                        </optgroup>
+                                    )}
                                 </select>
                             </div>
                             <div>
@@ -2888,13 +3025,26 @@ export default function FeesPage() {
                                     type="date"
                                     className="cs-input"
                                     style={{ width: '100%' }}
-                                    value={offlineDate}
+                                    value={ONLINE_METHODS.includes(offlineMethod) ? localToday() : offlineDate}
                                     onChange={(e) => setOfflineDate(e.target.value)}
+                                    disabled={ONLINE_METHODS.includes(offlineMethod)}
+                                    title={ONLINE_METHODS.includes(offlineMethod) ? 'Online payments are dated when they are paid' : undefined}
                                     required
                                 />
                             </div>
                         </div>
 
+                        {ONLINE_METHODS.includes(offlineMethod) ? (
+                            <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '8px', padding: '10px 12px', fontSize: '12.5px', color: '#1E3A8A', lineHeight: 1.5 }}>
+                                <div style={{ fontWeight: 700, marginBottom: '2px' }}>
+                                    {offlineMethod === 'Razorpay AutoPay' ? 'AutoPay: approve a mandate, then pay' : 'Pay online with Razorpay'}
+                                    <span style={{ marginLeft: '8px', background: '#F59E0B', color: '#1F2937', fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px' }}>TEST MODE</span>
+                                </div>
+                                {offlineMethod === 'Razorpay AutoPay'
+                                    ? 'The checkout asks the payer to approve an AutoPay mandate for this fee, then takes this payment. The mandate and payment ids are saved with the receipt. In test mode later installments are not charged automatically.'
+                                    : 'The checkout opens for UPI, card or netbanking. When it succeeds, the payment is recorded and the receipt is issued. No real money is charged in test mode.'}
+                            </div>
+                        ) : (
                         <div>
                             <label className="cs-label" style={{ display: 'block', marginBottom: '4px' }}>
                                 Transaction Reference / Cheque No / UPI Ref (optional)
@@ -2908,6 +3058,7 @@ export default function FeesPage() {
                                 onChange={(e) => setOfflineReference(e.target.value)}
                             />
                         </div>
+                        )}
 
                         <div style={{ fontSize: '12px', color: '#64748B', background: '#F1F5F9', padding: '8px 12px', borderRadius: '6px' }}>
                             Received by: <b>{session?.user?.fullName || session?.user?.email || 'Authorized Finance Staff'}</b>
@@ -2935,11 +3086,24 @@ export default function FeesPage() {
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                             >
                                 {recordingBusy && <Loader2 size={13} className="animate-spin" />}
-                                Record Payment & Issue Receipt
+                                {offlineMethod === 'Razorpay AutoPay' ? 'Set up AutoPay & Pay' : offlineMethod === 'Razorpay' ? 'Pay with Razorpay' : 'Record Payment & Issue Receipt'}
                             </button>
                         </div>
                     </form>
                 </Modal>
+            )}
+
+            {checkoutOpen && recordingModal && selectedStudent && (
+                <RazorpayTestCheckout
+                    amount={Number(offlineAmount)}
+                    currency={currency}
+                    academyName={session?.session?.tenantName ?? 'Academy'}
+                    payerName={selectedStudent.fullName}
+                    description={`${recordingModal.courseTitle}${recordingModal.installmentDesignation ? ` · ${docDesignation(recordingModal.installmentDesignation, L)}` : ''}`}
+                    autopay={offlineMethod === 'Razorpay AutoPay'}
+                    onSuccess={gw => void recordPayment(gw)}
+                    onClose={() => setCheckoutOpen(false)}
+                />
             )}
 
             {/* Official Generated Receipt Modal */}
@@ -3029,7 +3193,7 @@ export default function FeesPage() {
                                 type="button"
                                 className="btn-primary"
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                onClick={() => printHtml(courseInvoiceHtml(viewingFinalCourseInvoice.course, documentContext()))}
+                                onClick={() => printHtml(courseInvoiceHtml(viewingFinalCourseInvoice.course, documentContext(), L))}
                             >
                                 <Printer size={14} /> Print / Save as PDF
                             </button>
@@ -3060,7 +3224,7 @@ export default function FeesPage() {
                                 type="button"
                                 className="btn-primary"
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                onClick={() => printHtml(installmentInvoiceHtml(viewingInstallmentInvoice.inst, viewingInstallmentInvoice.course, documentContext()))}
+                                onClick={() => printHtml(installmentInvoiceHtml(viewingInstallmentInvoice.inst, viewingInstallmentInvoice.course, documentContext(), L))}
                             >
                                 <Printer size={14} /> Print / Save as PDF
                             </button>

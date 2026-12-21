@@ -36,6 +36,8 @@ interface ApiStudent {
     branchName?: string | null;
     courseId?: string | null;
     courseName?: string | null;
+    /** Titles of the courses the student is enrolled in (what GET /students returns) */
+    courses?: string | null;
     guardianPhone?: string | null;
 }
 
@@ -163,16 +165,28 @@ export default function WelcomeKitsPage() {
     }, [items]);
 
     const studentOptions: IssueKitStudentOption[] = useMemo(() => {
-        return (studentsRes?.students ?? []).map(s => ({
-            studentId: s.studentId,
-            fullName: `${s.firstName} ${s.lastName}`.trim(),
-            guardianPhone: s.guardianPhone ?? s.phone ?? undefined,
-            programId: s.courseId ?? undefined,
-            programName: s.courseName ?? undefined,
-            branchId: s.branchId ?? branches[0]?.branchId,
-            branchName: s.branchName ?? branches[0]?.name,
-        }));
-    }, [studentsRes?.students, branches]);
+        return (studentsRes?.students ?? []).map(s => {
+            // The students list gives the enrolled course titles; find the course itself for template matching
+            const programName = s.courseName || s.courses?.trim() || undefined;
+            const branchId = s.branchId ?? branches[0]?.branchId;
+            const course = s.courseId ? null : (courses ?? []).find(c => c.title === programName && courseMatchesBranch(c, branchId ?? ''))
+                ?? (courses ?? []).find(c => c.title === programName);
+            return {
+                studentId: s.studentId,
+                fullName: `${s.firstName} ${s.lastName}`.trim(),
+                enrollmentNumber: (s as { enrollmentNumber?: string }).enrollmentNumber,
+                guardianPhone: s.guardianPhone ?? s.phone ?? undefined,
+                programId: s.courseId ?? course?.courseId ?? undefined,
+                programName,
+                branchId,
+                branchName: s.branchName ?? branches[0]?.name,
+            };
+        });
+    }, [studentsRes?.students, branches, courses]);
+    const programByStudent = useMemo(
+        () => new Map(studentOptions.map(s => [s.studentId, s.programName])),
+        [studentOptions]
+    );
 
     const isScopedCoachOrStaff = session?.session.role === 'Instructor' || session?.session.role === 'Staff';
 
@@ -652,7 +666,7 @@ export default function WelcomeKitsPage() {
                                         ) : notAssignedStudents.map(st => (
                                             <tr key={st.studentId}>
                                                 <td className="font-semibold text-xs">{st.fullName}</td>
-                                                <td className="text-xs text-slate-600">{st.programName || 'General'}</td>
+                                                <td className="text-xs text-slate-600">{st.programName || '—'}</td>
                                                 <td className="text-xs text-slate-600">{st.branchName || 'Main Campus'}</td>
                                                 <td><span className="inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-600 border-slate-200">Not Assigned</span></td>
                                                 <td style={{ textAlign: 'right' }}>
@@ -700,7 +714,7 @@ export default function WelcomeKitsPage() {
                                                 return (
                                                     <tr key={d.id}>
                                                         <td className="font-semibold text-xs text-slate-900" style={{ padding: '10px 8px 10px 14px' }}>{d.studentName}</td>
-                                                        <td className="text-xs text-slate-600" style={{ padding: '10px 8px' }}>{d.programName || 'General'}</td>
+                                                        <td className="text-xs text-slate-600" style={{ padding: '10px 8px' }}>{d.programName || programByStudent.get(d.studentId) || '—'}</td>
                                                         <td className="text-xs text-slate-600" style={{ padding: '10px 8px' }}>{d.branchName || d.branchId}</td>
                                                         <td className="text-xs font-medium text-slate-800" style={{ padding: '10px 8px' }}>{d.templateName}</td>
                                                         <td style={{ padding: '10px 8px' }}>
