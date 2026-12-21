@@ -7,6 +7,7 @@ import { StaffAccessNotice } from '@/components/StaffAccess';
 import { WorkspaceProvider } from '@/lib/workspace';
 import { CategoryProvider } from '@/academy-categories/CategoryContext';
 import DashboardOfflineWarmup from '@/components/DashboardOfflineWarmup';
+import RoutePermissionGuard from '@/components/RoutePermissionGuard';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
     return (
@@ -23,7 +24,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <StaffAccessNotice />
                         {/* Pages read the current date/time, so they render at request time */}
                         <Suspense fallback={<div style={{ padding: '20px' }}><PageState error={null} /></div>}>
-                            {children}
+                            <RoutePermissionGuard>{children}</RoutePermissionGuard>
                         </Suspense>
                     </main>
                 </div>

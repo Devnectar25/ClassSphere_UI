@@ -263,7 +263,7 @@ export const TUITION_LABELS: CategoryLabels = {
     testsMarksSavedToast: 'Marks saved. Totals, grades and ranks are updated.',
 
     feesPageTitle: 'Dues',
-    feesPageSubtitle: 'Fee structures, installment plans and concessions',
+    feesPageSubtitle: 'Collect fees, follow up on overdue payments and set up fee plans',
     invoicesPageTitle: 'Invoice',
     invoicesPageSubtitle: 'Track student invoices, due dates and overdue balances',
     paymentsPageTitle: 'Payments',
@@ -365,7 +365,7 @@ function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
 
         dashActiveStudents: `Active ${spec.students}`,
         dashClassesToday: `${spec.sessions} Today`,
-        dashScheduledBatchSessions: `Scheduled ${batchLower} ${sessionsLower}`,
+        dashScheduledBatchSessions: `Scheduled ${sessionsLower}`,
         dashBatchCapacity: `${spec.batch} Capacity`,
         dashNewStudentsThisMonth: `New ${studentsLower} this month`,
 
@@ -419,7 +419,7 @@ function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
         testsMarksSavedToast: `${spec.marks} saved and rankings updated.`,
 
         feesPageTitle: 'Dues',
-        feesPageSubtitle: `${spec.tuitionFee} structures, installment plans and concessions`,
+        feesPageSubtitle: `Collect ${spec.tuitionFee.toLowerCase()}s, follow up on overdue payments and set up fee plans`,
         invoicesPageTitle: 'Invoice',
         invoicesPageSubtitle: `Track ${studentLower} invoices, due dates and overdue balances`,
         paymentsPageTitle: 'Payments',

@@ -253,6 +253,7 @@ export function DashboardHeader() {
                 width: '100%',
                 minHeight: '89px',
                 height: '89px',
+                overflow: 'visible', // the account and notification menus open below the bar; long names truncate themselves
                 gap: '16px',
                 position: 'relative',
                 display: 'flex',
@@ -276,6 +277,7 @@ export function DashboardHeader() {
                 {/* Academy Logo & Name */}
                 <div className="cs-dashboard-brand" style={{
                     display: 'flex', alignItems: 'center', gap: '22px', minWidth: 0, flex: 1,
+                    height: '88px', clipPath: 'inset(0 -100vw)', // keeps a tall logo inside the bar
                 }}>
                     {workspace?.organization.branding.logoUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element -- tenant logo is a data URL
@@ -283,17 +285,20 @@ export function DashboardHeader() {
                             src={workspace.organization.branding.logoUrl}
                             alt={workspace?.organization.name || 'Academy logo'}
                             style={{
-                                height: 84,
+                                height: 79.65, // shown at 1.2x: about 95.6px
                                 width: 'auto',
-                                maxWidth: 240,
+                                maxWidth: 254,
                                 objectFit: 'contain',
+                                transform: 'scale(1.2)',
+                                transformOrigin: 'left center',
+                                marginRight: '12px',
                                 flexShrink: 0,
                             }}
                         />
                     ) : (
                         <div style={{
-                            width: 60,
-                            height: 60,
+                            width: 58,
+                            height: 58,
                             borderRadius: '14px',
                             flexShrink: 0,
                             background: 'linear-gradient(135deg, #4F46E5, #06B6D4)',

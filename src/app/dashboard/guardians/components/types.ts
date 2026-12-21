@@ -41,7 +41,12 @@ export interface UIGuardian extends RawGuardian {
 export interface GuardianCredentials {
     name: string;
     email: string;
-    password: string;
+    /** null when the parent keeps the password of an existing ClassSphere sign-in */
+    password: string | null;
+    /** The sign-in is also used elsewhere, so this academy cannot reset its password */
+    existingAccount?: boolean;
+    /** Shown after "Reset password" rather than after an invite */
+    reset?: boolean;
 }
 
 export interface StatFilterConfig {

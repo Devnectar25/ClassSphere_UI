@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import Topbar from '@/components/Topbar';
-import { Construction, ArrowUpRight } from 'lucide-react';
+import { Construction, ArrowUpRight, ShieldOff } from 'lucide-react';
 import { useAcademyCategory } from '../CategoryContext';
 import { useWorkspace } from '@/lib/workspace';
+import { useSession } from '@/lib/session';
 import Memberships from '../modules/Memberships';
 import TeamsMatches from '../modules/TeamsMatches';
 import Facilities from '../modules/Facilities';
@@ -67,6 +68,25 @@ function NotConnectedSection({ label }: { label: string }) {
     );
 }
 
+/** Shown when a module of another academy type is opened by URL (e.g. Belt Grading in a Sports academy). */
+function NotInCategorySection({ label }: { label: string }) {
+    const { config } = useAcademyCategory();
+    return (
+        <div className="cs-card p-10 flex flex-col items-center text-center gap-3">
+            <div className="h-12 w-12 rounded-2xl flex items-center justify-center" style={{ backgroundColor: config.accentSoft, color: config.accentColor }}>
+                <ShieldOff size={22} />
+            </div>
+            <div className="text-base font-extrabold text-slate-900">This module isn&apos;t part of your academy type</div>
+            <p className="text-sm text-slate-500 max-w-md">
+                {label} is not available for a {config.subtitle}. Use the sidebar to open the modules that are set up for your academy.
+            </p>
+            <Link href="/dashboard" className="text-xs font-bold inline-flex items-center gap-1" style={{ color: config.accentColor }}>
+                Back to Dashboard <ArrowUpRight size={13} />
+            </Link>
+        </div>
+    );
+}
+
 /** Sidebar sections served by the shared category modules, by the kind of record they hold. */
 const EVENT_SECTIONS: Record<string, EventKind> = {
     tournaments: 'tournament', performances: 'performance', recitals: 'recital', exhibitions: 'exhibition',
@@ -93,7 +113,15 @@ function SectionBody({ section, label }: { section: string; label: string }) {
 export default function CategorySectionPage({ section }: { section: string }) {
     const { config } = useAcademyCategory();
     const { workspace } = useWorkspace();
-    const navItem = config.sidebar.flatMap(g => g.items).find(i => i.section === section);
+    const session = useSession();
+    const route = `/dashboard/${section}`;
+    const navItems = config.sidebar.flatMap(g => g.items);
+    const navItem = navItems.find(i => i.route === route) ?? navItems.find(i => i.section === section);
+    // Only the modules in this academy type's sidebar may open; others (reached by URL) get a notice.
+    const allowed = navItems.some(i => i.route === route);
+    // Until the academy type is known the category falls back to tuition, so wait rather than flash the notice.
+    const typeKnown = Boolean(workspace?.organization?.academyType
+        ?? session?.memberships.find(m => m.tenantId === session.session.tenantId)?.academyType);
     const pageTitle = navItem?.label || section.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     const academyName = workspace?.organization?.name || config.subtitle;
 
@@ -101,7 +129,11 @@ export default function CategorySectionPage({ section }: { section: string }) {
         <>
             <Topbar title={pageTitle} subtitle={`${config.subtitle} — ${academyName}`} />
             <div className="page-body space-y-5">
-                <SectionBody section={section} label={pageTitle} />
+                {allowed
+                    ? <SectionBody section={section} label={pageTitle} />
+                    : typeKnown
+                        ? <NotInCategorySection label={pageTitle} />
+                        : <div className="cs-card p-10 text-center text-sm text-slate-500">Loading…</div>}
             </div>
         </>
     );

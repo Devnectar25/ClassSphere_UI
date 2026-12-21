@@ -7,6 +7,7 @@ import SiteFooter from '@/components/SiteFooter';
 import PublicNav from '@/components/PublicNav';
 
 const CONTACT_EMAIL = 'contact@classsphere.com';
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:4000/api/v1';
 const INDIGO = '#4F46E5';
 
 /** Lines shown in the image's chat bubble — one per real contact topic. */
@@ -90,6 +91,7 @@ export default function ContactPage() {
   const [honeypot, setHoneypot] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [bubbleIndex, setBubbleIndex] = useState(0);
 
   // Cycle the chat bubble on the image (skipped for reduced motion)
@@ -144,9 +146,11 @@ export default function ContactPage() {
     setErrors(e => ({ ...e, [field]: validate(field, tidy, { ...form, [field]: tidy }) }));
   };
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (honeypot) return; // bots fill hidden fields
+    setSendError(null);
 
     const next: Partial<Record<Field, string>> = {};
     for (const f of FIELD_ORDER) next[f] = validate(f, form[f], form);
@@ -160,22 +164,34 @@ export default function ContactPage() {
     }
 
     setSubmitting(true);
-    const topic = form.topic === 'Other' ? form.topicOther.trim() : form.topic;
-    const body = [
-      `Topic: ${topic}`,
-      `Name: ${form.name.trim()}`,
-      `Email: ${form.email.trim().toLowerCase()}`,
-      form.phone ? `Mobile: ${form.phone}` : null,
-      `Academy: ${form.academy.trim()}`,
-      '',
-      form.message.trim(),
-    ].filter(line => line !== null).join('\n');
-    const href = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`[ClassSphere] ${topic}`)}&body=${encodeURIComponent(body)}`;
-    window.location.href = href;
-    setTimeout(() => { setSubmitting(false); setSent(true); }, 400);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(`${API_BASE}/contact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          name: form.name.trim(), email: form.email.trim().toLowerCase(), phone: form.phone, academy: form.academy.trim(),
+          topic: form.topic, topicOther: form.topicOther.trim(), message: form.message.trim(), website: honeypot,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.detail || 'We could not send your message. Please try again.');
+      setSent(true);
+    } catch (err) {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setSendError(offline ? "You're offline. Connect to the internet and try again."
+        : (err as Error).name === 'AbortError' ? 'Sending took too long. Please try again.'
+        : err instanceof TypeError ? 'We could not reach the server. Please try again in a moment.'
+        : (err as Error).message);
+    } finally {
+      clearTimeout(timer);
+      setSubmitting(false);
+    }
   };
 
-  const reset = () => { setForm(EMPTY); setErrors({}); setTouched({}); setSent(false); };
+  const reset = () => { setForm(EMPTY); setErrors({}); setTouched({}); setSent(false); setSendError(null); };
 
   const errorCount = FIELD_ORDER.filter(f => touched[f] && errors[f]).length;
 
@@ -333,17 +349,16 @@ export default function ContactPage() {
                   <div className="cs-contact-pop" style={{ width: 60, height: 60, borderRadius: '50%', background: '#ECFDF5', border: '1px solid #A7F3D0', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
                     <CheckCircle2 size={30} color="#10B981" />
                   </div>
-                  <h2 style={{ fontSize: '22px', fontWeight: 800, letterSpacing: '-0.02em', margin: '0 0 8px' }}>Your message is ready to send</h2>
+                  <h2 style={{ fontSize: '22px', fontWeight: 800, letterSpacing: '-0.02em', margin: '0 0 8px' }}>Thanks, your message has been sent</h2>
                   <p style={{ fontSize: '14px', color: '#64748B', lineHeight: 1.6, margin: '0 auto 22px', maxWidth: '380px' }}>
-                    We opened your email app with your message to <strong style={{ color: '#0F172A' }}>{CONTACT_EMAIL}</strong>. Press send there to reach us.
-                    If nothing opened, email us directly at that address.
+                    Our team will reply to <strong style={{ color: '#0F172A' }}>{form.email}</strong>.
                   </p>
                   <button type="button" onClick={reset} className="btn-secondary" style={{ height: '44px', borderRadius: '12px', padding: '0 20px', fontWeight: 600 }}>
                     Write another message
                   </button>
                 </div>
               ) : (
-                <form onSubmit={submit} noValidate>
+                <form onSubmit={e => void submit(e)} noValidate>
                   <h2 style={{ fontSize: '20px', fontWeight: 800, letterSpacing: '-0.02em', margin: '0 0 4px' }}>Send us a message</h2>
                   <p style={{ fontSize: '13.5px', color: '#64748B', margin: '0 0 20px' }}>Fields marked <span style={{ color: '#EF4444' }}>*</span> are required.</p>
 
@@ -465,11 +480,14 @@ export default function ContactPage() {
                   </div>
 
                   <button type="submit" disabled={submitting} className="btn-primary" style={{ width: '100%', marginTop: '20px', height: '48px', borderRadius: '12px', justifyContent: 'center', fontSize: '15px', fontWeight: 700, boxShadow: '0 10px 22px -10px rgba(79,70,229,0.55)' }}>
-                    {submitting ? 'Opening your email app…' : <>Send Message <Send size={16} /></>}
+                    {submitting ? 'Sending…' : <>Send Message <Send size={16} /></>}
                   </button>
-                  <p style={{ fontSize: '12px', color: '#94A3B8', textAlign: 'center', margin: '10px 0 0' }}>
-                    Sending opens your email app with this message addressed to {CONTACT_EMAIL}.
-                  </p>
+                  {sendError && (
+                    <div role="alert" style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', marginTop: '12px', padding: '10px 12px', borderRadius: '10px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#B91C1C', fontSize: '13px', lineHeight: 1.5 }}>
+                      <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                      <span>{sendError}</span>
+                    </div>
+                  )}
                 </form>
               )}
             </div>

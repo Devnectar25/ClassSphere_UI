@@ -2,6 +2,7 @@
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
+import BehindDialog from '@/components/BehindDialog';
 import BadgeList from '@/components/BadgeList';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import { useState, useRef, useEffect, useMemo } from 'react';
@@ -232,16 +233,19 @@ function filterCourses<T extends CourseOption>(courses: T[] | null, batches: Bat
         if (c.isActive === false) return false;
         if (!branchId) return true;
         if (c.branchId) return c.branchId === branchId;
-        const courseBatches = (batches || []).filter(b => b.status !== 'inactive' && b.courseId === c.courseId);
+        const courseBatches = (batches || []).filter(b => ENROLLABLE(b.status) && b.courseId === c.courseId);
         return courseBatches.length === 0 || courseBatches.some(b => !b.branchId || b.branchId === branchId);
     });
 }
+
+/** Batches that can still take new students (the API refuses completed or inactive ones). */
+const ENROLLABLE = (status?: string | null) => status !== 'inactive' && status !== 'completed' && status !== 'cancelled';
 
 function filterBatches<T extends BatchOption>(batches: T[] | null, branchId: string | null | undefined, courseId: string, keepId?: string): T[] {
     return (batches || []).filter(b => {
         if (!courseId || b.courseId !== courseId) return false;
         if (keepId && b.batchId === keepId) return true;
-        return b.status !== 'inactive' && (!branchId || !b.branchId || b.branchId === branchId);
+        return ENROLLABLE(b.status) && (!branchId || !b.branchId || b.branchId === branchId);
     });
 }
 
@@ -310,7 +314,7 @@ export default function StudentsPage() {
         initialPaymentMethod: 'Cash',
         initialPaymentReference: '',
     });
-    const [createdCredentials, setCreatedCredentials] = useState<{ name: string; email: string; password?: string } | null>(null);
+    const [createdCredentials, setCreatedCredentials] = useState<{ name: string; email: string; password?: string | null; existingAccount?: boolean } | null>(null);
     const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     // Guardian OTP Verification state
@@ -412,7 +416,7 @@ export default function StudentsPage() {
                 return '';
             case 'enrollmentNumber':
                 if (val && !/^[a-zA-Z0-9_-]{2,30}$/.test(val)) {
-                    return 'Student ID must be 2 to 30 alphanumeric characters (e.g. STUD-01).';
+                    return 'Student ID must be 2 to 30 letters, digits, hyphens or underscores (e.g. ID-01).';
                 }
                 return '';
             case 'email':
@@ -1414,7 +1418,7 @@ export default function StudentsPage() {
             const formattedPhone = form.phone ? `${selectedCountry.dialCode} ${form.phone}`.trim() : undefined;
             const formattedGuardianPhone = guardianForm.phone ? `${guardianCountry.dialCode} ${guardianForm.phone}`.trim() : undefined;
 
-            const res = await api<{ studentId: string; enrollmentNumber: string; credentials?: { name: string; email: string; password?: string } }>('/students', {
+            const res = await api<{ studentId: string; enrollmentNumber: string; credentials?: { name: string; email: string; password: string | null; existingAccount?: boolean } }>('/students', {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
@@ -1477,7 +1481,7 @@ export default function StudentsPage() {
 
             closeAddModal();
             reload();
-            if (res?.credentials?.password) {
+            if (res?.credentials?.email) {
                 setCreatedCredentials(res.credentials);
             }
             setActionBanner({ type: 'success', text: `${L.student} ${snapshotForm.firstName} ${snapshotForm.lastName} registered successfully with fee plan.` });
@@ -1727,6 +1731,7 @@ export default function StudentsPage() {
     return (
         <>
             <Topbar title={L.studentsPageTitle} subtitle={L.studentsPageSubtitle} />
+            <BehindDialog paused={showAdd || editingStudent !== null || viewingStudent !== null} render={() => (
             <div className="page-body" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
 
                 {/* Quick stats */}
@@ -2605,6 +2610,7 @@ export default function StudentsPage() {
                     )}
                 </div>
             </div>
+            )} />
 
             {/* {L.studentsCreateButton} Modal (3-Step Registration) */}
             {showAdd && (
@@ -5944,7 +5950,7 @@ function CredentialsDialog({
     credentials,
     onClose,
 }: {
-    credentials: { name: string; email: string; password?: string };
+    credentials: { name: string; email: string; password?: string | null; existingAccount?: boolean };
     onClose: () => void;
 }) {
     const [copied, setCopied] = useState(false);
@@ -5954,7 +5960,6 @@ function CredentialsDialog({
     const { workspace } = useWorkspace();
     const academy = workspace?.organization.name ?? 'our academy';
     const portalUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
-    const subject = `Your ${academy} Parent Portal Login Credentials`;
     const text = [
         `Dear ${credentials.name},`,
         '',
@@ -5964,14 +5969,12 @@ function CredentialsDialog({
         '--- Login Details ---',
         `Portal URL : ${portalUrl}`,
         `Email      : ${credentials.email}`,
-        `Password   : ${credentials.password ?? ''}`,
-        '',
-        'Note: Please change your temporary password after your first sign-in.',
+        credentials.password ? `Password   : ${credentials.password}` : 'Password   : use your existing ClassSphere password',
+        ...(credentials.password ? ['', 'Note: Please change your temporary password after your first sign-in.'] : []),
         '',
         `Warm regards,`,
         `${academy}`,
     ].join('\n');
-    const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(credentials.email)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
 
     const copy = async () => {
         try {
@@ -6009,7 +6012,7 @@ function CredentialsDialog({
         <Modal title="Parent Portal Login Credentials" onClose={onClose}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
-                    Share these details with {credentials.name}. The password is shown only once.
+                    {credentials.password ? <>Share these details with {credentials.name}. The password is shown only once.</> : 'This parent already has a ClassSphere sign-in, so their password was not changed. They sign in with their existing password.'}
                 </div>
                 <div
                     style={{
@@ -6029,7 +6032,7 @@ function CredentialsDialog({
                     <span style={{ fontWeight: 600 }}>{credentials.email}</span>
                     <span style={{ color: 'var(--cs-text-muted)' }}>Password</span>
                     <code style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-primary)' }}>
-                        {credentials.password}
+                        {credentials.password ?? 'Existing password (unchanged)'}
                     </code>
                 </div>
                 {emailSent && (
@@ -6042,19 +6045,15 @@ function CredentialsDialog({
                         {emailError}
                     </div>
                 )}
-                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                <div className="cs-modal-actions" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px', flexWrap: 'wrap' }}>
                     <button type="button" className="btn-secondary" onClick={copy}>
                         {copied ? <Check size={14} color="#10B981" /> : <Copy size={14} />}
                         {copied ? 'Copied' : 'Copy message'}
                     </button>
-                    <a
-                        className="btn-primary"
-                        href={gmailUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        <Send size={14} /> Email to parent
-                    </a>
+                    {/* Sends through the academy's server (POST /guardians/send-credentials); explains when email is not set up */}
+                    <button type="button" className="btn-primary" onClick={sendEmailDirectly} disabled={sendingEmail || emailSent}>
+                        <Send size={14} /> {sendingEmail ? 'Sending…' : emailSent ? 'Email sent' : 'Email to parent'}
+                    </button>
                 </div>
             </div>
         </Modal>

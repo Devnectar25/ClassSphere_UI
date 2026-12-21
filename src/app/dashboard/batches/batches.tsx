@@ -5,11 +5,26 @@ import Link from 'next/link';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import { MapPin, ArrowLeft, X, Filter, Calendar as CalendarIcon, Plus, Trash2, Pencil, Search, Clock, BookOpen, Building2, ChevronLeft, ChevronRight } from 'lucide-react';
+import AssignInstructorModal from '@/components/AssignInstructorModal';
+import { MapPin, ArrowLeft, X, Filter, UserPlus, AlertTriangle, Calendar as CalendarIcon, Plus, Trash2, Pencil, Search, Clock, BookOpen, Building2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { localToday } from '@/lib/installments';
 import { api, useApi, initials } from '@/lib/api';
 import { can, useSession, selectBranch } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+
+/** Academy categories whose sessions include ensembles and rehearsals. */
+const PERFORMANCE_CATEGORIES = ['music', 'dance', 'creative'];
+/** Room / venue examples that fit each academy type (a sports academy has courts and turfs, not Room 101). */
+const ROOM_PLACEHOLDERS: Record<string, string> = {
+    tuition: 'e.g. Room 101',
+    sports: 'e.g. Turf A or Court 2',
+    karate: 'e.g. Dojo Hall 1',
+    dance: 'e.g. Studio 2',
+    music: 'e.g. Music Room 3',
+    creative: 'e.g. Art Studio 1',
+};
 
 interface Schedule {
     weekday: number;
@@ -103,8 +118,13 @@ function BatchesContent() {
 
     const [activeTab, setActiveTab] = useState('batches');
     const { data: batches, error, reload } = useApi<Batch[]>('/batches?branchId=all');
+    // Instructor assignment is separate from creating a batch: filter, remind and assign from here
+    const [instructorFilter, setInstructorFilter] = useState<'all' | 'assigned' | 'unassigned'>('all');
+    const [assigningBatch, setAssigningBatch] = useState<Batch | null>(null);
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; branchId?: string | null; branchName?: string }>>('/courses?branchId=all');
-    const { data: staffList } = useApi<Array<{ userId: string; fullName: string; role: string; branchId?: string | null; branchName?: string | null }>>('/staff');
+    const { data: staffList } = useApi<Array<{ userId: string; fullName: string; role: string; branchId?: string | null; branchName?: string | null }>>(
+        // Only editors need the teacher picker; read-only roles would just get a 403
+        can(session, 'courses.write') ? '/staff' : null);
     const [selectedCourse, setSelectedCourse] = useState<string>('all');
     const [branchFilter, setBranchFilter] = useState<string>(() => {
         if (branchParam && branchParam !== 'all') return branchParam;
@@ -132,8 +152,12 @@ function BatchesContent() {
     const [formError, setFormError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
 
-    const canManage = can(session, 'courses.write') || can(session, 'academics.read');
+    // Add / Edit need courses.write (the API refuses others); read-only roles just view (QA BUG-040)
+    const canManage = can(session, 'courses.write');
     const L = useLabels();
+    const { category } = useAcademyCategory();
+    const showPerformanceTypes = PERFORMANCE_CATEGORIES.includes(category);
+    const roomPlaceholder = ROOM_PLACEHOLDERS[category] ?? 'e.g. Room 101';
 
     // Batches belonging to the selected branch filter (or all batches)
     const branchBatches = useMemo(() => {
@@ -279,7 +303,7 @@ function BatchesContent() {
             batchId: undefined,
             courseId: defaultCourse,
             branchId: defaultBranch,
-            startDate: new Date().toISOString().split('T')[0]
+            startDate: localToday()
         });
         setFormError(null);
         setShowAddBatch(true);
@@ -359,6 +383,10 @@ function BatchesContent() {
         }
     };
 
+    // Assigning a teacher needs courses.write (the API enforces it as well)
+    const canAssignInstructor = can(session, 'courses.write');
+    const unassignedCount = (branchBatches ?? []).filter(b => !b.instructorUserId && !['completed', 'cancelled', 'inactive'].includes(b.status)).length;
+
     const filteredBatches = batches?.filter(b => {
         if (branchFilter !== 'all') {
             const matchesBranch = (b.branchId && b.branchId === branchFilter) ||
@@ -370,6 +398,8 @@ function BatchesContent() {
                 b.courseTitle.toLowerCase() === selectedCourse.toLowerCase();
             if (!matchesCourse) return false;
         }
+        if (instructorFilter === 'assigned' && !b.instructorUserId) return false;
+        if (instructorFilter === 'unassigned' && b.instructorUserId) return false;
         if (!search) return true;
         const q = search.toLowerCase();
         return (
@@ -742,9 +772,32 @@ function BatchesContent() {
                             ))}
                         </select>
                     </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--cs-surface)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '0 12px', height: '38px' }}>
+                        <UserPlus size={13} color="var(--cs-primary)" />
+                        <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>{L.teacher}:</span>
+                        <select
+                            aria-label={`Filter by ${L.teacherLower} assignment`}
+                            value={instructorFilter}
+                            onChange={e => { setInstructorFilter(e.target.value as 'all' | 'assigned' | 'unassigned'); setCurrentPage(1); }}
+                            style={{ background: 'none', border: 'none', outline: 'none', fontSize: '12.5px', fontWeight: 600, color: 'var(--cs-text-primary)', cursor: 'pointer' }}
+                        >
+                            <option value="all">All</option>
+                            <option value="assigned">Assigned</option>
+                            <option value="unassigned">Unassigned</option>
+                        </select>
+                    </div>
                 </div>
             </div>
 
+            {unassignedCount > 0 && instructorFilter !== 'unassigned' && (
+                <div role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', padding: '10px 16px', background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', borderRadius: '10px', marginBottom: '14px', fontSize: '13px' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        <AlertTriangle size={15} />
+                        <span><strong>{unassignedCount}</strong> active {unassignedCount === 1 ? L.batchLower : L.batchesLower} {unassignedCount === 1 ? 'has' : 'have'} no {L.teacherLower} yet. Attendance and tests can still be recorded by admins.</span>
+                    </span>
+                    <button type="button" className="btn-secondary" style={{ padding: '5px 12px', fontSize: '12px' }} onClick={() => { setInstructorFilter('unassigned'); setCurrentPage(1); }}>Show unassigned</button>
+                </div>
+            )}
             {!batches ? <PageState error={error} /> : activeTab === 'batches' ? (
                 <div className="cs-card" style={{ width: '100%', overflow: 'hidden', borderRadius: '16px', border: '1px solid var(--cs-border)', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)' }}>
                     <div style={{ overflowX: 'auto', width: '100%' }}>
@@ -873,9 +926,26 @@ function BatchesContent() {
                                                             <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
                                                                 {b.instructorName}
                                                             </span>
+                                                            {canAssignInstructor && !['completed', 'cancelled', 'inactive'].includes(b.status) && (
+                                                                <button type="button" className="btn-ghost" style={{ padding: '2px 6px', fontSize: '11px' }}
+                                                                    onClick={() => setAssigningBatch(b)} aria-label={`Change ${L.teacherLower} of ${b.name}`}>
+                                                                    Change
+                                                                </button>
+                                                            )}
                                                         </div>
+                                                    ) : ['completed', 'cancelled', 'inactive'].includes(b.status) ? (
+                                                        // A finished batch cannot get a teacher any more: no badge, no Assign button (QA BUG-039)
+                                                        <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>No {L.teacherLower}</span>
                                                     ) : (
-                                                        <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>—</span>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                            <span className="badge badge-warning" title={`No ${L.teacherLower} assigned yet`}>Unassigned {L.teacher}</span>
+                                                            {canAssignInstructor && (
+                                                                <button type="button" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                                                    onClick={() => setAssigningBatch(b)}>
+                                                                    <UserPlus size={12} /> Assign
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     )}
                                                 </td>
 
@@ -1230,6 +1300,9 @@ function BatchesContent() {
             )}
 
             {/* Add Batch Modal */}
+            {assigningBatch && (
+                <AssignInstructorModal batch={assigningBatch} onClose={() => setAssigningBatch(null)} onSaved={reload} />
+            )}
             {showAddBatch && (
                 <Modal title={batchForm.batchId ? `Edit ${L.batch}: ${batchForm.name}` : `Add New ${L.batch}`} onClose={() => setShowAddBatch(false)} maxWidth="700px">
                     <form onSubmit={submitBatch} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -1267,7 +1340,7 @@ function BatchesContent() {
                                 </select>
                                 {courseBranchId && (
                                     <div style={{ fontSize: '11px', marginTop: '3px', color: branchMismatch ? '#B45309' : 'var(--cs-text-muted)' }}>
-                                        {branchMismatch ? `This course belongs to ${courses?.find(c => c.courseId === batchForm.courseId)?.branchName}. Select that branch to move the batch there.` : 'Branch of the selected course.'}
+                                        {branchMismatch ? `This ${L.courseLower} belongs to ${courses?.find(c => c.courseId === batchForm.courseId)?.branchName}. Select that branch to move the ${L.batchLower} there.` : `Branch of the selected ${L.courseLower}.`}
                                     </div>
                                 )}
                             </div>
@@ -1303,7 +1376,7 @@ function BatchesContent() {
                             <input
                                 className="cs-input"
                                 required
-                                placeholder="e.g. Piano Solo Intensive — Studio 4B"
+                                placeholder={`e.g. Morning ${L.batch} A`}
                                 value={batchForm.name}
                                 onChange={e => setBatchForm({ ...batchForm, name: e.target.value })}
                             />
@@ -1317,7 +1390,7 @@ function BatchesContent() {
                                     value={batchForm.instructorUserId}
                                     onChange={e => setBatchForm({ ...batchForm, instructorUserId: e.target.value })}
                                 >
-                                    <option value="">— Assign {L.teacher} —</option>
+                                    <option value="">Unassigned (assign later)</option>
                                     {instructors.map(inst => (
                                         <option key={inst.userId} value={inst.userId}>{inst.fullName} ({inst.role})</option>
                                     ))}
@@ -1327,7 +1400,7 @@ function BatchesContent() {
                                 <label className="cs-label">{L.classroom}</label>
                                 <input
                                     className="cs-input"
-                                    placeholder="e.g. Studio 4B (Steinway Grand)"
+                                    placeholder={roomPlaceholder}
                                     value={batchForm.room}
                                     onChange={e => setBatchForm({ ...batchForm, room: e.target.value })}
                                 />
@@ -1437,7 +1510,7 @@ function BatchesContent() {
                                         </div>
                                         <div>
                                             {(() => {
-                                                const presetTypes = ['Class', 'Intensive', 'Seminar', 'Ensemble', 'Rehearsal'];
+                                                const presetTypes = ['Class', 'Intensive', 'Seminar', 'Ensemble', 'Rehearsal', 'Match Practice'];
                                                 const isOther = !presetTypes.includes(sch.sessionType);
                                                 return (
                                                     <>
@@ -1455,9 +1528,10 @@ function BatchesContent() {
                                                         >
                                                             <option value="Class">{L.session}</option>
                                                             <option value="Intensive">Intensive</option>
-                                                            <option value="Seminar">Seminar</option>
-                                                            <option value="Ensemble">Ensemble</option>
-                                                            <option value="Rehearsal">Rehearsal</option>
+                                                            {(category === 'tuition' || sch.sessionType === 'Seminar') && <option value="Seminar">Seminar</option>}
+                                                            {(category === 'sports' || sch.sessionType === 'Match Practice') && <option value="Match Practice">Match Practice</option>}
+                                                            {(showPerformanceTypes || sch.sessionType === 'Ensemble') && <option value="Ensemble">Ensemble</option>}
+                                                            {(showPerformanceTypes || sch.sessionType === 'Rehearsal') && <option value="Rehearsal">Rehearsal</option>}
                                                             <option value="__other__">Other…</option>
                                                         </select>
                                                         {isOther && (

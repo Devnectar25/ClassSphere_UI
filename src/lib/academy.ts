@@ -131,7 +131,8 @@ export function getDomainKey(rawType?: string | null): string {
     if (lower.includes('tuition') || lower.includes('coach')) return 'Tuition';
     if (lower.includes('music')) return 'Music';
     if (lower.includes('dance')) return 'Dance';
-    if (lower.includes('sport') || lower.includes('fitness') || lower.includes('yoga') || lower.includes('martial')) return 'Sports';
+    // Martial arts share the Sports course catalogue (the UI category is still 'karate', see academy-categories/config.ts)
+    if (lower.includes('sport') || lower.includes('fitness') || lower.includes('yoga') || lower.includes('martial') || lower.includes('karate') || lower.includes('self-defence')) return 'Sports';
     if (lower.includes('art') || lower.includes('craft')) return 'Arts';
     if (lower.includes('test') || lower.includes('prep') || lower.includes('entrance')) return 'Test Prep';
     if (lower.includes('language') || lower.includes('french') || lower.includes('german') || lower.includes('spanish')) return 'Language';

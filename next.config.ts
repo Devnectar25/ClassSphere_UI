@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
     ];
   },
   experimental: {
+    // Pages hold no data themselves (the browser loads it from the API), so an opened page can be reused without a server trip
+    staleTimes: { dynamic: 300 },
     // Signed-in areas render client-side after the session check; validate only segments that opt in
     instantInsights: { validationLevel: "manual-warning" },
   },

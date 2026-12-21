@@ -6,7 +6,7 @@ import {
     Bell, CheckCheck, CheckCircle2, Clock, RefreshCw, AlertCircle,
     ChevronLeft, ChevronRight, ExternalLink
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, NOTIFICATIONS_EVENT, NOTIFICATIONS_READ_EVENT } from '@/lib/api';
 import type { NotificationItem } from '@/components/NotificationCenter';
 
 interface NotificationsApiResponse {
@@ -76,6 +76,20 @@ export default function NotificationsPage() {
         loadNotifications(false);
     }, [loadNotifications]);
 
+    // Stay in step with the bell: new notifications arrived, or items were marked read there
+    useEffect(() => {
+        const refresh = (event: Event) => {
+            if ((event as CustomEvent<{ source?: string }>).detail?.source !== 'page') void loadNotifications(false);
+        };
+        window.addEventListener(NOTIFICATIONS_EVENT, refresh);
+        window.addEventListener(NOTIFICATIONS_READ_EVENT, refresh);
+        return () => {
+            window.removeEventListener(NOTIFICATIONS_EVENT, refresh);
+            window.removeEventListener(NOTIFICATIONS_READ_EVENT, refresh);
+        };
+    }, [loadNotifications]);
+    const announceRead = () => window.dispatchEvent(new CustomEvent(NOTIFICATIONS_READ_EVENT, { detail: { source: 'page' } }));
+
     const markAsRead = async (notificationId: string) => {
         setItems(prev => prev.map(n => n.notificationId === notificationId ? { ...n, isRead: true } : n));
         setUnreadCount(prev => Math.max(0, prev - 1));
@@ -85,6 +99,7 @@ export default function NotificationsPage() {
                 body: JSON.stringify({ action: 'mark_read', notificationId }),
             });
             if (typeof res?.unreadCount === 'number') setUnreadCount(res.unreadCount);
+            announceRead();
         } catch {}
     };
 
@@ -96,6 +111,7 @@ export default function NotificationsPage() {
                 method: 'PATCH',
                 body: JSON.stringify({ action: 'mark_all_read' }),
             });
+            announceRead();
             if (unreadOnly) loadNotifications(false);
         } catch {
             loadNotifications(false);

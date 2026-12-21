@@ -54,13 +54,16 @@ export function StaffAccessFields({
     value = NO_ASSIGNMENTS,
     onChange,
     role = 'Instructor',
-    branchName
+    branchName,
+    showBatches = true,
 }: {
     branchId: string;
     value: StaffAssignments;
     onChange: (value: StaffAssignments) => void;
     role?: string;
     branchName?: string;
+    /** false = courses only (an instructor's eligible courses; their batches are set with Assign batches) */
+    showBatches?: boolean;
 }) {
     const L = useLabels();
     const roleDisplayLower = role === 'Instructor' && L.teacher !== 'Teacher' ? L.teacherLower : role.toLowerCase();
@@ -364,6 +367,11 @@ export function StaffAccessFields({
             </div>
 
             {/* BATCHES SECTION */}
+            {!showBatches ? (
+                <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '8px', padding: '8px 10px' }}>
+                    {L.batches} are not changed here. Use <strong>Assign {L.batchesLower}</strong> in Users &amp; Roles, or <strong>Assign</strong> on a {L.batchLower}. An empty {L.courseLower} list means eligible for every {L.courseLower}.
+                </div>
+            ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '2px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -489,7 +497,7 @@ export function StaffAccessFields({
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px', fontSize: '10.5px', color: 'var(--cs-text-muted)' }}>
                                                 {b.courseTitle && <span style={{ color: '#6C63FF' }}>{b.courseTitle}</span>}
                                                 {!branchId && b.branchName && <span>· {b.branchName}</span>}
-                                                {b.room && <span>· Room: {b.room}</span>}
+                                                {b.room && <span>· {L.classroom}: {b.room}</span>}
                                             </div>
                                         </div>
                                     </div>
@@ -499,6 +507,7 @@ export function StaffAccessFields({
                     </div>
                 )}
             </div>
+            )}
 
             {/* Bottom summary pill */}
             <div style={{
@@ -562,7 +571,7 @@ export function StaffAccessDialog({ member, branches, onClose, onSaved }: {
     };
 
     return (
-        <Modal title={`Assign ${L.courses} & ${L.batches} — ${member.fullName}`} onClose={onClose} maxWidth="660px">
+        <Modal title={member.role === 'Instructor' ? `Eligible ${L.courses} — ${member.fullName}` : `Assign ${L.courses} & ${L.batches} — ${member.fullName}`} onClose={onClose} maxWidth="660px">
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
                     <label className="cs-label" htmlFor="staff-branch">Campus Branch</label>
@@ -593,6 +602,7 @@ export function StaffAccessDialog({ member, branches, onClose, onSaved }: {
                     onChange={setValue}
                     role={member.role || 'Staff'}
                     branchName={activeBranchName}
+                    showBatches={member.role !== 'Instructor'}
                 />
 
                 {error && (

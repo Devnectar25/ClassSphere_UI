@@ -1,13 +1,13 @@
 'use client';
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
     LayoutDashboard, Users, GraduationCap, BookOpen, Calendar,
     CreditCard, Receipt, ClipboardList, Bell, Trophy, BarChart3,
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
     Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
-    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare,
+    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare, Wallet, Banknote,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';
@@ -15,6 +15,7 @@ import { useWorkspace } from '@/lib/workspace';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
+import { routePermission } from '@/lib/route-permissions';
 
 const navGroups = [
     {
@@ -34,6 +35,8 @@ const navGroups = [
         items: [
             { href: '/dashboard/fees', icon: CreditCard, label: 'Dues', permission: 'billing.read' },
             { href: '/dashboard/invoices', icon: Receipt, label: 'Invoice', permission: 'billing.read' },
+            { href: '/dashboard/expenses', icon: Wallet, label: 'Expenses', permission: 'expenses.read' },
+            { href: '/dashboard/salaries', icon: Banknote, label: 'Staff Salaries', permission: 'payroll.read' },
         ]
     },
     {
@@ -42,7 +45,7 @@ const navGroups = [
             { href: '/dashboard/attendance', icon: ClipboardList, label: 'Attendance', permission: 'academics.read' },
             { href: '/dashboard/tests', icon: FileCheck, label: 'Tests & Results', permission: 'academics.read' },
             { href: '/dashboard/notices', icon: Bell, label: 'Notices & Events', permission: 'academics.read' },
-            { href: '/dashboard/advisory-requests', icon: MessageSquare, label: 'Advisory Requests', permission: 'academics.read' },
+            { href: '/dashboard/advisory-requests', icon: MessageSquare, label: 'Parent Requests', permission: 'academics.read' },
             { href: '/dashboard/achievements', icon: Trophy, label: 'Achievements', permission: 'academics.read' },
         ]
     },
@@ -61,6 +64,11 @@ const navGroups = [
         ]
     },
 ];
+
+/** Icons named in academy-categories/config.ts sidebars (category-only modules). */
+const CATEGORY_NAV_ICONS: Record<string, React.ElementType> = {
+    ShieldCheck, Trophy, MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image: ImageIcon, Shield, FileCheck,
+};
 
 /** Event the Topbar's menu button dispatches to open the sidebar drawer on small screens. */
 export const SIDEBAR_TOGGLE_EVENT = 'cs:toggle-sidebar';
@@ -83,7 +91,7 @@ export default function Sidebar() {
     const router = useRouter();
     const session = useSession();
     const { workspace } = useWorkspace();
-    const { category, config } = useAcademyCategory();
+    const { config } = useAcademyCategory();
     const L = useLabels();
     const navLabelMap: Record<string, string> = {
         '/dashboard': L.navDashboard,
@@ -99,7 +107,7 @@ export default function Sidebar() {
         '/dashboard/attendance': L.navAttendance,
         '/dashboard/tests': L.navTests,
         '/dashboard/notices': L.navNotices,
-        '/dashboard/advisory-requests': 'Advisory Requests',
+        '/dashboard/advisory-requests': 'Parent Requests',
         '/dashboard/achievements': L.navAchievements,
         '/dashboard/staff': L.navStaff,
         '/dashboard/reports': L.navReports,
@@ -120,6 +128,19 @@ export default function Sidebar() {
         clearSession();
         router.replace('/login');
     };
+
+    // The academy type's own modules (e.g. Sports: Memberships, Teams & Matches, Facility Booking…), from its config,
+    // placed after the core group. Core routes are listed once, in the fixed groups below.
+    const coreHrefs = new Set(navGroups.flatMap(g => g.items.map(i => i.href)));
+    const categoryGroups = config.sidebar
+        .map(g => ({
+            label: g.label,
+            items: g.items
+                .filter(i => i.route.startsWith('/dashboard/') && !coreHrefs.has(i.route))
+                .map(i => ({ href: i.route, icon: CATEGORY_NAV_ICONS[i.icon] ?? Sparkles, label: i.label, permission: routePermission(i.route) ?? 'academics.read' })),
+        }))
+        .filter(g => g.items.length > 0);
+    const menuGroups = [navGroups[0], ...categoryGroups, ...navGroups.slice(1)];
 
     const academies = session?.memberships.filter(m => m.role !== 'Guardian') ?? [];
     const canSwitchAcademy = session?.session.role !== 'Instructor'
@@ -171,7 +192,7 @@ export default function Sidebar() {
 
                 {/* Nav */}
                 <nav className="no-scrollbar" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 10px' }}>
-                    {navGroups.map(group => {
+                    {menuGroups.map(group => {
                         const items = group.items.filter(item => can(session, item.permission));
                         if (items.length === 0) return null;
                         return (
@@ -189,6 +210,7 @@ export default function Sidebar() {
                                             <div className={`sidebar-link${active ? ' active' : ''}`} style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>
                                                 <item.icon size={18} style={{ flexShrink: 0 }} />
                                                 {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>}
+                                                <LinkPending />
                                             </div>
                                         </Link>
                                     );
@@ -282,3 +304,9 @@ const SIDEBAR_CSS = `
   .cs-sidebar { transition: none !important; }
 }
 `;
+
+/** Shows at once that a menu click registered, until the page opens (styled by .sidebar-link:has(.sidebar-pending)). */
+function LinkPending() {
+    const { pending } = useLinkStatus();
+    return pending ? <span className="sidebar-pending" role="status" aria-label="Opening" /> : null;
+}

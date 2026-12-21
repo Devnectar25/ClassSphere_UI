@@ -4,12 +4,15 @@ import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus, CheckCircle2, Lock, RotateCcw, Pencil } from 'lucide-react';
+import { localToday } from '@/lib/installments';
 import { api, useApi, formatDate } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { TEST_TYPES, gradeClass } from '@/lib/academy';
 import { confirmDialog, errorDialog, successDialog } from '@/lib/dialogs';
 import { useLabels } from '@/academy-categories/labels';
+import { openPrint } from '@/lib/print-theme';
+import { reportCardHtml } from '@/lib/report-card';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface TestSummary {
@@ -329,7 +332,7 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
         batchId: initialTest?.batchId ?? '',
         title: initialTest?.title ?? '',
         testType: initialTest?.testType ?? typeOptions[0],
-        testDate: initialTest?.testDate ? initialTest.testDate.slice(0, 10) : new Date().toISOString().split('T')[0],
+        testDate: initialTest?.testDate ? initialTest.testDate.slice(0, 10) : localToday(),
         startTime: initialTest?.startTime ?? '',
         endTime: initialTest?.endTime ?? '',
     });
@@ -530,13 +533,10 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
 
 const GRADE_SCALE: Array<[number, string]> = [[90, 'A+'], [80, 'A'], [70, 'B+'], [60, 'B'], [50, 'C'], [40, 'D']];
 const gradeFor = (pct: number | null) => pct === null ? null : (GRADE_SCALE.find(([min]) => pct >= min)?.[1] ?? 'F');
-const localToday = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
 
 function MarksSheet({ testId, canEdit, onBack }: { testId: string; canEdit: boolean; onBack: () => void }) {
     const { workspace } = useWorkspace();
+    const L = useLabels();
     const { data: report, error, reload } = useApi<Report>(`/tests/report?testId=${testId}`);
     const [edits, setEdits] = useState<Record<string, { marks: string; absent: boolean }>>({});
     const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -669,27 +669,18 @@ function MarksSheet({ testId, canEdit, onBack }: { testId: string; canEdit: bool
     };
 
     const printReportCard = (student: Report['students'][0]) => {
-        const w = window.open('', '_blank', 'width=760,height=900');
-        if (!w) return;
-        const esc = (v: unknown) => String(v ?? '—').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-        const rows = report.subjects.map(s => {
-            const m = student.marks[s.subjectId];
-            return `<tr><td>${esc(s.name)}</td><td>${m?.absent ? 'Absent' : esc(m?.marks)}</td><td>${esc(s.maxMarks)}</td><td>${esc(m?.grade)}</td><td>${esc(m?.remarks ?? '')}</td></tr>`;
-        }).join('');
-        const logo = workspace?.organization.branding.logoUrl ? `<img src="${esc(workspace.organization.branding.logoUrl)}" alt="">` : '';
-        w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Report Card — ${esc(student.name)}</title>
-<style>body{font-family:Segoe UI,Arial,sans-serif;margin:36px;color:#0f172a}header{display:flex;gap:14px;align-items:center;border-bottom:2px solid #1e3a8a;padding-bottom:12px}
-header img{height:52px;max-width:130px;object-fit:contain}h1{font-size:19px;margin:0}h2{font-size:13px;color:#475569;font-weight:500;margin:4px 0 0}
-.meta{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:18px 0;font-size:13px}table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{border:1px solid #e2e8f0;padding:8px;text-align:left}th{background:#f1f5f9}.total{margin-top:16px;font-size:14px;display:flex;gap:24px}</style></head><body>
-<header>${logo}<div><h1>${esc(workspace?.organization.name)}</h1><h2>Report Card — ${esc(report.test.title)} (${esc(report.test.testType)})</h2></div></header>
-<div class="meta"><div><b>Student:</b> ${esc(student.name)}</div><div><b>Enrollment No.:</b> ${esc(student.enrollmentNumber)}</div>
-<div><b>Batch:</b> ${esc(report.test.batchName)}</div><div><b>Date:</b> ${esc(formatDate(report.test.testDate))}</div></div>
-<table><tr><th>Subject</th><th>Marks</th><th>Max</th><th>Grade</th><th>Remarks</th></tr>${rows}</table>
-<div class="total"><span><b>Total:</b> ${esc(student.total)} / ${esc(report.maxTotal)}</span><span><b>Percentage:</b> ${esc(student.percentage)}%</span>
-<span><b>Grade:</b> ${esc(student.grade)}</span><span><b>Rank:</b> ${esc(student.rank)} of ${esc(report.summary.classSize)}</span></div>
-<script>window.onload=function(){window.print()}<\/script></body></html>`);
-        w.document.close();
+        const org = workspace?.organization;
+        const html = reportCardHtml({
+            studentName: student.name, enrollmentNumber: student.enrollmentNumber, batchName: report.test.batchName, testTitle: report.test.title,
+            testType: report.test.testType, testDate: report.test.testDate, total: student.total, maxTotal: report.maxTotal, percentage: student.percentage,
+            grade: student.grade, rank: student.rank, classSize: report.summary.classSize,
+            subjects: report.subjects.map(s => ({ name: s.name, maxMarks: s.maxMarks, ...student.marks[s.subjectId] })),
+        }, {
+            name: org?.name ?? 'Academy', logoUrl: org?.branding?.logoUrl ?? null,
+            address: org?.branding?.academyAddress || org?.settings?.address || null, phone: org?.branding?.academyPhone || org?.settings?.phone || null,
+            email: org?.settings?.email || null,
+        }, L.student);
+        if (!openPrint(html)) void errorDialog('Allow pop-ups for this site to print the report card.');
     };
 
     const steps: Array<{ id: string; label: string }> = [

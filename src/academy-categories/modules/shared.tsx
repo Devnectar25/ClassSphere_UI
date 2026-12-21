@@ -109,6 +109,29 @@ export function Field({ label, required, hint, children }: { label: string; requ
     );
 }
 
+/**
+ * Branch a record belongs to (QA S-006). Branch-restricted users don't choose: the server always saves their own
+ * branch, so the field is hidden for them. Others default to the branch view selected in the sidebar.
+ */
+export function useDefaultBranch(): string {
+    const session = useSession();
+    return session?.session?.branchId ? '' : (session?.selectedBranchId ?? '');
+}
+
+export function BranchField({ value, onChange, hint }: { value: string; onChange: (branchId: string) => void; hint?: string }) {
+    const session = useSession();
+    const { workspace } = useWorkspace();
+    if (session?.session?.branchId) return null;
+    return (
+        <Field label="Branch" hint={hint ?? 'All branches makes it visible academy-wide; only admins can then change it.'}>
+            <select className="cs-input" value={value} onChange={e => onChange(e.target.value)}>
+                <option value="">All branches</option>
+                {(workspace?.branches ?? []).map(b => <option key={b.branchId} value={b.branchId}>{b.name}</option>)}
+            </select>
+        </Field>
+    );
+}
+
 export function Pill({ tone, children }: { tone: 'green' | 'amber' | 'red' | 'slate' | 'blue' | 'accent'; children: React.ReactNode }) {
     const { config } = useAcademyCategory();
     const cls: Record<string, string> = {

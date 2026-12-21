@@ -15,6 +15,7 @@ import type { DistributionItemStatus, KitDistribution, KitItem, KitTemplate } fr
 export interface IssueKitStudentOption {
     studentId: string;
     fullName: string;
+    enrollmentNumber?: string;
     guardianPhone?: string;
     programId?: string;
     programName?: string;
@@ -169,6 +170,10 @@ export default function IssueWelcomeKitModal({
             setError(`A welcome kit (${existingDist.id}) has already been issued to ${activeStudent.fullName}.`);
             return;
         }
+        if (!acknowledged) {
+            setError(`Tick “Acknowledged by ${L.studentLower} / guardian” to continue.`);
+            return;
+        }
         setSaving(true);
         setError(null);
         try {
@@ -271,7 +276,7 @@ export default function IssueWelcomeKitModal({
                                     onChange={e => setSelectedStudentId(e.target.value)}
                                 >
                                     {(studentsList ?? []).map(s => (
-                                        <option key={s.studentId} value={s.studentId}>{s.fullName}</option>
+                                        <option key={s.studentId} value={s.studentId}>{s.fullName}{s.enrollmentNumber ? ` (${s.enrollmentNumber})` : ''}{s.programName ? ` · ${s.programName}` : ''}</option>
                                     ))}
                                 </select>
                             )}
@@ -279,7 +284,7 @@ export default function IssueWelcomeKitModal({
                         <div>
                             <div className="text-[10px] font-bold uppercase text-slate-400">{L.course} &amp; Branch</div>
                             <div className="font-semibold text-slate-800 mt-1.5">
-                                {activeStudent?.programName || 'General'} • {activeBranchName}
+                                {activeStudent?.programName || `No ${L.courseLower} enrolled`} • {activeBranchName}
                             </div>
                         </div>
                         <div>
@@ -417,7 +422,7 @@ export default function IssueWelcomeKitModal({
                             <input
                                 type="checkbox"
                                 checked={acknowledged}
-                                onChange={e => setAcknowledged(e.target.checked)}
+                                onChange={e => { setAcknowledged(e.target.checked); if (e.target.checked) setError(null); }}
                                 style={{ width: '15px', height: '15px', accentColor: '#4F46E5' }}
                             />
                             Acknowledged by {L.studentLower} / guardian

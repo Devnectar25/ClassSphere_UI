@@ -2,15 +2,18 @@
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import { Trophy, Star, Award, Medal, Camera, Eye, Lock, Globe, Users, Plus } from 'lucide-react';
+import { Trophy, Star, Award, Medal, Camera, Eye, Lock, Globe, Users, Plus, ImagePlus, Pencil, Trash2 } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
+import { localToday } from '@/lib/installments';
 import { api, useApi, formatDate, initials } from '@/lib/api';
+import { confirmDialog, errorDialog } from '@/lib/dialogs';
 import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface Achievement {
     achievementId: string;
+    studentId: string;
     studentName: string;
     title: string;
     category: string;
@@ -22,6 +25,7 @@ interface Achievement {
     remarks: string | null;
     hasPhoto: boolean;
     photoUrl?: string | null;
+    bannerUrl?: string | null;
 }
 
 interface BranchOption {
@@ -80,11 +84,12 @@ const emptyForm = {
     category: 'Competition',
     level: 'National',
     visibility: 'public',
-    awardDate: new Date().toISOString().split('T')[0],
+    awardDate: localToday(),
     issuer: '',
     grade: '',
     remarks: '',
     photoUrl: '',
+    bannerUrl: '',
 };
 
 export default function AchievementsPage() {
@@ -121,6 +126,37 @@ export default function AchievementsPage() {
         [batches, modalBranchId, modalCourseId]
     );
     const [filter, setFilter] = useState('All');
+    const [photoView, setPhotoView] = useState<{ src: string; title: string } | null>(null);
+    /** The achievement being edited (null while adding a new one). */
+    const [editing, setEditing] = useState<Achievement | null>(null);
+    const canEditAchievements = can(session, 'students.write');
+    const openEdit = (ach: Achievement) => {
+        setForm({
+            ...emptyForm, studentId: ach.studentId, title: ach.title, category: ach.category, level: ach.level, visibility: ach.visibility,
+            awardDate: String(ach.awardDate).slice(0, 10), issuer: ach.issuer ?? '', grade: ach.grade ?? '', remarks: ach.remarks ?? '',
+            photoUrl: ach.photoUrl ?? '', bannerUrl: ach.bannerUrl ?? '',
+        });
+        setEditing(ach);
+        setFormError(null);
+        setShowModal(true);
+    };
+    const closeModal = () => { setShowModal(false); setEditing(null); };
+    const [deleting, setDeleting] = useState<string | null>(null);
+    const deleteAchievement = async (ach: Achievement) => {
+        const ok = await confirmDialog('Delete this achievement?',
+            `"${ach.title}" for ${ach.studentName} will be removed from the academy and the parent portal, with its photo and banner. This can't be undone.`,
+            'Delete', { icon: 'warning', cancelText: 'Keep it' });
+        if (!ok) return;
+        setDeleting(ach.achievementId);
+        try {
+            await api(`/achievements?achievementId=${encodeURIComponent(ach.achievementId)}`, { method: 'DELETE' });
+            reload();
+        } catch (err) {
+            void errorDialog((err as Error).message, 'Could not delete');
+        } finally {
+            setDeleting(null);
+        }
+    };
     const [showModal, setShowModal] = useState(false);
     const [form, setForm] = useState(emptyForm);
     const [formError, setFormError] = useState<string | null>(null);
@@ -137,22 +173,26 @@ export default function AchievementsPage() {
     const categories = ['All', ...new Set(achievements?.map(a => a.category))];
     const visible = achievements?.filter(a => filter === 'All' || a.category === filter) ?? [];
 
-    const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    /** Reads the chosen photo or banner (PNG, JPG, WebP or GIF, under 2 MB) into the form. */
+    const handleImageChange = (field: 'photoUrl' | 'bannerUrl') => (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
+        e.target.value = ''; // the same file can be chosen again after Remove
         if (!file) return;
-        if (!file.type.startsWith('image/')) {
-            setFormError('Please select a valid image file (PNG, JPG, WebP).');
+        const what = field === 'photoUrl' ? 'Photo' : 'Banner';
+        if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+            setFormError(`${what}: choose a PNG, JPG, WebP or GIF image.`);
             return;
         }
         if (file.size > 2 * 1024 * 1024) {
-            setFormError('Photo size must be under 2 MB.');
+            setFormError(`${what} must be under 2 MB.`);
             return;
         }
         setFormError(null);
         const reader = new FileReader();
         reader.onload = () => {
             if (typeof reader.result === 'string') {
-                setForm(f => ({ ...f, photoUrl: reader.result as string }));
+                const value = reader.result;
+                setForm(f => ({ ...f, [field]: value }));
             }
         };
         reader.readAsDataURL(file);
@@ -167,11 +207,11 @@ export default function AchievementsPage() {
         setSaving(true);
         setFormError(null);
         try {
-            await api('/achievements', {
-                method: 'POST',
-                body: JSON.stringify(form),
-            });
+            await api('/achievements', editing
+                ? { method: 'PUT', body: JSON.stringify({ ...form, achievementId: editing.achievementId }) }
+                : { method: 'POST', body: JSON.stringify(form) });
             setShowModal(false);
+            setEditing(null);
             setForm(emptyForm);
             setModalBranchId('all');
             setModalCourseId('all');
@@ -226,7 +266,7 @@ export default function AchievementsPage() {
                     {can(session, 'students.write') && (
                         <button
                             className="btn-primary"
-                            onClick={() => { setForm(emptyForm); setFormError(null); setShowModal(true); }}
+                            onClick={() => { setForm(emptyForm); setEditing(null); setFormError(null); setShowModal(true); }}
                             style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '8px 16px', borderRadius: '10px' }}
                         >
                             <Plus size={16} /> New Achievement
@@ -236,66 +276,83 @@ export default function AchievementsPage() {
 
                 {/* Achievement cards */}
                 {!achievements ? <PageState error={error} /> : (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '20px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '18px', alignItems: 'stretch' }}>
                         {visible.map(ach => {
                             const vc = visibilityConfig[ach.visibility] ?? visibilityConfig.private;
                             const color = categoryColor[ach.category] ?? '#6C63FF';
                             const levelColor = levelConfig[ach.level] ?? '#64748B';
+                            const pill: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 9px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 700, background: 'rgba(255,255,255,0.94)', boxShadow: '0 1px 4px rgba(15,23,42,0.18)' };
                             return (
-                                <div key={ach.achievementId} className="cs-card" style={{ padding: '0', overflow: 'hidden' }}>
-                                    {/* Coloured top bar */}
-                                    <div style={{ height: '6px', background: `linear-gradient(90deg, ${color}, ${color}80)` }} />
-                                    <div style={{ padding: '20px' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                <div className="avatar-placeholder" style={{ width: 36, height: 36, fontSize: '12px' }}>{initials(ach.studentName)}</div>
-                                                <div>
-                                                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{ach.studentName}</div>
-                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{formatDate(ach.awardDate)}</div>
-                                                </div>
+                                <div key={ach.achievementId} className="cs-card ach-card" style={{ padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', height: '100%', borderRadius: '14px', boxShadow: '0 1px 3px rgba(15,23,42,0.06), 0 8px 24px -16px rgba(15,23,42,0.25)' }}>
+                                    {/* Banner shown whole (3:1 frame; other shapes sit on a blurred copy), or a pattern in the category colour */}
+                                    <div style={{ position: 'relative', aspectRatio: '3 / 1', flexShrink: 0, overflow: 'hidden',
+                                        background: ach.bannerUrl ? '#0F172A' : `repeating-linear-gradient(135deg, ${color}10 0 12px, transparent 12px 24px), linear-gradient(135deg, ${color}, ${color}AA)` }}>
+                                        {ach.bannerUrl ? (
+                                            <div style={{ position: 'absolute', inset: 0 }}>
+                                                {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
+                                                <img src={ach.bannerUrl} alt="" aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scale(1.1)', filter: 'blur(10px)', opacity: 0.6 }} />
+                                                {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
+                                                <img src={ach.bannerUrl} alt="" style={{ position: 'relative', width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
                                             </div>
-                                            <div style={{ display: 'flex', gap: '6px' }}>
-                                                <span className={`badge ${vc.cls}`}><vc.icon size={10} /> {vc.label}</span>
-                                                <span style={{
-                                                    padding: '3px 8px', borderRadius: '20px', fontSize: '10px', fontWeight: 700,
-                                                    background: `${levelColor}20`, color: levelColor, border: `1px solid ${levelColor}30`
-                                                }}>{ach.level}</span>
-                                            </div>
-                                        </div>
-
-                                        <div style={{ marginBottom: '10px' }}>
-                                            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--cs-text-primary)', lineHeight: 1.3, marginBottom: '4px' }}>
-                                                🏆 {ach.title}
-                                            </div>
-                                            <span className="badge badge-secondary" style={{ fontSize: '10px' }}>{ach.category}{ach.grade ? ` • ${ach.grade}` : ''}</span>
-                                            <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginLeft: '8px' }}>by {ach.issuer}</span>
-                                        </div>
-
-                                        {ach.remarks && <p style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', lineHeight: 1.5, marginBottom: '14px' }}>{ach.remarks}</p>}
-
-                                        {ach.photoUrl ? (
-                                            <div style={{ marginTop: '4px' }}>
-                                                <img
-                                                    src={ach.photoUrl}
-                                                    alt={ach.title}
-                                                    style={{
-                                                        width: '100%',
-                                                        maxHeight: '180px',
-                                                        objectFit: 'cover',
-                                                        borderRadius: '10px',
-                                                        border: '1px solid var(--cs-border)',
-                                                    }}
-                                                />
-                                            </div>
-                                        ) : ach.hasPhoto && (
-                                            <div style={{
-                                                display: 'inline-flex', alignItems: 'center', gap: '4px',
-                                                fontSize: '11px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)',
-                                                padding: '4px 10px', borderRadius: '6px', border: '1px solid var(--cs-border)'
-                                            }}>
-                                                <Camera size={12} /> Photo attached
+                                        ) : (
+                                            <Trophy size={80} color="rgba(255,255,255,0.16)" style={{ position: 'absolute', right: -8, bottom: -14, transform: 'rotate(-12deg)' }} />
+                                        )}
+                                        {canEditAchievements && (
+                                            <div style={{ position: 'absolute', top: 8, left: 8, display: 'flex', gap: '6px' }}>
+                                                <button type="button" onClick={() => openEdit(ach)} title="Edit achievement" aria-label={`Edit ${ach.title}`}
+                                                    style={{ ...pill, color: '#334155', border: 'none', cursor: 'pointer' }}>
+                                                    <Pencil size={11} /> Edit
+                                                </button>
+                                                <button type="button" onClick={() => void deleteAchievement(ach)} disabled={deleting === ach.achievementId} title="Delete achievement" aria-label={`Delete ${ach.title}`}
+                                                    style={{ ...pill, color: '#B91C1C', border: 'none', cursor: 'pointer', opacity: deleting === ach.achievementId ? 0.6 : 1 }}>
+                                                    <Trash2 size={11} />
+                                                </button>
                                             </div>
                                         )}
+                                        <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: '6px', pointerEvents: 'none' }}>
+                                            <span style={{ ...pill, color: '#475569' }} title={vc.label}><vc.icon size={11} /></span>
+                                        </div>
+                                    </div>
+
+                                    {/* Photo, name and title in one row; level on the right */}
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 16px 4px' }}>
+                                        {ach.photoUrl ? (
+                                            <button type="button" onClick={() => setPhotoView({ src: ach.photoUrl!, title: `${ach.title} · ${ach.studentName}` })} aria-label={`View photo of ${ach.studentName}`}
+                                                style={{ width: 48, height: 48, borderRadius: '50%', padding: 0, border: '2px solid #fff', boxShadow: '0 0 0 1px var(--cs-border), 0 2px 6px rgba(15,23,42,0.15)', overflow: 'hidden', cursor: 'zoom-in', background: '#E2E8F0', flexShrink: 0 }}>
+                                                {/* eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL */}
+                                                <img src={ach.photoUrl} alt={ach.studentName} style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 20%', display: 'block' }} />
+                                            </button>
+                                        ) : (
+                                            <div style={{ width: 48, height: 48, borderRadius: '50%', background: `linear-gradient(135deg, ${color}, ${color}CC)`, color: '#fff', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, boxShadow: '0 2px 6px rgba(15,23,42,0.15)' }}>
+                                                {initials(ach.studentName)}
+                                            </div>
+                                        )}
+                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                            <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--cs-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ach.studentName}</div>
+                                            <div title={ach.title} style={{ fontSize: '14.5px', fontWeight: 800, color: 'var(--cs-text-primary)', lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                                {ach.title}
+                                            </div>
+                                        </div>
+                                        <span style={{ alignSelf: 'flex-start', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '3px 9px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 700, background: `${levelColor}14`, color: levelColor }}>
+                                            <Medal size={11} /> {ach.level}
+                                        </span>
+                                    </div>
+                                    <div style={{ padding: '6px 16px 12px', flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                        <div>
+                                            <span style={{ padding: '2px 9px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 700, background: `${color}14`, color }}>{ach.category}{ach.grade ? ` · ${ach.grade}` : ''}</span>
+                                        </div>
+                                        {ach.remarks && (
+                                            <p title={ach.remarks} style={{ margin: 0, fontSize: '12.5px', color: 'var(--cs-text-secondary)', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                                {ach.remarks}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '9px 16px', borderTop: '1px solid var(--cs-border)', fontSize: '11px', color: 'var(--cs-text-muted)' }}>
+                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px' }} title={`Awarded by ${ach.issuer}`}>
+                                            <Award size={12} /> {ach.issuer}
+                                        </span>
+                                        <span style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px' }}><vc.icon size={11} /> {vc.label} · {formatDate(ach.awardDate)}</span>
                                     </div>
                                 </div>
                             );
@@ -304,10 +361,30 @@ export default function AchievementsPage() {
                 )}
             </div>
 
+            {/* Full-size photo */}
+            {photoView && (
+                <div role="dialog" aria-modal="true" aria-label={photoView.title} onClick={() => setPhotoView(null)}
+                    style={{ position: 'fixed', inset: 0, zIndex: 10050, background: 'rgba(15,23,42,0.8)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px', cursor: 'zoom-out' }}>
+                    {/* eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL */}
+                    <img src={photoView.src} alt={photoView.title} style={{ maxWidth: 'min(960px, 100%)', maxHeight: 'calc(100vh - 110px)', objectFit: 'contain', borderRadius: '12px', boxShadow: '0 30px 60px rgba(0,0,0,0.4)' }} />
+                    <div style={{ color: '#fff', fontSize: '14px', fontWeight: 600, marginTop: '14px', textAlign: 'center' }}>{photoView.title}</div>
+                    <div style={{ color: 'rgba(255,255,255,0.7)', fontSize: '12px', marginTop: '4px' }}>Click anywhere to close</div>
+                </div>
+            )}
+
             {/* Modal: New Achievement */}
             {showModal && (
-                <Modal title={`New ${L.student} Achievement`} onClose={() => setShowModal(false)} maxWidth="660px">
+                <Modal title={editing ? 'Edit Achievement' : `New ${L.student} Achievement`} onClose={closeModal} maxWidth="660px">
                     <form onSubmit={handleCreateAchievement} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        {editing ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '10px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)' }}>
+                                <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: '11px' }}>{initials(editing.studentName)}</div>
+                                <div>
+                                    <div style={{ fontSize: '13px', fontWeight: 700 }}>{editing.studentName}</div>
+                                    <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>The {L.studentLower} can&apos;t be changed. To give this award to someone else, create a new achievement.</div>
+                                </div>
+                            </div>
+                        ) : (<>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                             <div>
                                 <label className="cs-label">Branch</label>
@@ -378,57 +455,43 @@ export default function AchievementsPage() {
                                 ))}
                             </select>
                         </div>
+                        </>)}
 
-                        <div>
-                            <label className="cs-label">Photo (optional)</label>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                                <label
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '8px',
-                                        padding: '8px 14px',
-                                        borderRadius: '8px',
-                                        border: '1px dashed var(--cs-border)',
-                                        background: 'var(--cs-surface-2)',
-                                        color: 'var(--cs-text-secondary)',
-                                        fontSize: '12.5px',
-                                        fontWeight: 600,
-                                        cursor: 'pointer',
-                                    }}
-                                >
-                                    <Camera size={15} />
-                                    {form.photoUrl ? 'Change Photo' : 'Upload Photo'}
-                                    <input
-                                        type="file"
-                                        accept="image/*"
-                                        onChange={handlePhotoChange}
-                                        style={{ display: 'none' }}
-                                    />
-                                </label>
-                                {form.photoUrl && (
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                        <img
-                                            src={form.photoUrl}
-                                            alt="Achievement preview"
-                                            style={{
-                                                width: '48px',
-                                                height: '48px',
-                                                borderRadius: '8px',
-                                                objectFit: 'cover',
-                                                border: '1px solid var(--cs-border)',
-                                            }}
-                                        />
-                                        <button
-                                            type="button"
-                                            className="btn-ghost"
-                                            onClick={() => setForm(f => ({ ...f, photoUrl: '' }))}
-                                            style={{ fontSize: '12px', color: 'var(--cs-danger)', padding: '4px 8px' }}
-                                        >
-                                            Remove
-                                        </button>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr', gap: '14px' }}>
+                            <div>
+                                <label className="cs-label">{L.student} photo (optional)</label>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                    {form.photoUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element -- preview of the chosen file
+                                        <img src={form.photoUrl} alt="Photo preview" style={{ width: 56, height: 56, borderRadius: '50%', objectFit: 'cover', objectPosition: 'center 20%', border: '2px solid var(--cs-border)' }} />
+                                    ) : (
+                                        <div style={{ width: 56, height: 56, borderRadius: '50%', border: '1px dashed var(--cs-border)', background: 'var(--cs-surface-2)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--cs-text-muted)' }}><Camera size={18} /></div>
+                                    )}
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                        <label className="btn-secondary" style={{ fontSize: '12px', padding: '5px 10px', cursor: 'pointer' }}>
+                                            {form.photoUrl ? 'Change' : 'Upload photo'}
+                                            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handleImageChange('photoUrl')} style={{ display: 'none' }} />
+                                        </label>
+                                        {form.photoUrl && <button type="button" className="btn-ghost" onClick={() => setForm(f => ({ ...f, photoUrl: '' }))} style={{ fontSize: '11.5px', color: 'var(--cs-danger)', padding: '2px 6px' }}>Remove</button>}
                                     </div>
-                                )}
+                                </div>
+                            </div>
+                            <div>
+                                <label className="cs-label">Banner (optional)</label>
+                                <label style={{ display: 'block', position: 'relative', height: 72, borderRadius: '10px', overflow: 'hidden', cursor: 'pointer',
+                                    border: form.bannerUrl ? '1px solid var(--cs-border)' : '1px dashed var(--cs-border)', background: 'var(--cs-surface-2)' }}>
+                                    {form.bannerUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element -- preview of the chosen file
+                                        <img src={form.bannerUrl} alt="Banner preview" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                                    ) : (
+                                        <span style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '2px', color: 'var(--cs-text-muted)', fontSize: '12px', fontWeight: 600 }}>
+                                            <ImagePlus size={18} /> Upload banner
+                                            <span style={{ fontSize: '10.5px', fontWeight: 500 }}>Wide image, e.g. 1200 × 400 · max 2 MB</span>
+                                        </span>
+                                    )}
+                                    <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handleImageChange('bannerUrl')} style={{ display: 'none' }} />
+                                </label>
+                                {form.bannerUrl && <button type="button" className="btn-ghost" onClick={() => setForm(f => ({ ...f, bannerUrl: '' }))} style={{ fontSize: '11.5px', color: 'var(--cs-danger)', padding: '2px 6px', marginTop: '4px' }}>Remove banner</button>}
                             </div>
                         </div>
 
@@ -455,6 +518,7 @@ export default function AchievementsPage() {
                                     <option value="Distinction">Distinction</option>
                                     <option value="Certification">Certification</option>
                                     <option value="Honors">Honors</option>
+                                    {!['Competition', 'Distinction', 'Certification', 'Honors'].includes(form.category) && <option value={form.category}>{form.category}</option>}
                                 </select>
                             </div>
                             <div>
@@ -469,6 +533,7 @@ export default function AchievementsPage() {
                                     <option value="District">District</option>
                                     <option value="State">State</option>
                                     <option value="National">National</option>
+                                    <option value="International">International</option>
                                 </select>
                             </div>
                         </div>
@@ -535,11 +600,11 @@ export default function AchievementsPage() {
                         {formError && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{formError}</div>}
 
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
-                            <button type="button" className="btn-secondary" onClick={() => setShowModal(false)}>
+                            <button type="button" className="btn-secondary" onClick={closeModal}>
                                 Cancel
                             </button>
                             <button className="btn-primary" type="submit" disabled={saving}>
-                                {saving ? 'Saving…' : 'Save Achievement'}
+                                {saving ? 'Saving…' : editing ? 'Save changes' : 'Save Achievement'}
                             </button>
                         </div>
                     </form>

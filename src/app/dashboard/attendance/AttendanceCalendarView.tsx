@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Download, Search, Clock, History, CheckCircle2 } from 'lucide-react';
 import Modal from '@/components/Modal';
+import { localToday } from '@/lib/installments';
 import { api } from '@/lib/api';
 import {
     ALL_STATUSES,
@@ -80,7 +81,7 @@ export default function AttendanceCalendarView({
     const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
     const isIndividual = tab === 'student' ? Boolean(selectedStudentId) : Boolean(selectedStaffId);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localToday();
     const currentMonth = today.slice(0, 7);
 
     const q = memberSearch.trim().toLowerCase();

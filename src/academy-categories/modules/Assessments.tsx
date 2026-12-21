@@ -131,7 +131,8 @@ function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: Assessm
             : (SUGGESTED[kind] ?? []).slice(0, 4).map(skill => ({ skill, score: '' })),
     );
     const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF(v => ({ ...v, [k]: e.target.value }));
-    const filled = scores.filter(s => s.skill.trim() || s.score.trim());
+    // A suggested skill left without a score is simply ignored (QA S-012)
+    const filled = scores.filter(s => s.score.trim());
     const valid = filled.filter(s => /^(10|[1-9])(\.\d)?$/.test(s.score.trim()) && Number(s.score) <= 10);
     const average = valid.length ? Math.round((valid.reduce((sum, s) => sum + Number(s.score), 0) / valid.length) * 10) / 10 : null;
 
@@ -143,7 +144,7 @@ function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: Assessm
             check.text(f.title, 'Title', 2, 160),
             !f.assessedOn ? 'Date is required.' : f.assessedOn > localDate() ? 'Date cannot be in the future.' : '',
             filled.some(s => !s.skill.trim()) ? 'Each score needs a skill name.' : '',
-            filled.length !== valid.length ? 'Scores must be between 1 and 10.' : '',
+            filled.length !== valid.length ? `Score for ${filled.find(s => !valid.includes(s))?.skill.trim() || 'a skill'} must be 1–10 (one decimal allowed).` : '',
             new Set(names).size !== names.length ? 'A skill is scored twice.' : '',
             kind === 'skill' && filled.length === 0 ? 'Score at least one skill.' : '',
         );

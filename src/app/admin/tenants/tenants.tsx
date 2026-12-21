@@ -9,7 +9,8 @@ import {
     DollarSign, Activity, AlertTriangle, ExternalLink, Calendar,
     MapPin, Mail, Phone, Clock
 } from 'lucide-react';
-import { api, formatMoney } from '@/lib/api';
+import { api, formatMoney, openApiFile } from '@/lib/api';
+import { errorDialog } from '@/lib/dialogs';
 import { homePath, saveSession, type SessionState } from '@/lib/session';
 import Modal from '@/components/Modal';
 import FieldError from '@/components/FieldError';
@@ -1207,21 +1208,20 @@ export default function PlatformAdminTenantsPage() {
                                                         </div>
 
                                                         <div className="flex items-center gap-2">
-                                                            <a
-                                                                href={`/api/v1/platform/academies/documents/download?tenantId=${detail.overview.tenantId}&docId=${doc.id || idx}&type=${doc.type || 'proof'}&download=false`}
-                                                                target="_blank"
-                                                                rel="noreferrer"
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openApiFile(`/platform/academies/documents/download?tenantId=${detail.overview.tenantId}&docId=${encodeURIComponent(String(doc.id ?? idx))}`).catch(err => errorDialog((err as Error).message))}
                                                                 className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1 transition-colors"
                                                             >
                                                                 <Eye size={12} /> Preview
-                                                            </a>
-                                                            <a
-                                                                href={`/api/v1/platform/academies/documents/download?tenantId=${detail.overview.tenantId}&docId=${doc.id || idx}&type=${doc.type || 'proof'}&download=true`}
-                                                                download
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openApiFile(`/platform/academies/documents/download?tenantId=${detail.overview.tenantId}&docId=${encodeURIComponent(String(doc.id ?? idx))}&download=true`, { download: true }).catch(err => errorDialog((err as Error).message))}
                                                                 className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center gap-1 transition-colors"
                                                             >
                                                                 <Download size={12} /> Download
-                                                            </a>
+                                                            </button>
                                                         </div>
                                                     </div>
                                                 ))}

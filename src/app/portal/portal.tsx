@@ -1,19 +1,26 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { amountInWords, card as docCard, cards, chip, field, fieldHtml, hero, note, openPrint, printShell, section, summary, type PrintBrand, type Tone } from '@/lib/print-theme';
+import { receiptHtml, STATUS_LABEL, type DocContext } from '@/lib/fee-documents';
+import { reportCardHtml } from '@/lib/report-card';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
     LayoutDashboard, CalendarCheck, Wallet, GraduationCap, CalendarDays, Music, Bell, Award,
     Download, Printer, CreditCard, ArrowLeft, Flame, Send, Calendar, CheckCircle, User, X, Building, Clock,
-    ChevronRight, Check, AlertCircle, ShieldCheck, RefreshCw, Loader2, FileText, Zap,
-    Megaphone, Info, AlertTriangle, Video, MapPin, Link2, Pin, MessageSquare
-} from 'lucide-react';
-import { api, formatDate, formatMoney } from '@/lib/api';
+    ChevronLeft, ChevronRight, Check, AlertCircle, ShieldCheck, RefreshCw, Loader2, FileText, Zap,
+    Megaphone, Info, AlertTriangle, Video, MapPin, Link2, Pin, MessageSquare,
+    Trophy, Users, Package, Star, Medal, Dumbbell
+ } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { api, formatDate, formatMoney, NOTIFICATIONS_EVENT } from '@/lib/api';
 import StudentIdCard, { type StudentIdCardData } from '@/components/StudentIdCard';
 import SignOutButton from '@/components/SignOutButton';
 import NotificationCenter from '@/components/NotificationCenter';
 import { useSession } from '@/lib/session';
 import { gradeClass } from '@/lib/academy';
+import { mapAcademyTypeToCategory } from '@/academy-categories/config';
+import { localToday } from '@/lib/installments';
 
 interface CourseInstallment {
     invoiceId: string;
@@ -118,7 +125,7 @@ interface Ward {
     primaryMentor: { name: string; title: string; office: string; distinction: string; email: string | null } | null;
     featuredEvent: { eventId: string; title: string; date: string; venue: string; description: string; soloist: string; program: string; box: string; guaranteedSeats: number; seatsClaimed: boolean } | null;
     timetable: Array<{ id: string; day: string; dateNum: number; time: string; studio: string; subject: string; faculty: string; type: string }>;
-    distinctions: Array<{ id: string; title: string; issuer: string; grade: string; type: 'gold' | 'primary' }>;
+    distinctions: Array<{ id: string; title: string; issuer: string; grade: string; type: 'gold' | 'primary'; photoUrl?: string | null; bannerUrl?: string | null }>;
     invoices: Invoice[];
     payments: Payment[];
     courses?: StudentCourseBreakdown[];
@@ -136,14 +143,27 @@ interface Ward {
         state: 'upcoming' | 'awaiting_results';
     }>;
     idCard?: StudentIdCardData | null;
+    /** Sports / activity modules: teams, fixtures & events (last 60 and next 90 days), memberships, skill reports, equipment */
+    activities?: WardActivities;
 }
+interface WardActivities {
+    teams: Array<{ name: string; discipline: string | null; position: string | null; jerseyNumber: number | null; isCaptain: boolean; coach: string | null }>;
+    events: Array<{
+        eventId: string; kind: string; title: string; date: string; startTime: string | null; venue: string | null; status: string;
+        opponent: string | null; score: string | null; result: string | null; myResult: string | null;
+    }>;
+    memberships: Array<{ planName: string; startDate: string; endDate: string; status: 'active' | 'expiring' | 'expired' | 'upcoming' | 'paused' | 'cancelled' | string; amount: number; daysLeft: number | null }>;
+    assessments: Array<{ title: string; date: string; overallScore: number | null; level: string | null; result: string | null; scores: Array<{ skill: string; score: number | null }> }>;
+    equipment: Array<{ name: string; quantity: number; issuedOn: string; dueOn: string | null }>;
+}
+const hasAnyActivity = (a?: WardActivities) => Boolean(a && (a.teams.length || a.events.length || a.memberships.length || a.assessments.length || a.equipment.length));
 interface Household {
     guardianId: string; householdId: string; academicSession: string; guardianName: string; guardianEmail: string;
     organizationName: string; academyType: string; currency: string; logoUrl: string | null;
     notices: PortalNotice[];
     advisoryRequests: AdvisoryRequest[];
     absenceRequests?: ParentAbsenceRequest[];
-    achievementBoard: Array<{ achievementId: string; studentName: string; title: string; level: string; awardDate: string; issuer: string }>;
+    achievementBoard: Array<{ achievementId: string; studentName: string; title: string; level: string; awardDate: string; issuer: string; photoUrl?: string | null; bannerUrl?: string | null }>;
     wards: Ward[];
 }
 
@@ -185,7 +205,8 @@ const NOTICE_TYPES: Record<string, { label: string; icon: React.ElementType; acc
 const noticeStyle = (type?: string) => NOTICE_TYPES[type ?? 'notice'] ?? NOTICE_TYPES.notice;
 const formatDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
-type Page = 'overview' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements' | 'advisory';
+type Page = 'overview' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements' | 'activities' | 'advisory'
+    | 'matches' | 'tournaments' | 'progress' | 'membership' | 'equipment';
 type ModalKind = 'practice' | 'absence' | 'advisory' | 'pay' | null;
 
 const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
@@ -198,8 +219,21 @@ const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
     { id: 'practice', label: 'Practice Log', icon: Music },
     { id: 'notices', label: 'Notices', icon: Bell },
     { id: 'achievements', label: 'Achievements', icon: Award },
+    // Label follows the academy type (see activitiesLabel); hidden when no child has any activity
+    { id: 'activities', label: 'Activities', icon: Trophy },
     { id: 'advisory', label: 'Advisory Requests', icon: MessageSquare },
+    // Sports academies only (see SPORTS_MENU)
+    { id: 'matches', label: 'Team & Matches', icon: Trophy },
+    { id: 'tournaments', label: 'Tournaments', icon: Medal },
+    { id: 'progress', label: 'Progress', icon: Star },
+    { id: 'membership', label: 'Membership', icon: ShieldCheck },
+    { id: 'equipment', label: 'Equipment', icon: Package },
 ];
+const PORTAL_PAGES: Page[] = PAGES.map(p => p.id);
+const SPORTS_ONLY: Page[] = ['matches', 'tournaments', 'progress', 'membership', 'equipment'];
+/** Menu of a sports academy's parent portal, in the order parents use it. Test Results is added only when there are tests. */
+const SPORTS_MENU: Page[] = ['overview', 'timetable', 'attendance', 'matches', 'tournaments', 'progress', 'achievements', 'membership', 'fees', 'equipment', 'notices', 'advisory', 'id-card', 'practice'];
+const SPORTS_LABELS: Partial<Record<Page, string>> = { timetable: 'Training Schedule', practice: 'Training Log', advisory: 'Requests', results: 'Test Results' };
 
 const ATTENDANCE_STYLE: Record<string, string> = {
     present: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -240,61 +274,100 @@ function loadRazorpayScript(): Promise<boolean> {
     });
 }
 
-function openPrintWindow(title: string, household: Household, body: string) {
-    const w = window.open('', '_blank', 'width=800,height=960');
-    if (!w) return false;
-    const logo = household.logoUrl ? `<img src="${escapeHtml(household.logoUrl)}" alt="" style="max-height:48px;max-width:140px;object-fit:contain;">` : '';
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
-<style>
-@page { size: A4 portrait; margin: 14mm; }
-body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 26px; line-height: 1.45; }
-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1e3a8a; padding-bottom: 12px; margin-bottom: 18px; }
-.brand { display: flex; align-items: center; gap: 12px; }
-h1 { font-size: 19px; font-weight: 800; color: #1e3a8a; margin: 0; }
-h2 { font-size: 13px; color: #64748b; font-weight: 500; margin: 3px 0 0 0; }
-.badge { display: inline-block; padding: 3px 8px; border-radius: 9999px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; }
-.badge-paid { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
-.badge-pending { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
-.badge-overdue { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
-.info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 12px; margin-bottom: 16px; }
-.info-row { margin-bottom: 5px; }
-.info-row:last-child { margin-bottom: 0; }
-.label { color: #64748b; font-weight: 500; }
-.val { color: #0f172a; font-weight: 600; }
-table { width: 100%; border-collapse: collapse; margin-top: 14px; margin-bottom: 16px; font-size: 12px; }
-th, td { border: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; }
-th { background: #f1f5f9; color: #334155; font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.03em; }
-.big { font-size: 26px; font-weight: 700; color: #047857; margin-top: 16px; }
-.stamp-box { border: 2px dashed #059669; background: #f0fdf4; border-radius: 8px; padding: 12px 16px; margin: 18px 0; text-align: center; }
-.stamp-title { font-size: 15px; font-weight: 800; color: #047857; letter-spacing: 0.04em; text-transform: uppercase; }
-.stamp-subtitle { font-size: 11.5px; color: #065f46; margin-top: 2px; }
-footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }
-@media print {
-    body { margin: 0; }
-    .no-print { display: none !important; }
+/** Header details of printed documents: the academy of this child (branch address when it has one). */
+function portalBrand(household: Household, ward?: Ward | null): PrintBrand {
+    return ward?.academy ? { ...ward.academy } : { name: household.organizationName || 'Academy', logoUrl: household.logoUrl };
 }
-</style></head><body>
-<header>
-    <div class="brand">
-        ${logo}
-        <div>
-            <h1>${escapeHtml(household.organizationName || 'ClassSphere Academy')}</h1>
-            <h2>${escapeHtml(title)}</h2>
+
+/** A titled row of cards that slides sideways; a round arrow sits on each edge while there are more cards that way. */
+function CardSlider({ title, label, children }: { title: string; label: string; children: React.ReactNode }) {
+    const row = useRef<HTMLDivElement>(null);
+    const [more, setMore] = useState({ left: false, right: false });
+    const measure = useCallback(() => {
+        const el = row.current;
+        if (!el) return;
+        const left = el.scrollLeft > 4;
+        const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+        setMore(m => (m.left === left && m.right === right ? m : { left, right }));
+    }, []);
+    const count = React.Children.count(children);
+    useEffect(() => {
+        const el = row.current;
+        if (!el) return;
+        const observer = new ResizeObserver(measure); // reports once on start, then on every resize
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [measure, count]);
+    const move = (direction: 1 | -1) => {
+        const el = row.current;
+        const step = (el?.firstElementChild as HTMLElement | null)?.offsetWidth;
+        if (el && step) el.scrollBy({ left: direction * (step + 16), behavior: 'smooth' });
+    };
+    // Centred on the cards (the row has 1rem of space below them for the shadow)
+    const arrow = 'absolute top-[calc(50%-0.5rem)] -translate-y-1/2 z-10 h-10 w-10 rounded-full bg-white text-[#1e3a8a] ring-1 ring-slate-200 shadow-[0_6px_18px_-4px_rgba(15,23,42,0.35)] flex items-center justify-center cursor-pointer transition hover:bg-[#1e3a8a] hover:text-white hover:ring-[#1e3a8a]';
+    return (
+        <>
+            <div className={eyebrow}>{title}</div>
+            <div className="relative mt-3 -mb-2">
+                {more.left && <button type="button" onClick={() => move(-1)} aria-label={`Previous ${label}`} className={`${arrow} -left-3`}><ChevronLeft size={20} /></button>}
+                <div ref={row} onScroll={measure} role="group" aria-label={label} tabIndex={0}
+                    className="flex gap-4 overflow-x-auto snap-x snap-mandatory pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:snap-start [&>*]:shrink-0 [&>*]:w-[88%] sm:[&>*]:w-[calc((100%-1rem)/1.6)] lg:[&>*]:w-[calc((100%-2rem)/2.5)]">
+                    {children}
+                </div>
+                {more.right && <button type="button" onClick={() => move(1)} aria-label={`Next ${label}`} className={`${arrow} -right-3`}><ChevronRight size={20} /></button>}
+            </div>
+        </>
+    );
+}
+
+/** One achievement: the whole banner (3:1, never cropped) or a pattern, then photo, name, title and level in one row. */
+function AchievementTile({ title, photoUrl, bannerUrl, meta, footer, date, tone, onView }: {
+    title: string; photoUrl?: string | null; bannerUrl?: string | null; meta: Array<string | null | undefined>; footer: string; date?: string | null;
+    tone: 'gold' | 'navy'; onView: (src: string) => void;
+}) {
+    const gold = tone === 'gold';
+    const accent = gold ? '#F59E0B' : '#1E3A8A';
+    return (
+        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.06),0_8px_24px_-16px_rgba(15,23,42,0.25)] flex flex-col">
+            {bannerUrl ? (
+                <div className="relative block w-full aspect-[3/1] overflow-hidden bg-slate-900">
+                    {/* Blurred copy fills the frame; the banner itself is shown whole */}
+                    {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
+                    <img src={bannerUrl} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover scale-110 blur-md opacity-60" />
+                    {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
+                    <img src={bannerUrl} alt="" className="relative h-full w-full object-contain" />
+                </div>
+            ) : (
+                <div className="relative w-full aspect-[3/1] overflow-hidden"
+                    style={{ background: `repeating-linear-gradient(135deg, rgba(255,255,255,0.08) 0 12px, transparent 12px 24px), linear-gradient(135deg, ${accent}, ${accent}B3)` }}>
+                    <Award size={72} className="absolute -right-2 -bottom-3 rotate-[-12deg] text-white/15" />
+                </div>
+            )}
+            <div className="flex items-center gap-3 px-4 py-3.5 flex-1">
+                {photoUrl ? (
+                    <button type="button" onClick={() => onView(photoUrl)} aria-label={`View photo: ${title}`}
+                        className="h-12 w-12 shrink-0 overflow-hidden rounded-full border-2 border-white bg-slate-200 shadow ring-1 ring-slate-200 cursor-zoom-in">
+                        {/* eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL */}
+                        <img src={photoUrl} alt={footer} className="h-full w-full object-cover" style={{ objectPosition: 'center 20%' }} />
+                    </button>
+                ) : (
+                    <div className="h-12 w-12 shrink-0 rounded-full flex items-center justify-center text-white text-base font-extrabold shadow"
+                        style={{ background: `linear-gradient(135deg, ${accent}, ${accent}CC)` }}>
+                        {footer.trim().charAt(0).toUpperCase()}
+                    </div>
+                )}
+                <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-semibold text-slate-500 truncate">{footer}</div>
+                    <div className="font-extrabold text-[14.5px] text-slate-900 leading-snug line-clamp-2" title={title}>{title}</div>
+                </div>
+                {meta[0] && <span className={`self-start shrink-0 max-w-[40%] truncate px-2.5 py-0.5 rounded-full text-[10.5px] font-bold ${gold ? 'bg-amber-100 text-amber-800' : 'bg-indigo-50 text-indigo-700'}`}>{meta[0]}</span>}
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t border-slate-100 px-4 py-2 text-[11px] text-slate-500">
+                <span className="truncate inline-flex items-center gap-1">{meta[1] ? <><Award size={12} /> {meta[1].replace(/^by /, '')}</> : null}</span>
+                {date && <span className="whitespace-nowrap">{date}</span>}
+            </div>
         </div>
-    </div>
-    <div style="text-align: right; font-size: 11.5px; color: #64748b;">
-        <div><b>Official Academic Document</b></div>
-        <div>Date: ${escapeHtml(formatDate(new Date().toISOString()))}</div>
-    </div>
-</header>
-${body}
-<footer>
-    <span>Generated by ClassSphere Academy Billing Engine</span>
-    <span>Official Computer-Generated Tax Document</span>
-</footer>
-<script>window.onload=function(){window.print()}<\/script></body></html>`);
-    w.document.close();
-    return true;
+    );
 }
 
 export default function ParentPortalPage() {
@@ -325,6 +398,7 @@ export default function ParentPortalPage() {
     const [payError, setPayError] = useState<string | null>(null);
 
     const [toast, setToast] = useState<string | null>(null);
+    const [photoView, setPhotoView] = useState<{ src: string; title: string } | null>(null);
 
     // Invoice viewing state
     const [viewingFinalInvoiceCourse, setViewingFinalInvoiceCourse] = useState<StudentCourseBreakdown | null>(null);
@@ -352,8 +426,25 @@ export default function ParentPortalPage() {
         void refresh();
         const interval = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 30_000);
         window.addEventListener('focus', refresh);
-        return () => { active = false; window.clearInterval(interval); window.removeEventListener('focus', refresh); };
+        // A new notification (notice, result, payment, absence…) means the household data changed: refetch now
+        window.addEventListener(NOTIFICATIONS_EVENT, refresh);
+        return () => {
+            active = false;
+            window.clearInterval(interval);
+            window.removeEventListener('focus', refresh);
+            window.removeEventListener(NOTIFICATIONS_EVENT, refresh);
+        };
     }, []);
+
+    // Deep links from notifications: /portal?page=fees opens that section
+    const searchParams = useSearchParams();
+    const requestedPage = searchParams.get('page');
+    const [appliedPageParam, setAppliedPageParam] = useState<string | null>(null);
+    if (requestedPage !== appliedPageParam) {
+        // Adjusting state while rendering (React's pattern for reacting to a changed input, no extra effect)
+        setAppliedPageParam(requestedPage);
+        if (requestedPage && PORTAL_PAGES.includes(requestedPage as Page)) setPage(requestedPage as Page);
+    }
 
     useEffect(() => {
         if (!household) return;
@@ -465,6 +556,18 @@ export default function ParentPortalPage() {
 
     const ward = household.wards.find(w => w.id === wardId) ?? household.wards[0];
     const money = (value: number) => formatMoney(value, household.currency, 2);
+    const portalCategory = mapAcademyTypeToCategory(household.academyType);
+    const activitiesLabel = portalCategory === 'sports' ? 'Sports & Activities' : 'Activities';
+    const showActivities = household.wards.some(w => hasAnyActivity(w.activities));
+    const isSports = portalCategory === 'sports';
+    const hasTests = household.wards.some(w => (w.testResults ?? []).length > 0 || (w.scheduledTests ?? []).length > 0);
+    const navPages = isSports
+        ? [...SPORTS_MENU, ...(hasTests ? ['results' as Page] : [])].map(id => PAGES.find(p => p.id === id)!).filter(Boolean)
+            .map(p => (p.id === 'practice' ? { ...p, icon: Dumbbell } : p))
+        : PAGES.filter(p => !SPORTS_ONLY.includes(p.id) && (p.id !== 'activities' || showActivities));
+    const pageLabel = (id: Page) => (isSports && SPORTS_LABELS[id]) || (id === 'activities' ? activitiesLabel
+        : id === 'results' && portalCategory !== 'tuition' ? 'Results'
+        : PAGES.find(p => p.id === id)?.label);
 
     if (!ward) {
         return (
@@ -636,6 +739,15 @@ export default function ParentPortalPage() {
         }
     };
 
+    const brand = portalBrand(household, ward);
+    const docCtx: DocContext = {
+        academy: { name: brand.name, logoUrl: brand.logoUrl ?? null, address: brand.address ?? null, phone: brand.phone ?? null, email: brand.email ?? null },
+        studentName: ward.name, studentCode: ward.enrollmentNumber || '—', branchName: ward.branchName, guardianName: household.guardianName, currency: household.currency,
+    };
+    const instTone = (status: string): Tone => (status === 'paid' ? 'ok' : status === 'overdue' || status === 'failed' ? 'bad' : status === 'verification_pending' ? 'info' : 'due');
+    const instLabel = (status: string) => STATUS_LABEL[status] ?? status;
+    const printOrWarn = (html: string, what: string) => { if (!openPrint(html)) showToast(`Allow pop-ups for this site to print the ${what}.`); };
+
     const downloadSlip = (p: {
         receiptNumber: string;
         paidAt: string;
@@ -645,295 +757,123 @@ export default function ParentPortalPage() {
         designation: string;
         invoiceNumber?: string;
     }) => {
-        if (!openPrintWindow(`Official Payment Receipt — ${p.receiptNumber}`, household,
-            `<div style="padding: 16px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; margin: 16px 0;">
-                <p style="margin: 0 0 8px 0;"><b>Receipt Number:</b> <span style="font-family: monospace;">${escapeHtml(p.receiptNumber)}</span> &nbsp;&nbsp; <b>Date:</b> ${escapeHtml(formatDate(p.paidAt))}</p>
-                <p style="margin: 0 0 8px 0;"><b>Student:</b> ${escapeHtml(ward.name)} &nbsp;&nbsp; <b>Parent/Guardian:</b> ${escapeHtml(household.guardianName)}</p>
-                <p style="margin: 0 0 8px 0;"><b>Payment For:</b> ${escapeHtml(p.designation)}</p>
-                <p style="margin: 0;"><b>Method:</b> ${escapeHtml(p.paymentMethod)} &nbsp;&nbsp; <b>Transaction Ref:</b> ${escapeHtml(p.reference || '—')}</p>
-            </div>
-            <div class="big" style="font-size: 28px; font-weight: bold; color: #047857; margin: 20px 0;">
-                ${escapeHtml(money(p.amount))} PAID
-            </div>
-            <p style="font-size: 12px; color: #64748B;">This receipt serves as official proof of payment recorded in ClassSphere.</p>`)) {
-            showToast('Allow pop-ups for this site to download the payment slip.');
-        }
+        // The same receipt the academy prints
+        printOrWarn(receiptHtml({ paymentId: p.receiptNumber, receiptNumber: p.receiptNumber, amount: p.amount, paymentMethod: p.paymentMethod, reference: p.reference,
+            status: 'posted', createdAt: p.paidAt, designation: p.designation, invoiceNumber: p.invoiceNumber }, docCtx), 'payment receipt');
     };
 
     const printFeeStatement = () => {
-        let rows = '';
-        if (courses.length > 0) {
-            rows = courses.flatMap(c => c.installments.map(i =>
-                `<tr><td>${escapeHtml(i.invoiceNumber)}</td><td>${escapeHtml(c.courseTitle)} - ${escapeHtml(i.designation)}</td><td>${escapeHtml(formatDate(i.dueDate))}</td><td>${escapeHtml(money(i.amount))}</td><td>${escapeHtml(money(i.paidAmount))}</td><td>${escapeHtml(money(i.balanceAmount))}</td><td>${escapeHtml(i.status)}</td></tr>`
-            )).join('');
-        } else {
-            rows = ward.invoices.map(i => `<tr><td>${escapeHtml(i.invoiceNumber)}</td><td>${escapeHtml(i.designation)}</td><td>${escapeHtml(i.billingPeriod)}</td><td>${escapeHtml(money(i.amount))}</td><td>—</td><td>${escapeHtml(money(i.balance))}</td><td>${escapeHtml(i.status)}</td></tr>`).join('');
-        }
-
-        if (!openPrintWindow(`Fee Statement — ${ward.name}`, household,
-            `<p><b>Student:</b> ${escapeHtml(ward.name)} &nbsp; <b>Branch:</b> ${escapeHtml(ward.branchName || 'Main Branch')}</p>
-<table><tr><th>Invoice</th><th>Course & Designation</th><th>Due Date</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th></tr>${rows}</table>
-<p style="margin-top: 16px;"><b>Total Course Dues:</b> ${escapeHtml(money(totalCourseFees))} &nbsp;&nbsp; <b>Total Paid:</b> ${escapeHtml(money(totalPaid))} &nbsp;&nbsp; <b style="color: #B91C1C;">Outstanding Balance:</b> ${escapeHtml(money(ward.balance))}</p>`)) {
-            showToast('Allow pop-ups for this site to print the fee statement.');
-        }
+        const rows = courses.length > 0
+            ? courses.flatMap(c => c.installments.map(i => `<tr><td class="mono">${escapeHtml(i.invoiceNumber)}</td><td><b>${escapeHtml(c.courseTitle)}</b><div class="sub">${escapeHtml(i.designation)}</div></td>
+<td class="nw">${escapeHtml(formatDate(i.dueDate))}</td><td class="n">${escapeHtml(money(i.amount))}</td><td class="n ok">${escapeHtml(money(i.paidAmount))}</td><td class="n ${i.balanceAmount > 0 ? 'bad' : ''}">${escapeHtml(money(i.balanceAmount))}</td><td>${chip(instLabel(i.status), instTone(i.status))}</td></tr>`)).join('')
+            : ward.invoices.map(i => `<tr><td class="mono">${escapeHtml(i.invoiceNumber)}</td><td>${escapeHtml(i.designation)}</td><td>${escapeHtml(i.billingPeriod)}</td><td class="n">${escapeHtml(money(i.amount))}</td><td class="n">—</td>
+<td class="n ${i.balance > 0 ? 'bad' : ''}">${escapeHtml(money(i.balance))}</td><td>${chip(instLabel(i.status), instTone(i.status))}</td></tr>`).join('');
+        const clear = ward.balance <= 0;
+        const body = `${hero({ label: clear ? 'All fees paid' : 'Outstanding balance', value: money(clear ? totalPaid : ward.balance), sub: clear ? 'No balance due' : `${money(totalPaid)} paid of ${money(totalCourseFees)}`,
+            tone: clear ? 'ok' : 'due', stamp: clear ? { text: 'PAID', sub: 'NO DUES' } : { text: 'DUE' } })}
+${cards(docCard('Student', field('Name', ward.name, 'big') + field('Enrollment no.', ward.enrollmentNumber, 'mono') + field('Guardian', household.guardianName) + field('Branch', ward.branchName)),
+            docCard('Summary', field('Total fees', money(totalCourseFees)) + field('Total paid', money(totalPaid), 'ok') + field('Outstanding', money(ward.balance), clear ? 'ok' : 'bad')))}
+${section('Invoices')}<table class="tbl"><thead><tr><th>Invoice</th><th>Course &amp; installment</th><th>Due</th><th class="n">Total</th><th class="n">Paid</th><th class="n">Balance</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="empty">No invoices yet.</td></tr>'}</tbody></table>
+${summary([['Total fees', money(totalCourseFees)], ['Total paid', money(totalPaid), 'ok'], ['Outstanding balance', money(ward.balance), clear ? 'ok' : 'bad']])}`;
+        printOrWarn(printShell({ title: `Fee Statement — ${ward.name}`, docType: 'Fee statement', number: ward.enrollmentNumber || null, date: formatDate(new Date().toISOString()), brand, body }), 'fee statement');
     };
 
+    const paymentsTable = (payments: CourseInstallment['payments']) => (payments && payments.length > 0
+        ? `<table class="tbl"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Reference</th><th class="n">Amount</th></tr></thead><tbody>${payments.map(p =>
+            `<tr><td class="mono">${escapeHtml(p.receiptNumber)}</td><td class="nw">${escapeHtml(formatDate(p.createdAt))}</td><td>${escapeHtml(p.paymentMethod || 'Online')}</td><td class="mono">${escapeHtml(p.reference || '—')}</td><td class="n ok"><b>${escapeHtml(money(p.amount))}</b></td></tr>`).join('')}</tbody></table>`
+        : '<div class="empty">No payment received yet.</div>');
+
     const printInstallmentInvoice = (inst: CourseInstallment, course: StudentCourseBreakdown) => {
-        if (!household || !ward) return;
-        const isSettled = inst.balanceAmount <= 0;
-        const totalInstallments = (course.installments || []).length;
-        const instNum = inst.installmentNumber || 1;
-
-        let paymentRows = '';
-        if (inst.payments && inst.payments.length > 0) {
-            paymentRows = `
-            <div style="margin-top: 14px;">
-                <div style="font-size: 12px; font-weight: 700; color: #1e3a8a; margin-bottom: 6px;">Recorded Payments for this Installment:</div>
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Receipt Number</th>
-                            <th>Date</th>
-                            <th>Method</th>
-                            <th>Reference</th>
-                            <th style="text-align: right;">Amount Paid</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${inst.payments.map(p => `
-                            <tr>
-                                <td style="font-family: monospace; font-weight: 600;">${escapeHtml(p.receiptNumber)}</td>
-                                <td>${escapeHtml(formatDate(p.createdAt))}</td>
-                                <td>${escapeHtml(p.paymentMethod || 'Online')}</td>
-                                <td style="font-family: monospace;">${escapeHtml(p.reference || '—')}</td>
-                                <td style="text-align: right; font-weight: 600; color: #047857;">${escapeHtml(money(p.amount))}</td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-            </div>`;
-        }
-
-        const body = `
-        <div style="text-align: center; margin-bottom: 16px;">
-            <div style="font-size: 16px; font-weight: 800; color: #1e3a8a; letter-spacing: 0.03em;">INSTALLMENT TAX INVOICE</div>
-            <div style="font-size: 11.5px; color: #64748b;">Course Tuition Installment Billing Record</div>
-        </div>
-
-        <div class="info-grid">
-            <div>
-                <div class="info-row"><span class="label">Student Name:</span> <span class="val">${escapeHtml(ward.name)}</span></div>
-                <div class="info-row"><span class="label">Enrollment ID:</span> <span class="val" style="font-family: monospace;">${escapeHtml(ward.enrollmentNumber || '—')}</span></div>
-                <div class="info-row"><span class="label">Parent / Guardian:</span> <span class="val">${escapeHtml(household.guardianName)}</span></div>
-                <div class="info-row"><span class="label">Campus Branch:</span> <span class="val">${escapeHtml(ward.branchName || 'Main Campus')}</span></div>
-            </div>
-            <div>
-                <div class="info-row"><span class="label">Invoice Number:</span> <span class="val" style="font-family: monospace; color: #1e3a8a;">${escapeHtml(inst.invoiceNumber)}</span></div>
-                <div class="info-row"><span class="label">Course Stream:</span> <span class="val">${escapeHtml(course.courseTitle)} (${escapeHtml(course.courseCode)})</span></div>
-                <div class="info-row"><span class="label">Installment:</span> <span class="val">Part ${instNum} of ${totalInstallments}</span></div>
-                <div class="info-row"><span class="label">Scheduled Due Date:</span> <span class="val">${escapeHtml(formatDate(inst.dueDate))}</span></div>
-            </div>
-        </div>
-
-        <table>
-            <thead>
-                <tr>
-                    <th>Item & Fee Description</th>
-                    <th style="text-align: right;">Scheduled Amount</th>
-                    <th style="text-align: right;">Credit Applied</th>
-                    <th style="text-align: right;">Net Payable</th>
-                    <th style="text-align: right;">Amount Paid</th>
-                    <th style="text-align: right;">Outstanding Balance</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td>
-                        <div style="font-weight: 700; color: #0f172a;">${escapeHtml(course.courseTitle)}</div>
-                        <div style="font-size: 11.5px; color: #64748b;">${escapeHtml(inst.designation)}</div>
-                    </td>
-                    <td style="text-align: right;">${escapeHtml(money(inst.originalAmount || inst.amount))}</td>
-                    <td style="text-align: right; color: #1d4ed8;">${inst.creditApplied > 0 ? '−' + escapeHtml(money(inst.creditApplied)) : '—'}</td>
-                    <td style="text-align: right; font-weight: 600;">${escapeHtml(money(inst.amount))}</td>
-                    <td style="text-align: right; font-weight: 600; color: #047857;">${escapeHtml(money(inst.paidAmount))}</td>
-                    <td style="text-align: right; font-weight: 700; color: ${inst.balanceAmount > 0 ? '#b91c1c' : '#047857'};">${escapeHtml(money(inst.balanceAmount))}</td>
-                </tr>
-            </tbody>
-        </table>
-
-        ${paymentRows}
-
-        ${isSettled ? `
-            <div class="stamp-box">
-                <div class="stamp-title">✓ INSTALLMENT SETTLED & PAID IN FULL</div>
-                <div class="stamp-subtitle">Total installment dues of ${escapeHtml(money(inst.amount))} have been fully reconciled. Remaining Balance: ₹0.00</div>
-            </div>
-        ` : `
-            <div style="margin-top: 14px; padding: 12px; background: #fffbeb; border: 1px solid #fef3c7; border-radius: 8px; font-size: 12px; color: #92400e;">
-                <b>Installment Balance Due:</b> ${escapeHtml(money(inst.balanceAmount))} due on ${escapeHtml(formatDate(inst.dueDate))}.
-            </div>
-        `}
-        `;
-
-        if (!openPrintWindow(`Installment Invoice — ${inst.invoiceNumber}`, household, body)) {
-            showToast('Allow pop-ups for this site to print the invoice.');
-        }
+        const settled = inst.balanceAmount <= 0;
+        const count = (course.installments || []).length;
+        const body = `${settled
+            ? hero({ label: 'Installment paid', value: money(inst.paidAmount || inst.amount), sub: amountInWords(inst.paidAmount || inst.amount, household.currency), tone: 'ok', stamp: { text: 'PAID', sub: 'IN FULL' } })
+            : hero({ label: 'Balance due', value: money(inst.balanceAmount), sub: `Due on ${formatDate(inst.dueDate)}`, tone: inst.status === 'overdue' ? 'bad' : 'due',
+                stamp: { text: inst.status === 'overdue' ? 'OVER DUE' : 'DUE', sub: instLabel(inst.status).toUpperCase() } })}
+${cards(docCard('Billed to', field('Student', ward.name, 'big') + field('Enrollment no.', ward.enrollmentNumber, 'mono') + field('Guardian', household.guardianName) + field('Branch', ward.branchName)),
+            docCard('Invoice details', field('Course', `${course.courseTitle} (${course.courseCode})`) + field('Installment', count > 1 ? `${inst.installmentNumber || 1} of ${count}` : 'One-time payment')
+                + field('Due date', formatDate(inst.dueDate)) + fieldHtml('Status', chip(instLabel(inst.status), instTone(inst.status)))))}
+<table class="tbl"><thead><tr><th>Description</th><th class="n">Amount</th></tr></thead><tbody>
+<tr><td><b>${escapeHtml(inst.designation)}</b><div class="sub">${escapeHtml(course.courseTitle)}</div></td><td class="n">${escapeHtml(money(inst.originalAmount || inst.amount))}</td></tr>
+${inst.creditApplied > 0 ? `<tr><td>Credit applied</td><td class="n">−${escapeHtml(money(inst.creditApplied))}</td></tr>` : ''}
+${inst.lateFeeAmount ? `<tr><td>Late fee</td><td class="n">${escapeHtml(money(inst.lateFeeAmount))}</td></tr>` : ''}
+<tr class="total"><td>Installment total</td><td class="n">${escapeHtml(money(inst.amount))}</td></tr>
+<tr><td>Amount received</td><td class="n ok"><b>${escapeHtml(money(inst.paidAmount))}</b></td></tr>
+<tr class="total"><td>Balance due</td><td class="n ${settled ? 'ok' : 'bad'}">${escapeHtml(money(inst.balanceAmount))}</td></tr></tbody></table>
+${section('Payments received')}${paymentsTable(inst.payments)}
+${inst.pendingVerification > 0 ? note(`<b>${escapeHtml(money(inst.pendingVerification))}</b> submitted and awaiting verification. It is not counted as received.`, 'info') : ''}`;
+        printOrWarn(printShell({ title: `Invoice ${inst.invoiceNumber}`, docType: 'Fee invoice', number: inst.invoiceNumber, date: `Due ${formatDate(inst.dueDate)}`, brand, body }), 'invoice');
     };
 
     const printFinalCourseInvoice = (course: StudentCourseBreakdown) => {
-        if (!household || !ward) return;
-        const finalInvNum = course.finalInvoiceNumber || `FINAL-INV-${course.courseCode}-${ward.enrollmentNumber || 'ENR'}`;
-        const finalDate = course.finalInvoiceDate || new Date().toISOString();
-
+        const settled = course.balanceAmount <= 0;
+        const number = course.finalInvoiceNumber || `${course.courseCode} / ${ward.enrollmentNumber || '—'}`;
+        const date = course.finalInvoiceDate || new Date().toISOString();
         const rows = (course.installments || []).map((inst, idx) => {
-            const paidDate = inst.payments?.[0]?.createdAt ? formatDate(inst.payments[0].createdAt) : (inst.balanceAmount <= 0 ? formatDate(inst.dueDate) : '—');
-            const receiptStr = inst.receiptNumber || (inst.payments?.[0]?.receiptNumber ?? (inst.balanceAmount <= 0 ? 'Settled' : '—'));
-            const pMethod = inst.paymentMethod || (inst.payments?.[0]?.paymentMethod ?? (inst.balanceAmount <= 0 ? 'Online' : '—'));
-
-            return `
-            <tr>
-                <td style="font-family: monospace; text-align: center; color: #64748b;">${inst.installmentNumber || idx + 1}</td>
-                <td>
-                    <div style="font-weight: 600; color: #0f172a;">${escapeHtml(inst.designation)}</div>
-                    <div style="font-size: 11px; color: #64748b; font-family: monospace;">${escapeHtml(inst.invoiceNumber)}</div>
-                </td>
-                <td style="white-space: nowrap;">${escapeHtml(formatDate(inst.dueDate))}</td>
-                <td style="text-align: right; font-weight: 500;">${escapeHtml(money(inst.amount))}</td>
-                <td style="text-align: right; font-weight: 600; color: #047857;">${escapeHtml(money(inst.paidAmount))}</td>
-                <td style="white-space: nowrap;">${escapeHtml(paidDate)}</td>
-                <td>
-                    <div>${escapeHtml(pMethod)}</div>
-                    <div style="font-size: 11px; font-family: monospace; color: #047857;">${escapeHtml(receiptStr)}</div>
-                </td>
-                <td style="text-align: center;">
-                    <span class="badge ${inst.balanceAmount <= 0 ? 'badge-paid' : 'badge-pending'}">
-                        ${inst.balanceAmount <= 0 ? 'PAID' : 'PENDING'}
-                    </span>
-                </td>
-            </tr>`;
+            const first = inst.payments?.[0];
+            const paidDate = first?.createdAt ? formatDate(first.createdAt) : '—';
+            const receipt = inst.receiptNumber || first?.receiptNumber || '—';
+            return `<tr><td class="c">${inst.installmentNumber || idx + 1}</td><td><b>${escapeHtml(inst.designation)}</b><div class="sub mono">${escapeHtml(inst.invoiceNumber)}</div></td>
+<td class="nw">${escapeHtml(formatDate(inst.dueDate))}</td><td class="n">${escapeHtml(money(inst.amount))}</td><td class="n ok"><b>${escapeHtml(money(inst.paidAmount))}</b></td>
+<td>${escapeHtml(paidDate)}<div class="sub mono">${escapeHtml(receipt)}</div></td><td>${chip(instLabel(inst.status), instTone(inst.status))}</td></tr>`;
         }).join('');
-
-        const body = `
-        <div style="text-align: center; margin-bottom: 18px;">
-            <div style="font-size: 17px; font-weight: 800; color: #1e3a8a; letter-spacing: 0.04em;">CONSOLIDATED COURSE TAX INVOICE & COMPLETION CERTIFICATE</div>
-            <div style="font-size: 12px; color: #64748b; margin-top: 2px;">Comprehensive fee schedule covering all installments settled in full</div>
-        </div>
-
-        <div class="info-grid">
-            <div>
-                <div class="info-row"><span class="label">Student Full Name:</span> <span class="val">${escapeHtml(ward.name)}</span></div>
-                <div class="info-row"><span class="label">Enrollment ID:</span> <span class="val" style="font-family: monospace;">${escapeHtml(ward.enrollmentNumber || '—')}</span></div>
-                <div class="info-row"><span class="label">Parent / Guardian:</span> <span class="val">${escapeHtml(household.guardianName)}</span></div>
-                <div class="info-row"><span class="label">Campus Branch:</span> <span class="val">${escapeHtml(ward.branchName || 'Main Campus')}</span></div>
-                <div class="info-row"><span class="label">Assigned Batch:</span> <span class="val">${escapeHtml(course.batchName || 'General Stream')}</span></div>
-            </div>
-            <div>
-                <div class="info-row"><span class="label">Final Invoice No:</span> <span class="val" style="font-family: monospace; font-size: 12.5px; color: #1e3a8a;">${escapeHtml(finalInvNum)}</span></div>
-                <div class="info-row"><span class="label">Course Stream:</span> <span class="val">${escapeHtml(course.courseTitle)} (${escapeHtml(course.courseCode)})</span></div>
-                <div class="info-row"><span class="label">Completion Date:</span> <span class="val">${escapeHtml(formatDate(finalDate))}</span></div>
-                <div class="info-row"><span class="label">Fee Plan:</span> <span class="val">${(course.installments || []).length} Scheduled Installments</span></div>
-                <div class="info-row"><span class="label">Course Status:</span> <span class="badge badge-paid">100% PAID IN FULL</span></div>
-            </div>
-        </div>
-
-        <div style="margin: 16px 0 6px 0; font-size: 12.5px; font-weight: 700; color: #1e3a8a;">
-            Itemized Schedule of All Course Installments
-        </div>
-
-        <table>
-            <thead>
-                <tr>
-                    <th style="width: 28px; text-align: center;">#</th>
-                    <th>Installment / Designation</th>
-                    <th>Scheduled Due</th>
-                    <th style="text-align: right;">Amount</th>
-                    <th style="text-align: right;">Paid</th>
-                    <th>Paid Date</th>
-                    <th>Method & Receipt</th>
-                    <th style="text-align: center;">Status</th>
-                </tr>
-            </thead>
-            <tbody>
-                ${rows}
-            </tbody>
-        </table>
-
-        <div style="display: flex; justify-content: flex-end; margin-top: 10px;">
-            <table style="width: 330px; margin: 0; font-size: 12.5px;">
-                <tr>
-                    <td style="border: none; padding: 4px 8px; color: #64748b;">Total Course Tuition Fee:</td>
-                    <td style="border: none; padding: 4px 8px; text-align: right; font-weight: 600;">${escapeHtml(money(course.totalFee))}</td>
-                </tr>
-                ${course.creditApplied > 0 ? `
-                <tr>
-                    <td style="border: none; padding: 4px 8px; color: #1d4ed8;">Scholarship / Credit Adjustment:</td>
-                    <td style="border: none; padding: 4px 8px; text-align: right; font-weight: 600; color: #1d4ed8;">−${escapeHtml(money(course.creditApplied))}</td>
-                </tr>` : ''}
-                <tr style="border-top: 1px solid #cbd5e1;">
-                    <td style="border: none; padding: 5px 8px; font-weight: 700; color: #0f172a;">Total Amount Paid:</td>
-                    <td style="border: none; padding: 5px 8px; text-align: right; font-weight: 800; color: #047857; font-size: 14px;">${escapeHtml(money(course.paidAmount))}</td>
-                </tr>
-                <tr style="border-top: 2px solid #047857;">
-                    <td style="border: none; padding: 5px 8px; font-weight: 700; color: #047857;">Outstanding Course Balance:</td>
-                    <td style="border: none; padding: 5px 8px; text-align: right; font-weight: 800; color: #047857; font-size: 14px;">${escapeHtml(money(course.balanceAmount))} (NIL)</td>
-                </tr>
-            </table>
-        </div>
-
-        <div class="stamp-box">
-            <div class="stamp-title">✓ COURSE FEE COMPLETED & PAID IN FULL</div>
-            <div class="stamp-subtitle">This official certificate verifies that all ${course.installments.length} installments for "${escapeHtml(course.courseTitle)}" have been settled in full. Zero outstanding balance.</div>
-        </div>
-
-        <p style="font-size: 11px; color: #64748b; margin-top: 14px;">
-            This is an official consolidated academic invoice and fee clearance certificate issued by ClassSphere. It serves as permanent proof of full fee payment for the enrolled course.
-        </p>
-        `;
-
-        if (!openPrintWindow(`Final Course Invoice — ${course.courseTitle}`, household, body)) {
-            showToast('Allow pop-ups for this site to print the invoice.');
-        }
+        const body = `${settled
+            ? hero({ label: 'Course fee fully paid', value: money(course.paidAmount), sub: amountInWords(course.paidAmount, household.currency), tone: 'ok', stamp: { text: 'PAID', sub: 'IN FULL' } })
+            : hero({ label: 'Outstanding balance', value: money(course.balanceAmount), sub: `${money(course.paidAmount)} paid`, tone: 'due', stamp: { text: 'DUE' } })}
+${cards(docCard('Billed to', field('Student', ward.name, 'big') + field('Enrollment no.', ward.enrollmentNumber, 'mono') + field('Guardian', household.guardianName) + field('Branch', ward.branchName)),
+            docCard('Course details', field('Course', `${course.courseTitle} (${course.courseCode})`) + field('Batch', course.batchName) + field('Installments', (course.installments || []).length)
+                + fieldHtml('Status', chip(settled ? 'Fully paid' : 'Balance due', settled ? 'ok' : 'due'))))}
+${section('Installments')}<table class="tbl"><thead><tr><th class="c">#</th><th>Installment</th><th>Due</th><th class="n">Amount</th><th class="n">Paid</th><th>Paid on / receipt</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>
+${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 ? [['Credit applied', `−${money(course.creditApplied)}`] as [string, string]] : []),
+            ['Total paid', money(course.paidAmount), 'ok'], ['Balance', money(course.balanceAmount), settled ? 'ok' : 'bad']])}`;
+        printOrWarn(printShell({ title: `Course invoice — ${course.courseTitle}`, docType: 'Course fee invoice', number, date: formatDate(date), brand, body }), 'invoice');
     };
 
     const printReportCard = (r: TestResult) => {
         const result = r.result;
         if (!result) return;
-        const rows = r.subjects.map(s => {
-            const m = result.marks[s.subjectId];
-            return `<tr><td>${escapeHtml(s.name)}</td><td>${m?.absent ? 'Absent' : escapeHtml(m?.marks)}</td><td>${escapeHtml(s.maxMarks)}</td><td>${escapeHtml(m?.grade)}</td><td>${escapeHtml(m?.remarks ?? '')}</td></tr>`;
-        }).join('');
-        if (!openPrintWindow(`Report Card — ${r.test.title}`, household,
-            `<p><b>Student:</b> ${escapeHtml(ward.name)} &nbsp; <b>Batch:</b> ${escapeHtml(r.test.batchName)} &nbsp; <b>Date:</b> ${escapeHtml(formatDate(r.test.testDate))}</p>
-<table><tr><th>Subject</th><th>Marks</th><th>Max</th><th>Grade</th><th>Remarks</th></tr>${rows}</table>
-<p><b>Total:</b> ${escapeHtml(result.total)} / ${escapeHtml(r.maxTotal)} &nbsp; <b>Percentage:</b> ${escapeHtml(result.percentage)}% &nbsp;
-<b>Grade:</b> ${escapeHtml(result.grade)} &nbsp; <b>Rank:</b> ${escapeHtml(result.rank)} of ${escapeHtml(r.summary.classSize)}</p>`)) {
-            showToast('Allow pop-ups for this site to print the report card.');
-        }
+        printOrWarn(reportCardHtml({
+            studentName: ward.name, enrollmentNumber: ward.enrollmentNumber, batchName: r.test.batchName, testTitle: r.test.title, testType: r.test.testType,
+            testDate: r.test.testDate, total: result.total, maxTotal: r.maxTotal, percentage: result.percentage, grade: result.grade, rank: result.rank,
+            classSize: r.summary.classSize, subjects: r.subjects.map(s => ({ name: s.name, maxMarks: s.maxMarks, ...result.marks[s.subjectId] })),
+        }, brand), 'report card');
     };
 
     const latestResult = ward.testResults.find(r => r.result?.grade);
 
     return (
-        <div className="min-h-screen grid grid-cols-[14rem_minmax(0,1fr)] grid-rows-[72px_minmax(0,1fr)] bg-slate-50 text-slate-900 text-sm">
+        <div className="min-h-screen grid grid-cols-[14rem_minmax(0,1fr)] grid-rows-[89px_minmax(0,1fr)] bg-slate-50 text-slate-900 text-sm">
+            {photoView && (
+                <div role="dialog" aria-modal="true" aria-label={photoView.title} onClick={() => setPhotoView(null)}
+                    className="fixed inset-0 z-[10050] flex cursor-zoom-out flex-col items-center justify-center bg-slate-900/80 p-6">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL */}
+                    <img src={photoView.src} alt={photoView.title} className="max-h-[calc(100vh-110px)] max-w-[min(960px,100%)] rounded-xl object-contain shadow-2xl" />
+                    <div className="mt-3.5 text-center text-sm font-semibold text-white">{photoView.title}</div>
+                    <div className="mt-1 text-xs text-white/70">Click anywhere to close</div>
+                </div>
+            )}
             {toast && (
                 <div className="fixed bottom-4 right-4 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs flex items-center gap-2">
                     <CheckCircle size={14} className="text-emerald-400" /> {toast}
                 </div>
             )}
 
-                <header className="sticky top-0 z-20 col-span-2 flex h-[72px] min-h-0 items-center justify-between gap-4 border-b border-slate-200 border-l-0 bg-white/95 px-6 backdrop-blur-xl" style={{ borderLeft: "none", boxShadow: "none" }}>
-                    <div className="flex min-w-0 items-center gap-4">
+                <header className="sticky top-0 z-20 col-span-2 flex h-[89px] min-h-0 items-center justify-between gap-4 border-b border-slate-200 border-l-0 bg-white/95 px-6 backdrop-blur-xl" style={{ borderLeft: "none", boxShadow: "none" }}>
+                    {/* Same sizes as the academy panel header (components/Topbar.tsx); the logo is clipped to the bar's height */}
+                    <div className="flex h-[88px] min-w-0 flex-1 items-center gap-[22px]" style={{ clipPath: 'inset(0 -100vw)' }}>
                         {household.logoUrl ? (
                             // eslint-disable-next-line @next/next/no-img-element -- academy logo is a data URL
-                            <img src={household.logoUrl} alt={household.organizationName} className="h-24 w-24 shrink-0 object-contain" />
+                            <img src={household.logoUrl} alt={household.organizationName} className="mr-3 shrink-0 object-contain"
+                                style={{ height: 79.65, width: 'auto', maxWidth: 254, transform: 'scale(1.2)', transformOrigin: 'left center' }} />
                         ) : (
-                            <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-500 text-2xl font-bold text-white shadow-md shadow-indigo-200">
+                            <div className="flex h-[58px] w-[58px] shrink-0 items-center justify-center rounded-[14px] bg-gradient-to-br from-indigo-600 to-cyan-500 text-2xl font-bold text-white shadow-md shadow-indigo-200">
                                 {household.organizationName.charAt(0)}
                             </div>
                         )}
-                        <div className="min-w-0">
-                            <div className="truncate text-xl font-extrabold tracking-tight text-slate-900" title={household.organizationName}>{household.organizationName}</div>
-                            <div className="mt-0.5 text-xs font-semibold text-slate-500">Parent Portal</div>
+                        <div className="mt-[5px] min-w-0">
+                            <div className="truncate text-slate-900" title={household.organizationName}
+                                style={{ fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: 800, fontSize: '23px', letterSpacing: '-0.025em', lineHeight: 1.15 }}>{household.organizationName}</div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold text-slate-500">Parent Portal</div>
                         </div>
                     </div>
                     <div className="ml-auto flex shrink-0 items-center gap-3">
@@ -950,7 +890,7 @@ export default function ParentPortalPage() {
                         </div>
                     </div>
                 </header>
-            <aside className="w-56 shrink-0 border-0 border-r-0 bg-white flex flex-col sticky top-[72px] h-[calc(100vh-72px)]" style={{ borderRight: "none" }}>
+            <aside className="w-56 shrink-0 border-0 border-r-0 bg-white flex flex-col sticky top-[89px] h-[calc(100vh-89px)]" style={{ borderRight: "none" }}>
                 <div className="p-3 border-b border-slate-100">
                     <div className={`${eyebrow} px-1 mb-1.5`}>{household.wards.length > 1 ? 'Your children' : 'Your child'}</div>
                     <div className="flex flex-col gap-1">
@@ -965,10 +905,10 @@ export default function ParentPortalPage() {
                 </div>
 
                 <nav className="flex-1 overflow-y-auto p-3 flex flex-col gap-0.5">
-                    {PAGES.map(p => (
+                    {navPages.map(p => (
                         <button key={p.id} onClick={() => setPage(p.id)}
                             className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] cursor-pointer transition ${page === p.id ? 'bg-[#1e3a8a] text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
-                            <p.icon size={15} /> {p.label}
+                            <p.icon size={15} /> {pageLabel(p.id)}
                         </button>
                     ))}
                 </nav>
@@ -1001,7 +941,7 @@ export default function ParentPortalPage() {
                     {/* In-page Header (Title, Student/Program Subtitle, Branch & Session) */}
                     <div className="flex items-center justify-between gap-4 flex-wrap">
                         <div className="min-w-0">
-                            <h1 className="text-lg font-bold text-slate-900">{PAGES.find(p => p.id === page)?.label}</h1>
+                            <h1 className="text-lg font-bold text-slate-900">{pageLabel(page)}</h1>
                             <p className="text-xs text-slate-500 truncate">{ward.name} • {ward.enrolledSubjects}</p>
                         </div>
                         <div className="flex items-center gap-2 text-xs text-slate-600 shrink-0">
@@ -1048,10 +988,10 @@ export default function ParentPortalPage() {
                                 <div>
                                     <div className={eyebrow}>Current Track</div>
                                     <h2 className="text-base font-bold mt-0.5">{ward.track}</h2>
-                                    <p className="text-xs text-slate-500">{ward.division} • Matriculated {ward.matriculationYear}</p>
+                                    <p className="text-xs text-slate-500">{ward.division} • Joined {ward.matriculationYear}</p>
                                 </div>
                                 <div className="flex items-center gap-2">
-                                    <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"><Flame size={14} /> Log Practice</button>
+                                    <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"><Flame size={14} /> {isSports ? 'Log Training' : 'Log Practice'}</button>
                                     <button onClick={() => setModal('absence')} className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"><Send size={13} /> Request Absence</button>
                                 </div>
                             </section>
@@ -1069,8 +1009,31 @@ export default function ParentPortalPage() {
                                     tone={ward.balance > 0 ? 'text-red-600' : 'text-emerald-700'}
                                     onClick={() => setPage('fees')}
                                 />
-                                <Stat label="Latest result" value={latestResult?.result?.grade ?? '—'} sub={latestResult ? `${latestResult.test.title} • ${latestResult.result?.percentage}%` : 'No results yet'} onClick={() => setPage('results')} />
-                                <Stat label="Practice" value={`${ward.practiceHours} h`} sub={`${ward.practiceStreakDays}-day streak`} onClick={() => setPage('practice')} />
+                                {isSports ? (() => {
+                                    const acts = ward.activities;
+                                    const today = localToday();
+                                    const plan = (acts?.memberships ?? []).find(m => m.status === 'active' || m.status === 'expiring') ?? (acts?.memberships ?? [])[0];
+                                    const next = (acts?.events ?? []).filter(e => e.date.slice(0, 10) >= today && e.status === 'scheduled')
+                                        .sort((x, y) => `${x.date}${x.startTime ?? ''}`.localeCompare(`${y.date}${y.startTime ?? ''}`))[0];
+                                    return (
+                                        <>
+                                            <Stat label="Membership"
+                                                value={!plan ? '—' : plan.status === 'active' || plan.status === 'expiring' ? (plan.daysLeft !== null && plan.daysLeft !== undefined ? `${Math.max(0, plan.daysLeft)} days left` : 'Active') : titleCase(plan.status)}
+                                                sub={plan ? `${plan.planName}${plan.status === 'expiring' ? ' • renew soon' : ''}` : 'No membership plan'}
+                                                tone={!plan ? 'text-slate-900' : plan.status === 'expiring' || plan.status === 'expired' ? 'text-amber-700' : 'text-emerald-700'}
+                                                onClick={() => setPage('membership')} />
+                                            <Stat label={next?.kind === 'match' ? 'Next match' : 'Next event'}
+                                                value={next ? formatDate(next.date) : '—'}
+                                                sub={next ? `${next.title}${next.opponent ? ` vs ${next.opponent}` : ''}` : 'Nothing scheduled'}
+                                                onClick={() => setPage(next?.kind === 'tournament' ? 'tournaments' : 'matches')} />
+                                        </>
+                                    );
+                                })() : (
+                                    <>
+                                        <Stat label="Latest result" value={latestResult?.result?.grade ?? '—'} sub={latestResult ? `${latestResult.test.title} • ${latestResult.result?.percentage}%` : 'No results yet'} onClick={() => setPage('results')} />
+                                        <Stat label="Practice" value={`${ward.practiceHours} h`} sub={`${ward.practiceStreakDays}-day streak`} onClick={() => setPage('practice')} />
+                                    </>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1133,47 +1096,54 @@ export default function ParentPortalPage() {
                                             if (ward.distinctions.length === 0 && boardOthers.length === 0) {
                                                 return <p className="m-auto py-6 text-center text-slate-500 text-xs">No achievements yet.</p>;
                                             }
+                                            const rows = [
+                                                ...ward.distinctions.slice(0, 3).map(d => ({ key: d.id, own: true, title: d.title, photoUrl: d.photoUrl, bannerUrl: d.bannerUrl, name: ward.preferredName, level: d.grade, date: null as string | null })),
+                                                ...boardOthers.map(a => ({ key: a.achievementId, own: false, title: a.title, photoUrl: a.photoUrl, bannerUrl: a.bannerUrl, name: a.studentName, level: a.level, date: a.awardDate })),
+                                            ].slice(0, 4);
                                             return (
-                                                <div className="flex flex-col gap-2.5">
-                                                    {ward.distinctions.slice(0, 3).map(d => (
-                                                        <div key={d.id} className="group flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-amber-50/85 via-white to-white border border-amber-200/80 border-l-4 border-l-amber-400 shadow-xs hover:shadow-sm transition">
-                                                            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                                                                <Award size={19} />
-                                                            </div>
-                                                            <div className="min-w-0 flex-1">
-                                                                <div className="font-bold text-[13.5px] text-slate-900 truncate">{d.title}</div>
-                                                                <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
-                                                                    {d.issuer && <span className="font-medium text-slate-600">{d.issuer}</span>}
-                                                                    {d.grade && (
-                                                                        <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">
-                                                                            {d.grade}
-                                                                        </span>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                    {rows.map(r => {
+                                                        const accent = r.own ? '#F59E0B' : '#1E3A8A';
+                                                        return (
+                                                            <div key={r.key} className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs hover:shadow-sm transition flex flex-col">
+                                                                {r.bannerUrl ? (
+                                                                    <div className="relative block w-full aspect-[3/1] overflow-hidden bg-slate-900">
+                                                                        {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
+                                                                        <img src={r.bannerUrl} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover scale-110 blur-md opacity-60" />
+                                                                        {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
+                                                                        <img src={r.bannerUrl} alt="" className="relative h-full w-full object-contain" />
+                                                                    </div>
+                                                                ) : (
+                                                                    <div className="relative w-full aspect-[3/1] overflow-hidden"
+                                                                        style={{ background: `repeating-linear-gradient(135deg, rgba(255,255,255,0.08) 0 10px, transparent 10px 20px), linear-gradient(135deg, ${accent}, ${accent}B3)` }}>
+                                                                        <Award size={48} className="absolute -right-1 -bottom-2 rotate-[-12deg] text-white/20" />
+                                                                    </div>
+                                                                )}
+                                                                <div className="flex items-center gap-2.5 px-3 py-2.5 flex-1">
+                                                                    {r.photoUrl ? (
+                                                                        <button type="button" onClick={() => setPhotoView({ src: r.photoUrl!, title: `${r.title} · ${r.name}` })} aria-label={`View photo: ${r.title}`}
+                                                                            className="h-9 w-9 shrink-0 overflow-hidden rounded-full border-2 border-white bg-slate-200 shadow ring-1 ring-slate-200 cursor-zoom-in">
+                                                                            {/* eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL */}
+                                                                            <img src={r.photoUrl} alt={r.name} className="h-full w-full object-cover" style={{ objectPosition: 'center 20%' }} />
+                                                                        </button>
+                                                                    ) : (
+                                                                        <div className="h-9 w-9 shrink-0 rounded-full flex items-center justify-center text-white text-sm font-extrabold shadow"
+                                                                            style={{ background: `linear-gradient(135deg, ${accent}, ${accent}CC)` }}>
+                                                                            {r.name.trim().charAt(0).toUpperCase()}
+                                                                        </div>
                                                                     )}
-                                                                </div>
-                                                            </div>
-                                                            <span className="px-2.5 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider bg-white text-amber-700 border-amber-200 shadow-2xs shrink-0">
-                                                                {ward.preferredName}
-                                                            </span>
-                                                        </div>
-                                                    ))}
-                                                    {boardOthers
-                                                        .slice(0, Math.max(0, 4 - Math.min(3, ward.distinctions.length)))
-                                                        .map(a => (
-                                                            <div key={a.achievementId} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-slate-50/90 via-white to-white border border-slate-200/90 border-l-4 border-l-[#1e3a8a] shadow-xs hover:shadow-sm transition">
-                                                                <div className="h-10 w-10 rounded-xl bg-[#1e3a8a]/10 text-[#1e3a8a] flex items-center justify-center shrink-0">
-                                                                    <Award size={19} />
-                                                                </div>
-                                                                <div className="min-w-0 flex-1">
-                                                                    <div className="font-bold text-[13.5px] text-slate-900 truncate">{a.title}</div>
-                                                                    <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
-                                                                        <span className="font-medium text-slate-700">{a.studentName}</span>
-                                                                        <span>•</span>
-                                                                        <span className="px-2 py-0.5 rounded-full bg-blue-50 text-[#1e3a8a] font-semibold text-[10px]">{a.level} level</span>
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="font-bold text-[13px] text-slate-900 leading-snug truncate" title={r.title}>{r.title}</div>
+                                                                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] text-slate-500 min-w-0">
+                                                                            <span className="font-semibold text-slate-600 max-w-full truncate">{r.name}</span>
+                                                                            {r.own && <span className="shrink-0 px-1.5 py-px rounded bg-amber-100 text-amber-800 font-semibold">Your child</span>}
+                                                                            {r.level && <span className="shrink-0 px-1.5 py-px rounded bg-slate-100 text-slate-600 font-semibold">{r.level}</span>}
+                                                                        </div>
                                                                     </div>
                                                                 </div>
-                                                                <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">{formatDate(a.awardDate)}</span>
                                                             </div>
-                                                        ))}
+                                                        );
+                                                    })}
                                                 </div>
                                             );
                                         })()}
@@ -1770,7 +1740,7 @@ export default function ParentPortalPage() {
                                         <div className={eyebrow}>Cohort comparison</div>
                                         <div className="mt-4 flex flex-col gap-3">
                                             <div className="text-2xl font-bold text-[#1e3a8a]">{ward.practiceHours} hours logged</div>
-                                            <p className="text-xs text-slate-600">{ward.practiceCohortDiff}</p>
+                                            <p className="text-xs text-slate-600">{ward.practiceHours > 0 ? ward.practiceCohortDiff : 'No practice logged yet'}</p>
                                             <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold self-start cursor-pointer flex items-center gap-1.5"><Flame size={14} /> Add Practice Entry</button>
                                         </div>
                                     </section>
@@ -1984,61 +1954,53 @@ export default function ParentPortalPage() {
                         </section>
                     )}
 
+                    {page === 'activities' && <ActivitiesSection ward={ward} money={money} />}
+                    {page === 'matches' && <ActivitiesSection ward={ward} money={money} show={['teams', 'fixtures', 'results']} kinds={k => k !== 'tournament'} />}
+                    {page === 'tournaments' && <ActivitiesSection ward={ward} money={money} show={['fixtures', 'results']} kinds={k => k === 'tournament'} />}
+                    {page === 'progress' && (
+                        <>
+                            <ActivitiesSection ward={ward} money={money} show={['skills']} />
+                            {(ward.testResults ?? []).length > 0 && (
+                                <button type="button" onClick={() => setPage('results')} className={`${card} mt-4 w-full text-left flex items-center justify-between text-sm font-semibold text-[#1e3a8a] hover:bg-slate-50`}>
+                                    See test results <ChevronRight size={15} />
+                                </button>
+                            )}
+                        </>
+                    )}
+                    {page === 'membership' && <ActivitiesSection ward={ward} money={money} show={['memberships']} />}
+                    {page === 'equipment' && <ActivitiesSection ward={ward} money={money} show={['equipment']} />}
+
                     {page === 'achievements' && (() => {
                         const ownIds = new Set(ward.distinctions.map(d => d.id));
                         const boardOthers = (household.achievementBoard ?? []).filter(a => !ownIds.has(a.achievementId));
                         return (
                             <div className="grid grid-cols-1 gap-4">
                                 <section className={card}>
-                                    <div className={eyebrow}>{ward.preferredName}&apos;s achievements</div>
-                                    <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
-                                        {ward.distinctions.length === 0 && <p className="col-span-full py-4 text-center text-slate-500 text-xs">No personal achievements yet.</p>}
+                                    {ward.distinctions.length === 0 ? (
+                                        <>
+                                            <div className={eyebrow}>{ward.preferredName}&apos;s achievements</div>
+                                            <p className="mt-3 py-4 text-center text-slate-500 text-xs">No personal achievements yet.</p>
+                                        </>
+                                    ) : (
+                                    <CardSlider key={ward.id} title={`${ward.preferredName}'s achievements`} label={`${ward.preferredName}'s achievements`}>
                                         {ward.distinctions.map(d => (
-                                            <div key={d.id} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-amber-50/85 via-white to-white border border-amber-200/80 border-l-4 border-l-amber-400 shadow-xs">
-                                                <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                                                    <Award size={19} />
-                                                </div>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="font-bold text-[13.5px] text-slate-900 truncate">{d.title}</div>
-                                                    <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
-                                                        {d.issuer && <span className="font-medium text-slate-600">{d.issuer}</span>}
-                                                        {d.grade && (
-                                                            <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">
-                                                                {d.grade}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
+                                            <AchievementTile key={d.id} tone="gold" title={d.title} photoUrl={d.photoUrl} bannerUrl={d.bannerUrl}
+                                                meta={[d.grade, d.issuer ? `by ${d.issuer}` : null]} footer={ward.preferredName}
+                                                onView={src => setPhotoView({ src, title: `${d.title} · ${ward.preferredName}` })} />
                                         ))}
-                                    </div>
+                                    </CardSlider>
+                                    )}
                                 </section>
 
                                 {boardOthers.length > 0 && (
                                     <section className={card}>
-                                        <div className={eyebrow}>Academy Achievement Board</div>
-                                        <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        <CardSlider title="Academy Achievement Board" label="academy achievements">
                                             {boardOthers.map(a => (
-                                                <div key={a.achievementId} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/60 via-white to-white border border-slate-200 border-l-4 border-l-[#1e3a8a] shadow-xs">
-                                                    <div className="h-10 w-10 rounded-xl bg-[#1e3a8a] text-white flex items-center justify-center shrink-0 shadow-xs">
-                                                        <Award size={19} />
-                                                    </div>
-                                                    <div className="min-w-0 flex-1">
-                                                        <div className="font-bold text-[13.5px] text-slate-900 truncate">{a.title}</div>
-                                                        <div className="text-[11.5px] font-semibold text-[#1e3a8a] mt-0.5">{a.studentName}</div>
-                                                        <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
-                                                            {a.level && (
-                                                                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold text-[10px] border border-indigo-200/70">
-                                                                    {a.level}
-                                                                </span>
-                                                            )}
-                                                            {a.issuer && <span>{a.issuer}</span>}
-                                                            {a.awardDate && <span>• {formatDate(a.awardDate)}</span>}
-                                                        </div>
-                                                    </div>
-                                                </div>
+                                                <AchievementTile key={a.achievementId} tone="navy" title={a.title} photoUrl={a.photoUrl} bannerUrl={a.bannerUrl}
+                                                    meta={[a.level, a.issuer ? `by ${a.issuer}` : null]} footer={a.studentName} date={a.awardDate ? formatDate(a.awardDate) : null}
+                                                    onView={src => setPhotoView({ src, title: `${a.title} · ${a.studentName}` })} />
                                             ))}
-                                        </div>
+                                        </CardSlider>
                                     </section>
                                 )}
                             </div>
@@ -2417,6 +2379,229 @@ export default function ParentPortalPage() {
     );
 }
 
+const MEMBERSHIP_BADGE: Record<string, { label: string; cls: string }> = {
+    active: { label: 'Active', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+    expiring: { label: 'Expiring soon', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+    expired: { label: 'Expired', cls: 'bg-red-50 text-red-700 border-red-200' },
+    upcoming: { label: 'Starts soon', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
+    paused: { label: 'Paused', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+    cancelled: { label: 'Cancelled', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
+};
+const RESULT_BADGE: Record<string, string> = {
+    won: 'bg-emerald-50 text-emerald-700 border-emerald-200', pass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    lost: 'bg-red-50 text-red-700 border-red-200', fail: 'bg-red-50 text-red-700 border-red-200',
+    drawn: 'bg-slate-100 text-slate-700 border-slate-200',
+};
+const titleCase = (v: string) => v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ');
+
+function ActivityEmpty({ text }: { text: string }) {
+    return <p className="col-span-full py-4 text-center text-slate-500 text-xs">{text}</p>;
+}
+
+/** Parent view of the sports / activity modules for one child (GET /portal → wards[].activities). */
+type ActivityBlock = 'teams' | 'fixtures' | 'results' | 'memberships' | 'skills' | 'equipment';
+function ActivitiesSection({ ward, money, show, kinds }: {
+    ward: Ward; money: (v: number) => string;
+    /** Blocks to show (all when left out) and the event kinds for fixtures / results (all when left out). */
+    show?: ActivityBlock[]; kinds?: (kind: string) => boolean;
+}) {
+    const all: WardActivities = ward.activities ?? { teams: [], events: [], memberships: [], assessments: [], equipment: [] };
+    const a: WardActivities = kinds ? { ...all, events: all.events.filter(e => kinds(e.kind)) } : all;
+    const on = (b: ActivityBlock) => !show || show.includes(b);
+    const tournamentsOnly = Boolean(kinds && !kinds('match') && kinds('tournament'));
+    const today = localToday();
+    const name = ward.preferredName || ward.name;
+    const upcoming = a.events
+        .filter(e => e.date.slice(0, 10) >= today && e.status !== 'completed')
+        .sort((x, y) => `${x.date}${x.startTime ?? ''}`.localeCompare(`${y.date}${y.startTime ?? ''}`));
+    const results = a.events
+        .filter(e => e.status === 'completed' || (e.date.slice(0, 10) < today && e.status !== 'cancelled'))
+        .sort((x, y) => y.date.localeCompare(x.date));
+    const assessments = [...a.assessments].sort((x, y) => y.date.localeCompare(x.date));
+    const kindIcon = (kind: string) => kind === 'match' ? Trophy : kind === 'tournament' ? Medal : Calendar;
+
+    return (
+        <div className="grid grid-cols-1 gap-4">
+            {on('teams') && (
+                <section className={card}>
+                    <div className={eyebrow}>{name}&apos;s teams</div>
+                    <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {a.teams.length === 0 && <ActivityEmpty text={`${name} isn't in a team yet.`} />}
+                        {a.teams.map((t, i) => (
+                            <div key={`${t.name}-${i}`} className="flex items-center gap-3.5 p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/60 via-white to-white border border-slate-200 border-l-4 border-l-[#1e3a8a] shadow-xs">
+                                <div className="h-10 w-10 rounded-xl bg-[#1e3a8a] text-white flex items-center justify-center shrink-0 shadow-xs">
+                                    {t.jerseyNumber !== null && t.jerseyNumber !== undefined ? <span className="text-sm font-bold">#{t.jerseyNumber}</span> : <Users size={19} />}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                    <div className="font-bold text-[13.5px] text-slate-900 truncate">{t.name}</div>
+                                    <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                        {t.discipline && <span className="font-medium text-slate-600">{t.discipline}</span>}
+                                        {t.position && <span>• {t.position}</span>}
+                                        {t.isCaptain && <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold text-[10px]">Captain</span>}
+                                        {t.coach && <span>• Coach {t.coach}</span>}
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </section>
+            )}
+
+            {on('fixtures') && (
+                <section className={card}>
+                    <div className={eyebrow}>{tournamentsOnly ? 'Upcoming tournaments' : 'Upcoming fixtures & events'}</div>
+                    <div className="mt-3 flex flex-col gap-2">
+                        {upcoming.length === 0 && <ActivityEmpty text={tournamentsOnly ? `${name} isn't entered in an upcoming tournament.` : 'No matches or events scheduled in the next 90 days.'} />}
+                        {upcoming.map(e => {
+                            const Icon = kindIcon(e.kind);
+                            return (
+                                <div key={e.eventId} className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+                                    <div className="h-11 w-11 rounded-xl bg-white border border-slate-200 flex flex-col items-center justify-center shrink-0">
+                                        <span className="text-[13px] font-bold text-[#1e3a8a] leading-none">{Number(e.date.slice(8, 10))}</span>
+                                        <span className="text-[9px] uppercase font-semibold text-slate-500">{new Date(Number(e.date.slice(0, 4)), Number(e.date.slice(5, 7)) - 1, 1).toLocaleDateString(undefined, { month: 'short' })}</span>
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="font-semibold text-[13px] text-slate-900 truncate flex items-center gap-1.5"><Icon size={13} className="text-[#1e3a8a] shrink-0" /> {e.title}</div>
+                                        <div className="mt-0.5 flex items-center gap-2 flex-wrap text-[11px] text-slate-500">
+                                            <span>{titleCase(e.kind)}</span>
+                                            {e.opponent && <span>• vs {e.opponent}</span>}
+                                            <span>• {formatDate(e.date)}{e.startTime ? `, ${e.startTime.slice(0, 5)}` : ''}</span>
+                                            {e.venue && <span className="flex items-center gap-0.5"><MapPin size={11} /> {e.venue}</span>}
+                                        </div>
+                                    </div>
+                                    {e.status === 'cancelled'
+                                        ? <span className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-slate-100 text-slate-500 border-slate-200">Cancelled</span>
+                                        : e.date.slice(0, 10) === today && <span className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-amber-50 text-amber-700 border-amber-200">Today</span>}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
+
+            {on('results') && (
+                <section className={card}>
+                    <div className={eyebrow}>{tournamentsOnly ? 'Tournament results' : 'Recent results'}</div>
+                    <div className="mt-3 flex flex-col gap-2">
+                        {results.length === 0 && <ActivityEmpty text="No results from the last 60 days." />}
+                        {results.map(e => {
+                            const outcome = e.myResult || e.result;
+                            const pending = e.status !== 'completed';
+                            return (
+                                <div key={e.eventId} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200">
+                                    <div className="min-w-0">
+                                        <div className="font-semibold text-[13px] text-slate-900 truncate">{e.title}</div>
+                                        <div className="mt-0.5 text-[11px] text-slate-500 flex flex-wrap gap-2">
+                                            <span>{titleCase(e.kind)}</span>
+                                            {e.opponent && <span>• vs {e.opponent}</span>}
+                                            <span>• {formatDate(e.date)}</span>
+                                            {e.score && <span className="font-semibold text-slate-700">• Score {e.score}</span>}
+                                        </div>
+                                    </div>
+                                    {pending
+                                        ? <span className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-amber-50 text-amber-700 border-amber-200 shrink-0">Result awaited</span>
+                                        : outcome
+                                            ? <span className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${RESULT_BADGE[outcome.toLowerCase()] ?? 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}>{titleCase(outcome)}</span>
+                                            : <span className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-slate-100 text-slate-600 border-slate-200 shrink-0">Completed</span>}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
+
+            {on('memberships') && (
+                <section className={card}>
+                    <div className={eyebrow}>Memberships</div>
+                    <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {a.memberships.length === 0 && <ActivityEmpty text={`${name} has no membership plans.`} />}
+                        {a.memberships.map((m, i) => {
+                            const badge = MEMBERSHIP_BADGE[m.status] ?? { label: titleCase(m.status), cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+                            const live = m.status === 'active' || m.status === 'expiring';
+                            return (
+                                <div key={`${m.planName}-${m.startDate}-${i}`} className="p-3.5 rounded-xl border border-slate-200">
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                            <div className="font-bold text-[13.5px] text-slate-900 truncate flex items-center gap-1.5"><ShieldCheck size={14} className="text-[#1e3a8a] shrink-0" /> {m.planName}</div>
+                                            <div className="mt-1 text-[11px] text-slate-500">{formatDate(m.startDate)} – {formatDate(m.endDate)} • {money(m.amount)}</div>
+                                        </div>
+                                        <span className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${badge.cls}`}>{badge.label}</span>
+                                    </div>
+                                    {live && m.daysLeft !== null && m.daysLeft !== undefined && (
+                                        <div className={`mt-2 text-[11.5px] font-semibold ${m.status === 'expiring' ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                            {m.daysLeft <= 0 ? 'Ends today' : `${m.daysLeft} day${m.daysLeft === 1 ? '' : 's'} left`}
+                                            {m.status === 'expiring' && ' — please renew with the academy'}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
+
+            {on('skills') && (
+                <section className={card}>
+                    <div className={eyebrow}>Skill reports</div>
+                    <div className="mt-3 flex flex-col gap-3">
+                        {assessments.length === 0 && <ActivityEmpty text="No skill assessments recorded yet." />}
+                        {assessments.map((s, i) => (
+                            <div key={`${s.title}-${s.date}-${i}`} className="p-3.5 rounded-xl border border-slate-200">
+                                <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <div className="font-bold text-[13.5px] text-slate-900 truncate flex items-center gap-1.5"><Star size={14} className="text-amber-500 shrink-0" /> {s.title}</div>
+                                        <div className="mt-1 text-[11px] text-slate-500">{formatDate(s.date)}{s.level ? ` • ${s.level}` : ''}</div>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        {s.overallScore !== null && s.overallScore !== undefined && <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/70 font-semibold text-[10.5px]">{s.overallScore}/10</span>}
+                                        {s.result && <span className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${RESULT_BADGE[s.result.toLowerCase()] ?? 'bg-slate-100 text-slate-600 border-slate-200'}`}>{titleCase(s.result)}</span>}
+                                    </div>
+                                </div>
+                                {s.scores.length > 0 && (
+                                    <div className="mt-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                        {s.scores.map((sc, j) => (
+                                            <div key={`${sc.skill}-${j}`} className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5">
+                                                <div className="text-[10.5px] text-slate-500 truncate">{sc.skill}</div>
+                                                <div className="text-[13px] font-bold text-slate-900">{sc.score ?? '—'}<span className="text-[10px] font-medium text-slate-400">/10</span></div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </section>
+            )}
+
+            {on('equipment') && (
+                <section className={card}>
+                    <div className={eyebrow}>Equipment on loan</div>
+                    <div className="mt-3 flex flex-col gap-2">
+                        {a.equipment.length === 0 && <ActivityEmpty text="No academy equipment is on loan." />}
+                        {a.equipment.map((q, i) => {
+                            const overdue = Boolean(q.dueOn && q.dueOn.slice(0, 10) < today);
+                            return (
+                                <div key={`${q.name}-${q.issuedOn}-${i}`} className={`flex items-center justify-between gap-3 p-3 rounded-xl border ${overdue ? 'border-red-200 bg-red-50/60' : 'border-slate-200'}`}>
+                                    <div className="min-w-0 flex items-center gap-2.5">
+                                        <Package size={16} className={overdue ? 'text-red-600 shrink-0' : 'text-slate-500 shrink-0'} />
+                                        <div className="min-w-0">
+                                            <div className="font-semibold text-[13px] text-slate-900 truncate">{q.name} × {q.quantity}</div>
+                                            <div className="text-[11px] text-slate-500">Issued {formatDate(q.issuedOn)}{q.dueOn ? ` • Return by ${formatDate(q.dueOn)}` : ''}</div>
+                                        </div>
+                                    </div>
+                                    {overdue
+                                        ? <span className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-red-50 text-red-700 border-red-200 shrink-0">Overdue — please return</span>
+                                        : q.dueOn && <span className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-slate-100 text-slate-600 border-slate-200 shrink-0">Due {formatDate(q.dueOn)}</span>}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
+        </div>
+    );
+}
+
 function NoticeCard({ notice: n, compact = false }: { notice: PortalNotice; compact?: boolean }) {
     const t = noticeStyle(n.noticeType);
     const Icon = t.icon;
@@ -2472,6 +2657,12 @@ function Stat({ label, value, sub, tone = 'text-slate-900', onClick }: { label: 
 }
 
 function PortalModal({ title, onClose, children, width = 'max-w-md' }: { title: string; onClose: () => void; children: React.ReactNode; width?: string }) {
+    // Esc closes the dialog, like the dashboard's Modal
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [onClose]);
     return (
         <div className="scroll-lock fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
             <div className={`bg-white rounded-xl ${width} w-full p-5 shadow-xl max-h-[90vh] overflow-y-auto`} onClick={e => e.stopPropagation()}>
@@ -2612,7 +2803,7 @@ function PracticeLogForm({ onSubmit }: { onSubmit: (payload: Record<string, unkn
                 <label className="block text-xs font-medium text-slate-600 mb-1">Drill / Piece / Topic</label>
                 <input
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                    placeholder="e.g. Footwork, Batting nets, Stamina"
+                    placeholder="e.g. Revision, exercises, drills"
                     value={piece}
                     onChange={e => setPiece(e.target.value)}
                 />

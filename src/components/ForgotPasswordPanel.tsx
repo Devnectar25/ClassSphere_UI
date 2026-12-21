@@ -226,7 +226,7 @@ export default function ForgotPasswordPanel({
                     {otpVerified
                         ? 'Your identity is verified. Enter and confirm your new password below.'
                         : challenge
-                            ? 'Enter the 6-digit one-time code sent to your registered contact.'
+                            ? 'Enter the 6-digit one-time code sent to the email address on your account.'
                             : 'Enter your registered email or mobile number to receive a 6-digit verification code.'}
                 </div>
 
@@ -301,11 +301,15 @@ export default function ForgotPasswordPanel({
                 {challenge && !otpVerified && (
                     <div style={{ marginTop: '12px', padding: '12px', border: '1px solid #C7D2FE', background: '#EEF2FF', borderRadius: '12px' }}>
                         <p style={{ fontSize: '12px', color: '#4338CA', marginBottom: '8px' }}>
-                            OTP sent to <strong>{challenge.maskedTarget}</strong>
-                            {challenge.demoOtp && (
-                                <> · <strong>Demo:</strong>{' '}
-                                    <span style={{ fontFamily: 'monospace', fontSize: '14px', fontWeight: 700, letterSpacing: '0.15em' }}>{challenge.demoOtp}</span>
+                            {challenge.demoOtp ? (
+                                <>
+                                    Your 6-digit verification code (OTP):{' '}
+                                    <span style={{ fontFamily: 'monospace', fontSize: '15px', fontWeight: 800, letterSpacing: '0.16em', background: '#FFFFFF', padding: '2px 8px', borderRadius: '6px', border: '1px solid #C7D2FE' }}>
+                                        {challenge.demoOtp}
+                                    </span>
                                 </>
+                            ) : (
+                                <>If an account matches <strong>{challenge.maskedTarget}</strong>, enter the 6-digit verification code.</>
                             )}
                         </p>
                         <div style={{ display: 'flex', gap: '8px' }}>

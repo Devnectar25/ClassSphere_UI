@@ -9,6 +9,7 @@ import {
     Building2, BookOpen, Layers, IdCard, Package, FileCheck2, AlertCircle
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { NOTIFICATIONS_EVENT, NOTIFICATIONS_READ_EVENT } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
 export interface NotificationItem {
@@ -124,6 +125,9 @@ export default function NotificationCenter() {
     const [error, setError] = useState<string | null>(null);
 
     const containerRef = useRef<HTMLDivElement>(null);
+    // Ids already seen, so newly arrived notifications can be announced to the open page (null = first load)
+    const seenIds = useRef<Set<string> | null>(null);
+    const isGuardian = session?.session?.role === 'Guardian';
 
     const fetchNotifications = useCallback(async (forceSync = false) => {
         if (!session?.user) return;
@@ -136,8 +140,15 @@ export default function NotificationCenter() {
                 ...(forceSync ? { sync: '1' } : {}),
             });
             const res = await api<NotificationsApiResponse>(`/notifications?${qs.toString()}`);
-            setNotifications(Array.isArray(res?.items) ? res.items : []);
+            const items = Array.isArray(res?.items) ? res.items : [];
+            setNotifications(items);
             setUnreadCount(typeof res?.unreadCount === 'number' ? res.unreadCount : 0);
+            // Something new happened (a parent's request, a payment, a notice…): let the open page refetch its data
+            const fresh = seenIds.current ? items.filter(i => !seenIds.current!.has(i.notificationId)) : [];
+            seenIds.current = new Set(items.map(i => i.notificationId));
+            if (fresh.length > 0) {
+                window.dispatchEvent(new CustomEvent(NOTIFICATIONS_EVENT, { detail: { modules: [...new Set(fresh.map(i => i.module))] } }));
+            }
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Failed to load notifications');
         } finally {
@@ -217,6 +228,7 @@ export default function NotificationCenter() {
             if (typeof res?.unreadCount === 'number') {
                 setUnreadCount(res.unreadCount);
             }
+            window.dispatchEvent(new CustomEvent(NOTIFICATIONS_READ_EVENT, { detail: { source: 'bell' } }));
         } catch {
             // Silently ignore; next poll reconciles
         }
@@ -230,9 +242,19 @@ export default function NotificationCenter() {
                 method: 'PATCH',
                 body: JSON.stringify({ action: 'mark_all_read' }),
             });
+            window.dispatchEvent(new CustomEvent(NOTIFICATIONS_READ_EVENT, { detail: { source: 'bell' } }));
         } catch {
             fetchNotifications(false);
         }
+    }, [fetchNotifications]);
+
+    // Items marked read elsewhere (the Notifications page): refresh the count and list at once
+    useEffect(() => {
+        const onRead = (event: Event) => {
+            if ((event as CustomEvent<{ source?: string }>).detail?.source !== 'bell') void fetchNotifications(false);
+        };
+        window.addEventListener(NOTIFICATIONS_READ_EVENT, onRead);
+        return () => window.removeEventListener(NOTIFICATIONS_READ_EVENT, onRead);
     }, [fetchNotifications]);
 
     const handleNotificationClick = useCallback((item: NotificationItem) => {
@@ -669,7 +691,7 @@ export default function NotificationCenter() {
                             type="button"
                             onClick={() => {
                                 setIsOpen(false);
-                                router.push('/dashboard/notifications');
+                                router.push(isGuardian ? '/portal?page=notices' : '/dashboard/notifications');
                             }}
                             style={{
                                 background: 'none',

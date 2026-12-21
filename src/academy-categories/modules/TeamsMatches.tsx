@@ -9,13 +9,14 @@ import { useAcademyCategory } from '../CategoryContext';
 import Events from './Events';
 import {
     Empty, Field, FormError, LoadError, Loading, ModalActions, Pill, PrimaryButton, Tabs,
-    check, firstError, studentName, useActiveStudents, useCan, useSubmit, type StaffOption,
+    BranchField, check, firstError, studentName, useActiveStudents, useCan, useDefaultBranch, useSubmit, type StaffOption,
 } from './shared';
 
 interface Member { studentId: string; name: string; enrollmentNumber: string; position: string | null; jerseyNumber: number | null; isCaptain: boolean }
 interface Team {
     teamId: string; name: string; discipline: string | null; ageGroup: string | null; coachUserId: string | null; coachName: string | null;
     members: Member[]; played: number; won: number; lost: number; drawn: number;
+    branchId?: string | null; canEdit?: boolean;
 }
 
 export default function TeamsMatches() {
@@ -84,7 +85,10 @@ function TeamsTab({ teams, reload }: { teams: Team[]; reload: () => void }) {
                                     ))}
                                 </div>
                             )}
-                            {canWrite && (
+                            {canWrite && team.canEdit === false && (
+                                <p className="pt-2 border-t border-slate-100 text-[11px] text-slate-400">Academy-wide team: an administrator manages it.</p>
+                            )}
+                            {canWrite && team.canEdit !== false && (
                                 <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
                                     <button type="button" className="btn-secondary text-xs" onClick={() => setRoster(team)}><Users size={13} /> Roster</button>
                                     <button type="button" className="btn-secondary text-xs" onClick={() => setEditing(team)}><Pencil size={13} /> Edit</button>
@@ -102,17 +106,22 @@ function TeamsTab({ teams, reload }: { teams: Team[]; reload: () => void }) {
 }
 
 function TeamModal({ team, onClose, onSaved }: { team: Team | null; onClose: () => void; onSaved: () => void }) {
-    const { data: staff } = useApi<StaffOption[]>('/staff');
+    const defaultBranch = useDefaultBranch();
     const submit = useSubmit();
-    const [f, setF] = useState({ name: team?.name ?? '', discipline: team?.discipline ?? '', ageGroup: team?.ageGroup ?? '', coachUserId: team?.coachUserId ?? '' });
+    const [f, setF] = useState({
+        name: team?.name ?? '', discipline: team?.discipline ?? '', ageGroup: team?.ageGroup ?? '', coachUserId: team?.coachUserId ?? '',
+        branchId: team ? (team.branchId ?? '') : defaultBranch,
+    });
     const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF(v => ({ ...v, [k]: e.target.value }));
-    const coaches = (staff ?? []).filter(s => s.isActive !== false && s.userId);
+    // Coaches (Instructors) of the team's branch; readable by every role that manages teams (QA S-009, S-017)
+    const { data: coachList } = useApi<StaffOption[]>(`/teams?action=coaches${f.branchId ? `&branchId=${f.branchId}` : ''}`);
+    const coaches = (coachList ?? []).filter(s => s.userId);
 
     const save = async (e: React.FormEvent) => {
         e.preventDefault();
         const err = firstError(check.text(f.name, 'Team name', 2, 120), check.text(f.discipline, 'Sport', 1, 80, false), check.text(f.ageGroup, 'Age group', 1, 40, false));
         if (err) { submit.setError(err); return; }
-        const body = { ...f, coachUserId: f.coachUserId || null, ...(team ? { teamId: team.teamId } : {}) };
+        const body = { ...f, coachUserId: f.coachUserId || null, branchId: f.branchId || null, ...(team ? { teamId: team.teamId } : {}) };
         if (await submit.run('/teams', team ? 'PUT' : 'POST', body)) {
             void successDialog(team ? 'Team updated' : 'Team created');
             onSaved();
@@ -126,10 +135,11 @@ function TeamModal({ team, onClose, onSaved }: { team: Team | null; onClose: () 
                     <Field label="Sport"><input className="cs-input" maxLength={80} placeholder="e.g. Cricket" value={f.discipline} onChange={set('discipline')} /></Field>
                     <Field label="Age group"><input className="cs-input" maxLength={40} placeholder="e.g. U-16" value={f.ageGroup} onChange={set('ageGroup')} /></Field>
                 </div>
+                <BranchField value={f.branchId} onChange={branchId => setF(v => ({ ...v, branchId, coachUserId: '' }))} />
                 <Field label="Coach">
                     <select className="cs-input" value={f.coachUserId} onChange={set('coachUserId')}>
                         <option value="">No coach</option>
-                        {coaches.map(c => <option key={c.userId} value={c.userId}>{c.fullName} ({c.role})</option>)}
+                        {coaches.map(c => <option key={c.userId} value={c.userId}>{c.fullName}{c.role === 'TenantAdmin' ? ' (Academy admin)' : ''}</option>)}
                     </select>
                 </Field>
                 <FormError error={submit.error} />

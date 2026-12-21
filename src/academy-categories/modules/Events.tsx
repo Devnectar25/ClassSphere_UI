@@ -1,14 +1,14 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus, CalendarDays, MapPin, Users, Trophy, XCircle, Pencil, Search } from 'lucide-react';
+import { Plus, CalendarDays, MapPin, Users, Trophy, XCircle, Pencil, Search, Trash2 } from 'lucide-react';
 import Modal from '@/components/Modal';
 import { useApi, formatDate } from '@/lib/api';
 import { confirmDialog, promptDialog, successDialog } from '@/lib/dialogs';
 import { useAcademyCategory } from '../CategoryContext';
 import {
     Empty, Field, FormError, LoadError, Loading, ModalActions, Pill, PrimaryButton, Tabs,
-    check, firstError, localDate, studentName, useActiveStudents, useCan, useMoney, useSubmit,
+    BranchField, check, firstError, localDate, studentName, useActiveStudents, useCan, useDefaultBranch, useMoney, useSubmit,
 } from './shared';
 
 export type EventKind = 'match' | 'tournament' | 'performance' | 'recital' | 'exhibition' | 'grading';
@@ -20,6 +20,7 @@ export interface EventRow {
     homeAway: 'home' | 'away' | 'neutral' | null; capacity: number | null; entryFee: number; registrationDeadline: string | null;
     status: 'scheduled' | 'completed' | 'cancelled'; ourScore: string | null; opponentScore: string | null;
     result: 'won' | 'lost' | 'draw' | null; notes: string | null; participants: Participant[];
+    branchId?: string | null; canEdit?: boolean;
 }
 export interface TeamOption { teamId: string; name: string }
 
@@ -59,6 +60,18 @@ export default function Events({ kind, teams }: { kind: EventKind; teams?: TeamO
         if (await action.run('/events', 'PUT', { eventId: ev.eventId, action: 'cancel', reason })) {
             reload();
             void successDialog(`${noun} cancelled`);
+        }
+    };
+
+    const remove = async (ev: EventRow) => {
+        const upcoming = ev.status === 'scheduled';
+        const ok = await confirmDialog(`Delete "${ev.title}"?`,
+            `This ${noun.toLowerCase()}${kind !== 'match' && ev.participants.length > 0 ? ` and its ${ev.participants.length} entr${ev.participants.length === 1 ? 'y' : 'ies'}` : ''}${ev.status === 'completed' ? ', including its results,' : ''} will be removed permanently.${upcoming ? ' Parents of entered students are told. To keep a record instead, use Cancel.' : ''}`,
+            'Delete', { icon: 'warning', cancelText: 'Keep it' });
+        if (!ok) return;
+        if (await action.run(`/events?eventId=${encodeURIComponent(ev.eventId)}`, 'DELETE')) {
+            reload();
+            void successDialog(`${noun} deleted`);
         }
     };
 
@@ -135,7 +148,10 @@ export default function Events({ kind, teams }: { kind: EventKind; teams?: TeamO
                                 </div>
                             )}
                             {ev.notes && <div className="text-xs text-slate-500">{ev.notes}</div>}
-                            {ev.status === 'scheduled' && (
+                            {ev.status === 'scheduled' && ev.canEdit === false && (
+                                <p className="pt-2 border-t border-slate-100 text-[11px] text-slate-400">Academy-wide: an administrator manages it.</p>
+                            )}
+                            {ev.status === 'scheduled' && ev.canEdit !== false && (
                                 <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2 justify-end">
                                     {canManage && kind !== 'match' && (
                                         <button type="button" className="btn-secondary text-xs" onClick={() => setEntries(ev)}><Users size={13} /> Entries</button>
@@ -153,10 +169,23 @@ export default function Events({ kind, teams }: { kind: EventKind; teams?: TeamO
                                         </PrimaryButton>
                                     )}
                                     {canManage && (
-                                        <button type="button" className="btn-secondary text-xs text-red-600" onClick={() => cancel(ev)} disabled={action.busy} title={`Cancel ${noun.toLowerCase()}`}>
-                                            <XCircle size={13} />
+                                        <button type="button" className="btn-secondary text-xs" style={{ color: '#B45309', padding: '6px 10px' }} onClick={() => cancel(ev)} disabled={action.busy} title={`Cancel ${noun.toLowerCase()} (keeps a record)`}>
+                                            <XCircle size={13} /> Cancel
                                         </button>
                                     )}
+                                    {canManage && (
+                                        <button type="button" className="btn-secondary text-xs" style={{ color: '#DC2626', borderColor: 'rgba(220,38,38,0.35)', padding: '6px 9px' }} onClick={() => void remove(ev)} disabled={action.busy}
+                                            title={`Delete ${noun.toLowerCase()}`} aria-label={`Delete ${noun.toLowerCase()}`}>
+                                            <Trash2 size={14} />
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                            {ev.status !== 'scheduled' && canManage && ev.canEdit !== false && (
+                                <div className="pt-2 border-t border-slate-100 flex justify-end">
+                                    <button type="button" className="btn-secondary text-xs" style={{ color: '#DC2626', borderColor: 'rgba(220,38,38,0.35)', padding: '6px 10px' }} onClick={() => void remove(ev)} disabled={action.busy} title={`Delete ${noun.toLowerCase()}`}>
+                                        <Trash2 size={13} /> Delete
+                                    </button>
                                 </div>
                             )}
                         </div>
@@ -177,11 +206,13 @@ export default function Events({ kind, teams }: { kind: EventKind; teams?: TeamO
 function EventModal({ kind, event, teams, onClose, onSaved }: { kind: EventKind; event: EventRow | null; teams: TeamOption[]; onClose: () => void; onSaved: () => void }) {
     const noun = NOUN[kind];
     const submit = useSubmit();
+    const defaultBranch = useDefaultBranch();
     const [f, setF] = useState({
         title: event?.title ?? '', discipline: event?.discipline ?? '', eventDate: event?.eventDate ?? '', endDate: event?.endDate ?? '',
         startTime: event?.startTime?.slice(0, 5) ?? '', venue: event?.venue ?? '', teamId: event?.teamId ?? '', opponent: event?.opponent ?? '',
         homeAway: event?.homeAway ?? 'home', capacity: event?.capacity ? String(event.capacity) : '', entryFee: event && Number(event.entryFee) ? String(event.entryFee) : '',
         registrationDeadline: event?.registrationDeadline ?? '', notes: event?.notes ?? '',
+        branchId: event ? (event.branchId ?? '') : defaultBranch,
     });
     const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF(v => ({ ...v, [k]: e.target.value }));
     const today = localDate();
@@ -200,7 +231,7 @@ function EventModal({ kind, event, teams, onClose, onSaved }: { kind: EventKind;
             kind === 'match' || !event || !f.capacity || Number(f.capacity) >= event.participants.length ? '' : `${event.participants.length} are already entered; capacity cannot be lower.`,
         );
         if (err) { submit.setError(err); return; }
-        const body = { kind, ...f, ...(event ? { eventId: event.eventId } : {}), teamId: kind === 'match' ? f.teamId : null, opponent: kind === 'match' ? f.opponent : null, homeAway: kind === 'match' ? f.homeAway : null };
+        const body = { kind, ...f, branchId: f.branchId || null, ...(event ? { eventId: event.eventId } : {}), teamId: kind === 'match' ? f.teamId : null, opponent: kind === 'match' ? f.opponent : null, homeAway: kind === 'match' ? f.homeAway : null };
         if (await submit.run('/events', event ? 'PUT' : 'POST', body)) {
             void successDialog(event ? `${noun} updated` : `${noun} scheduled`);
             onSaved();
@@ -246,6 +277,7 @@ function EventModal({ kind, event, teams, onClose, onSaved }: { kind: EventKind;
                     </Field>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
+                    <BranchField value={f.branchId} onChange={branchId => setF(v => ({ ...v, branchId }))} hint={kind === 'match' ? 'A match is saved under its team\'s branch.' : undefined} />
                     <Field label="Venue">
                         <input className="cs-input" maxLength={160} value={f.venue} onChange={set('venue')} />
                     </Field>
@@ -283,6 +315,23 @@ function EntriesModal({ event, onClose, onSaved }: { event: EventRow; onClose: (
     const [picked, setPicked] = useState<Record<string, string>>(Object.fromEntries(event.participants.map(p => [p.studentId, p.entryCategory ?? ''])));
     const [search, setSearch] = useState('');
     const full = event.capacity !== null && Object.keys(picked).length >= event.capacity;
+    // Enter a whole team at once: its players are added with the team's name as their category (QA S-011)
+    const { data: teamList } = useApi<Array<{ teamId: string; name: string; members: Array<{ studentId: string }> }>>('/teams');
+    const enterTeam = (teamId: string) => {
+        const team = (teamList ?? []).find(t => t.teamId === teamId);
+        if (!team) return;
+        const missing = team.members.filter(m => !(m.studentId in picked)).length;
+        const room = event.capacity === null ? Infinity : event.capacity - Object.keys(picked).length;
+        submit.setError(missing > room ? `Only ${Math.max(room, 0)} place${room === 1 ? '' : 's'} left: ${Math.max(room, 0)} of ${missing} ${team.name} players added.` : null);
+        setPicked(p => {
+            const next = { ...p };
+            for (const m of team.members) {
+                if (event.capacity !== null && Object.keys(next).length >= event.capacity) break; // places limit (QA S-031)
+                if (!(m.studentId in next)) next[m.studentId] = team.name;
+            }
+            return next;
+        });
+    };
 
     const toggle = (id: string) => setPicked(p => {
         const next = { ...p };
@@ -303,6 +352,14 @@ function EntriesModal({ event, onClose, onSaved }: { event: EventRow; onClose: (
     return (
         <Modal title={`Entries · ${event.title}`} onClose={onClose} maxWidth="560px">
             <form className="space-y-3" onSubmit={save}>
+                {(teamList ?? []).some(t => t.members.length > 0) && (
+                    <div className="flex items-center gap-2">
+                        <select className="cs-input text-xs" value="" onChange={e => enterTeam(e.target.value)} aria-label="Enter a team">
+                            <option value="">+ Enter a whole team…</option>
+                            {(teamList ?? []).filter(t => t.members.length > 0).map(t => <option key={t.teamId} value={t.teamId}>{t.name} ({t.members.length})</option>)}
+                        </select>
+                    </div>
+                )}
                 <div className="flex items-center justify-between gap-3">
                     <input className="cs-input text-xs" placeholder={`Search ${t('studentPlural').toLowerCase()}…`} value={search} onChange={e => setSearch(e.target.value)} />
                     <span className="text-xs font-bold text-slate-600 whitespace-nowrap">{Object.keys(picked).length}{event.capacity ? ` / ${event.capacity}` : ''} selected</span>

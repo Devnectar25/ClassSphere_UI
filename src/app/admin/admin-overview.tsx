@@ -254,7 +254,7 @@ export default function PlatformAdminOverview() {
                 <div>
                     <div className="flex items-center gap-2">
                         <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase tracking-wider border border-indigo-200/70">
-                            ClassShare Global Control Plane
+                            ClassSphere Global Control Plane
                         </span>
                     </div>
                     <h1 className="text-2xl font-bold text-slate-900 mt-2 tracking-tight">

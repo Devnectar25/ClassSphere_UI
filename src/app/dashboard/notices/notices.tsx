@@ -5,6 +5,7 @@ import Modal from '@/components/Modal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, ChevronDown, Pencil, Trash2 } from 'lucide-react';
+import { confirmDialog, errorDialog } from '@/lib/dialogs';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
@@ -660,8 +661,12 @@ export default function NoticesPage() {
                                                                     className="btn-secondary"
                                                                     style={{ padding: '4px 10px', fontSize: '11px', height: 'auto' }}
                                                                     onClick={async () => {
-                                                                        await api('/notices', { method: 'PUT', body: JSON.stringify({ noticeId: n.noticeId, action: 'publish' }) });
-                                                                        reload();
+                                                                        try {
+                                                                            await api('/notices', { method: 'PUT', body: JSON.stringify({ noticeId: n.noticeId, action: 'publish' }) });
+                                                                            reload();
+                                                                        } catch (err) {
+                                                                            void errorDialog((err as Error).message, 'Could not publish');
+                                                                        }
                                                                     }}
                                                                 >
                                                                     <Send size={11} /> Publish Now
@@ -671,7 +676,7 @@ export default function NoticesPage() {
                                                                 type="button"
                                                                 className="btn-ghost"
                                                                 title="Edit Notice"
-                                                                style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '6px' }}
+                                                                style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                                                 onClick={() => {
                                                                     const toLocal = (iso: string | null) => {
                                                                         if (!iso) return '';
@@ -700,20 +705,28 @@ export default function NoticesPage() {
                                                                     setComposing(true);
                                                                 }}
                                                             >
-                                                                <Pencil size={11} />
+                                                                <Pencil size={13} /> Edit
                                                             </button>
                                                             <button
                                                                 type="button"
                                                                 className="btn-ghost"
                                                                 title="Delete Notice"
-                                                                style={{ padding: '4px 8px', fontSize: '11px', color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '6px' }}
+                                                                style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                                                 onClick={async () => {
-                                                                    if (!confirm(`Delete "${n.title}"?`)) return;
-                                                                    await api(`/notices?noticeId=${encodeURIComponent(n.noticeId)}`, { method: 'DELETE' });
-                                                                    reload();
+                                                                    const what = n.noticeType === 'event' ? 'event' : n.noticeType === 'meeting' ? 'meeting' : 'notice';
+                                                                    const ok = await confirmDialog(`Delete this ${what}?`,
+                                                                        `"${n.title}" will be removed for everyone${n.status === 'published' ? ', including parents who can see it in their portal' : ''}. This can't be undone.`,
+                                                                        'Delete', { icon: 'warning', cancelText: 'Keep it' });
+                                                                    if (!ok) return;
+                                                                    try {
+                                                                        await api(`/notices?noticeId=${encodeURIComponent(n.noticeId)}`, { method: 'DELETE' });
+                                                                        reload();
+                                                                    } catch (err) {
+                                                                        void errorDialog((err as Error).message, 'Could not delete');
+                                                                    }
                                                                 }}
                                                             >
-                                                                <Trash2 size={11} />
+                                                                <Trash2 size={13} /> Delete
                                                             </button>
                                                         </div>
                                                     )}

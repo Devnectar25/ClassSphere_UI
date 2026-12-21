@@ -49,6 +49,8 @@
   --cs-surface-dim: #F1F5F9;
   --cs-surface-container: #F8FAFC;
   --cs-surface-container-low: #F2F3FF;
+  /* Alias used by many components (was undefined, so those backgrounds rendered transparent) */
+  --cs-surface-2: var(--cs-surface-container);
   --cs-surface-container-high: #E2E7FF;
 
   /* ─── Borders ─── */
@@ -710,6 +712,23 @@ body {
 
 .sidebar-link.active svg {
   color: white;
+}
+
+/* Clicked, page still opening */
+.sidebar-link:has(.sidebar-pending) {
+  color: var(--cs-primary);
+  background: rgba(79, 70, 229, 0.12);
+}
+
+.sidebar-pending {
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(79, 70, 229, 0.25);
+  border-top-color: var(--cs-primary);
+  animation: spin 0.7s linear infinite;
 }
 
 
@@ -1911,3 +1930,9 @@ pre, code { overflow-wrap: anywhere; }
   :is([style*="position: absolute"], [style*="position:absolute"]):is([style*="width: 280px"], [style*="width:280px"]),
   :is([style*="position: absolute"], [style*="position:absolute"]):is([style*="width: 220px"], [style*="width:220px"]) { max-width: calc(100vw - 24px); }
 }
+
+/* Button rows in dialogs: wrap as a group, never break a label over two lines */
+.cs-modal-actions > * { white-space: nowrap; }
+
+/* SweetAlert dialogs must sit above .modal-overlay (z-index 9999): confirmations opened from a modal (QA S-001) */
+.swal2-container.cs-swal-container { z-index: 10050 !important; }

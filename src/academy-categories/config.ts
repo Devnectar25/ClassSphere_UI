@@ -125,7 +125,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                     { label: 'Dashboard', icon: 'LayoutDashboard', route: '/dashboard', section: 'dashboard' },
                     { label: 'Branches', icon: 'Building2', route: '/dashboard/branches', section: 'branches' },
                     { label: 'Programs & Plans', icon: 'BookOpen', route: '/dashboard/courses', section: 'programs' },
-                    { label: 'Training Sessions', icon: 'Calendar', route: '/dashboard/batches', section: 'sessions' },
+                    { label: 'Training Batches', icon: 'Calendar', route: '/dashboard/batches', section: 'sessions' },
                     { label: 'Students', icon: 'GraduationCap', route: '/dashboard/students', section: 'students' },
                     { label: 'Guardians', icon: 'Users', route: '/dashboard/guardians', section: 'guardians' },
                     { label: 'Coaches', icon: 'UserCog', route: '/dashboard/staff', section: 'instructors' },
