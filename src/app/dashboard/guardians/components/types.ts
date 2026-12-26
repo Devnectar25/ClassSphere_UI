@@ -24,6 +24,8 @@ export interface RawGuardian {
     dueAmount?: number;
     overdueDays?: number;
     students: LinkedStudent[];
+    /** Image data URL (after migration 042), or null */
+    photo?: string | null;
 }
 
 /**

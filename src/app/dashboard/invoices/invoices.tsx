@@ -80,6 +80,9 @@ const statusConfig: Record<string, { label: string; cls: string; icon: React.Ele
 
 const PAGE_SIZE = 7;
 
+/** A tournament entry fee is invoiced as "Tournament Entry: <tournament>" (events API) */
+const isTournamentFee = (inv: { designation?: string | null }) => /^Tournament Entry:/i.test(String(inv.designation ?? ''));
+
 export default function InvoicesPage() {
     const L = useLabels();
     const { category } = useAcademyCategory();
@@ -89,6 +92,7 @@ export default function InvoicesPage() {
     const { data, error, reload } = useApi<Ledger>('/invoices');
     const [search, setSearch] = useState('');
     const [activeTab, setActiveTab] = useState('pending');
+    const [feeType, setFeeType] = useState<'all' | 'course' | 'tournament'>('all');
     const [offset, setOffset] = useState(0);
     const [downloadingId, setDownloadingId] = useState<string | null>(null);
     const [collecting, setCollecting] = useState<Invoice | null>(null);
@@ -242,6 +246,7 @@ export default function InvoicesPage() {
         const matchesSearch = inv.studentName.toLowerCase().includes(search.toLowerCase()) ||
             inv.invoiceNumber.toLowerCase().includes(search.toLowerCase());
         if (!matchesSearch) return false;
+        if (feeType !== 'all' && (feeType === 'tournament') !== isTournamentFee(inv)) return false;
         if (activeTab === 'all') return true;
         if (activeTab === 'overdue') {
             return inv.status === 'overdue' || inv.overdue_status === 'overdue' || inv.overdue_status === 'in_grace' || inv.overdue_status === 'waived';
@@ -492,6 +497,15 @@ export default function InvoicesPage() {
                                             )}
                                         </div>
 
+                                        {/* Fee type: course fees or tournament entry fees */}
+                                        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Fee type">
+                                            {([['all', 'All fees'], ['course', 'Course fees'], ['tournament', 'Tournament fees']] as const).map(([id, label]) => (
+                                                <button key={id} type="button" role="tab" aria-selected={feeType === id} onClick={() => { setFeeType(id); setOffset(0); }}
+                                                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border cursor-pointer ${feeType === id ? 'text-white' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
+                                                    style={feeType === id ? { background: 'var(--cs-primary)', borderColor: 'var(--cs-primary)' } : undefined}>{label}</button>
+                                            ))}
+                                        </div>
+
                                         {/* Status Filter Tabs */}
                                         <div style={{ display: 'inline-flex', background: 'var(--cs-surface-2)', padding: '3px', borderRadius: '10px', border: '1px solid var(--cs-border)', gap: '3px' }}>
                                             {['all', 'pending', 'paid', 'overdue', 'void'].map(tab => {
@@ -581,7 +595,10 @@ export default function InvoicesPage() {
                                             paginatedInvoices.map(inv => {
                                                 const sc = statusConfig[inv.status] || statusConfig.pending;
                                                 const desig = formatFeeDesignation(inv.designation, category, L.tuitionFee);
-                                                const feeParts = desig.includes('—')
+                                                // A tournament entry reads "Tournament Entry" over the tournament's full name (never split on a dash in it)
+                                                const feeParts = isTournamentFee(inv)
+                                                    ? ['Tournament Entry', desig.replace(/^Tournament Entry:\s*/i, '')]
+                                                    : desig.includes('—')
                                                     ? desig.split('—').map(p => p.trim())
                                                     : desig.includes('-')
                                                     ? desig.split('-').map(p => p.trim())

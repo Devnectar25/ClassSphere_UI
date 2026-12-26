@@ -150,6 +150,15 @@ body {
   display: none;
 }
 
+/* Put on a page's .page-body to hide the dashboard's scrollbar on that page; it still scrolls */
+main:has(.hide-page-scrollbar:not([style*="display: none"])) {
+  scrollbar-width: none;
+}
+
+main:has(.hide-page-scrollbar:not([style*="display: none"]))::-webkit-scrollbar {
+  display: none;
+}
+
 
 /* ═══════════════════════════════════════════════════
    Selection
@@ -1936,3 +1945,61 @@ pre, code { overflow-wrap: anywhere; }
 
 /* SweetAlert dialogs must sit above .modal-overlay (z-index 9999): confirmations opened from a modal (QA S-001) */
 .swal2-container.cs-swal-container { z-index: 10050 !important; }
+.swal2-popup.cs-swal-popup {
+  width: min(380px, calc(100vw - 32px)) !important;
+  padding: 20px 22px !important;
+  border-radius: 16px !important;
+  box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.22) !important;
+}
+.cs-swal-popup .swal2-icon {
+  transform: scale(0.65);
+  margin: -6px auto 2px !important;
+}
+.cs-swal-popup .swal2-title {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+  padding: 0 !important;
+  color: var(--cs-text-primary) !important;
+}
+.cs-swal-popup .swal2-html-container {
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+  margin: 8px 0 0 !important;
+  padding: 0 !important;
+  color: var(--cs-text-muted) !important;
+}
+.cs-swal-actions {
+  margin: 16px 0 0 !important;
+  gap: 10px !important;
+}
+.cs-swal-actions button {
+  font-size: 12.5px !important;
+  padding: 8px 16px !important;
+  min-height: 36px !important;
+}
+
+/* Salary pop-up: form beside a live summary; only the form scrolls, so Save is always visible */
+.salary-modal { display: flex; flex-direction: column; overflow: hidden; }
+.salary-modal-body { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 220px; gap: 20px; min-height: 0; flex: 1; }
+.salary-form { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 3px; }
+.salary-form > * { flex-shrink: 0; }
+.salary-form::-webkit-scrollbar { display: none; }
+.salary-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.salary-avatar { width: 40px; height: 40px; border-radius: 50%; background: #EEF2FF; color: #4F46E5; font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.salary-pay-types { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.salary-pay-types button { padding: 9px 6px; border: 1px solid var(--cs-border); border-radius: 10px; background: var(--cs-surface); font-size: 13px; font-weight: 500; color: var(--cs-text-secondary); cursor: pointer; }
+.salary-pay-types button:hover { border-color: #A5B4FC; }
+.salary-pay-types button[aria-pressed="true"] { border-color: #4F46E5; background: #EEF2FF; color: #4338CA; font-weight: 600; }
+.salary-summary { align-self: start; display: flex; flex-direction: column; gap: 12px; background: var(--cs-surface-2); border: 1px solid var(--cs-border); border-radius: 14px; padding: 14px; font-size: 13px; }
+.salary-net { background: #4F46E5; color: #FFFFFF; border-radius: 12px; padding: 14px 16px; }
+.salary-line { display: flex; justify-content: space-between; gap: 12px; color: var(--cs-text-secondary); }
+.salary-line > :last-child { font-weight: 600; color: var(--cs-text-primary); text-align: right; }
+.salary-hint { font-size: 12px; line-height: 1.5; color: var(--cs-text-muted); border-top: 1px solid var(--cs-border); padding-top: 10px; }
+.salary-modal-foot { border-top: 1px solid var(--cs-border); margin-top: 16px; padding-top: 16px; }
+@media (max-width: 760px) {
+  .salary-modal-body { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; scrollbar-width: none; }
+  .salary-form { overflow: visible; flex-shrink: 0; }
+  .salary-summary { align-self: stretch; flex-shrink: 0; }
+}
+@media (max-width: 420px) { .salary-pair { grid-template-columns: 1fr; } }

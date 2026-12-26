@@ -24,7 +24,7 @@ const METHODS: Array<{ key: Method; label: string; icon: typeof Smartphone }> = 
 ];
 const BANKS = ['HDFC Bank', 'ICICI Bank', 'State Bank of India', 'Axis Bank', 'Kotak Mahindra Bank'];
 
-export default function RazorpayTestCheckout({ amount, currency, academyName, payerName, description, autopay, onSuccess, onClose }: {
+export default function RazorpayTestCheckout({ amount, currency, academyName, payerName, description, autopay, onSuccess, onClose, doneLabel = 'Record payment & issue receipt' }: {
     amount: number;
     currency: string;
     academyName: string;
@@ -33,6 +33,8 @@ export default function RazorpayTestCheckout({ amount, currency, academyName, pa
     autopay: boolean;
     onSuccess: (r: TestGatewayResult) => void;
     onClose: () => void;
+    /** Text of the button after a successful payment */
+    doneLabel?: string;
 }) {
     const [step, setStep] = useState<'mandate' | 'pay' | 'processing' | 'done' | 'failed'>(autopay ? 'mandate' : 'pay');
     const [method, setMethod] = useState<Method>('upi');
@@ -168,7 +170,7 @@ export default function RazorpayTestCheckout({ amount, currency, academyName, pa
                                 <Row label="Paid using" value={result.instrument} />
                             </div>
                             <button type="button" className="btn-primary" onClick={() => onSuccess(result)} style={{ width: '100%', justifyContent: 'center', height: '42px' }}>
-                                Record payment &amp; issue receipt
+                                {doneLabel}
                             </button>
                         </div>
                     )}

@@ -7,7 +7,7 @@ import {
     CreditCard, Receipt, ClipboardList, Bell, Trophy, BarChart3,
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
     Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
-    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare, Wallet, Banknote,
+    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare, Wallet, Banknote, CalendarCheck,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';
@@ -15,7 +15,7 @@ import { useWorkspace } from '@/lib/workspace';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
-import { routePermission } from '@/lib/route-permissions';
+import { routeHiddenForRole, routePermission } from '@/lib/route-permissions';
 
 const navGroups = [
     {
@@ -43,6 +43,8 @@ const navGroups = [
         label: 'Academic',
         items: [
             { href: '/dashboard/attendance', icon: ClipboardList, label: 'Attendance', permission: 'academics.read' },
+            // Each staff member's own attendance; academy admins see everyone's on the Attendance page
+            { href: '/dashboard/my-attendance', icon: CalendarCheck, label: 'My Attendance', permission: 'academics.read', hideFor: ['TenantAdmin', 'PlatformAdmin'] },
             { href: '/dashboard/tests', icon: FileCheck, label: 'Tests & Results', permission: 'academics.read' },
             { href: '/dashboard/notices', icon: Bell, label: 'Notices & Events', permission: 'academics.read' },
             { href: '/dashboard/advisory-requests', icon: MessageSquare, label: 'Parent Requests', permission: 'academics.read' },
@@ -116,6 +118,11 @@ export default function Sidebar() {
     const logoUrl = workspace?.organization.branding.logoUrl;
     const branchScoped = !!session?.session.branchId;
     const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+    const [pendingHref, setPendingHref] = useState<string | null>(null);
+
+    useEffect(() => {
+        setPendingHref(null);
+    }, [pathname]);
 
     const switchAcademy = async (tenantId: string | null) => {
         const next = await api<SessionState>('/auth/switch', { method: 'POST', body: JSON.stringify({ tenantId }) });
@@ -136,7 +143,7 @@ export default function Sidebar() {
         .map(g => ({
             label: g.label,
             items: g.items
-                .filter(i => i.route.startsWith('/dashboard/') && !coreHrefs.has(i.route))
+                .filter(i => i.route.startsWith('/dashboard/') && !coreHrefs.has(i.route) && !i.hidden)
                 .map(i => ({ href: i.route, icon: CATEGORY_NAV_ICONS[i.icon] ?? Sparkles, label: i.label, permission: routePermission(i.route) ?? 'academics.read' })),
         }))
         .filter(g => g.items.length > 0);
@@ -152,7 +159,6 @@ export default function Sidebar() {
             {mobileOpen && <div className="cs-sidebar-backdrop" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
             <aside className={`cs-sidebar${mobileOpen ? ' is-open' : ''}`} style={{
                 width: collapsed ? '72px' : '232px',
-                height: '100%',
                 background: 'var(--cs-surface)',
                 borderRight: '1px solid var(--cs-border)',
                 display: 'flex',
@@ -163,9 +169,8 @@ export default function Sidebar() {
                 zIndex: 10,
             }}>
                 {/* Mobile close bar */}
-                <div style={{
+                <div className="cs-sidebar-close-wrap" style={{
                     padding: '12px 16px 4px',
-                    display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'flex-end',
                 }}>
@@ -193,7 +198,8 @@ export default function Sidebar() {
                 {/* Nav */}
                 <nav className="no-scrollbar" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 10px' }}>
                     {menuGroups.map(group => {
-                        const items = group.items.filter(item => can(session, item.permission));
+                        const role = session?.session.role ?? '';
+                        const items = group.items.filter(item => can(session, item.permission) && !('hideFor' in item && (item.hideFor as string[] | undefined)?.includes(role)) && !routeHiddenForRole(item.href, role));
                         if (items.length === 0) return null;
                         return (
                             <div key={group.label} style={{ marginBottom: '8px' }}>
@@ -203,10 +209,21 @@ export default function Sidebar() {
                                     </div>
                                 )}
                                 {items.map(item => {
-                                    const active = pathname === item.href;
+                                    const active = (pendingHref ?? pathname) === item.href;
                                     const label = navLabelMap[item.href] ?? item.label;
                                     return (
-                                        <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
+                                        <Link
+                                            key={item.href}
+                                            href={item.href}
+                                            prefetch={true}
+                                            onMouseEnter={() => router.prefetch(item.href)}
+                                            onFocus={() => router.prefetch(item.href)}
+                                            onClick={() => {
+                                                if (pathname !== item.href) setPendingHref(item.href);
+                                                setMobileOpen(false);
+                                            }}
+                                            style={{ textDecoration: 'none' }}
+                                        >
                                             <div className={`sidebar-link${active ? ' active' : ''}`} style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>
                                                 <item.icon size={18} style={{ flexShrink: 0 }} />
                                                 {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>}
@@ -283,8 +300,14 @@ export default function Sidebar() {
 }
 
 const SIDEBAR_CSS = `
+.cs-sidebar-close-wrap { display: none; }
 .cs-sidebar-close { display: none; }
+/* Desktop: the Sidebar fills the height under the header and never moves; only its menu list scrolls (Sign Out stays at the bottom) */
+@media (min-width: 1024px) {
+  .cs-sidebar { min-height: 0; }
+}
 @media (max-width: 1023px) {
+  .cs-sidebar-close-wrap { display: flex; }
   .cs-sidebar {
     position: fixed !important; top: 0; left: 0; bottom: 0; height: 100dvh; min-height: 0 !important;
     width: min(280px, 86vw) !important; z-index: 70 !important;

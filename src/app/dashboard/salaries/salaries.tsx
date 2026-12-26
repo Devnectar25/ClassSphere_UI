@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import {
-    Users, Wallet, CheckCircle2, Clock, Search, Plus, Trash2, History, Pencil, Loader2, Printer, Banknote, XCircle, Undo2,
+    Users, Wallet, CheckCircle2, Clock, Search, Plus, Trash2, History, Pencil, Loader2, Printer, Banknote, XCircle,
     AlertTriangle, CalendarDays, RefreshCw,
 } from 'lucide-react';
 import Topbar from '@/components/Topbar';
@@ -9,6 +9,7 @@ import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import Pagination from '@/components/Pagination';
 import FieldError from '@/components/FieldError';
+import SelectMenu from '@/components/SelectMenu';
 import { api, useApi, formatMoney, formatDate } from '@/lib/api';
 import { ROLE_LABELS, can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
@@ -138,15 +139,14 @@ function LinesEditor({ label, lines, onChange, prefix, errors, currency }: {
 }) {
     const update = (i: number, patch: Partial<LineDraft>) => onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
     return (
-        <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                <label className="cs-label" style={{ margin: 0 }}>{label}s <span style={{ color: 'var(--cs-text-muted)', fontWeight: 400 }}>({lines.length}/{MAX_LINES})</span></label>
-                <button type="button" className="btn-ghost" style={{ padding: '4px 8px', fontSize: '12px' }} disabled={lines.length >= MAX_LINES}
+        <div style={{ border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '6px 8px 6px 14px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: lines.length ? '6px' : 0 }}>
+                <span className="cs-label" style={{ margin: 0 }}>{label}s <span style={{ color: 'var(--cs-text-muted)', fontWeight: 400 }}>{lines.length ? `(${lines.length}/${MAX_LINES})` : '(optional)'}</span></span>
+                <button type="button" className="btn-ghost" style={{ padding: '4px 8px', fontSize: '12px', color: 'var(--cs-primary)' }} disabled={lines.length >= MAX_LINES}
                     onClick={() => onChange([...lines, { name: '', amount: '' }])}>
                     <Plus size={13} /> Add {label.toLowerCase()}
                 </button>
             </div>
-            {lines.length === 0 && <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', padding: '4px 0 8px' }}>No {label.toLowerCase()}s.</div>}
             {lines.map((l, i) => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 140px 34px', gap: '8px', marginBottom: '8px', alignItems: 'start' }}>
                     <div>
@@ -297,6 +297,7 @@ function StructuresTab({ canWrite, canManage, currency }: { canWrite: boolean; c
         const ded = total(form.deductions);
         return { base, allow, ded, net: round2(base + allow - ded) };
     })() : null;
+    const headline = preview ? (form?.payType === 'monthly' ? preview.net : preview.base) : 0;
     const formMeta = form ? PAY_TYPES.find(t => t.value === form.payType)! : null;
 
     if (!data) return <PageState error={error} />;
@@ -330,13 +331,13 @@ function StructuresTab({ canWrite, canManage, currency }: { canWrite: boolean; c
                     <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                         <thead>
                             <tr>
-                                <th>Staff</th><th>Role</th><th>Branch</th><th>Pay type</th>
+                                <th>Staff</th><th>Role &amp; branch</th><th>Pay type</th>
                                 <th style={{ textAlign: 'right' }}>Base</th><th style={{ textAlign: 'right' }}>Allowances</th><th style={{ textAlign: 'right' }}>Deductions</th>
-                                <th style={{ textAlign: 'right' }}>Net (monthly)</th><th>Effective from</th><th style={{ textAlign: 'right' }}>Actions</th>
+                                <th style={{ textAlign: 'right' }}>Net (monthly)</th><th style={{ textAlign: 'right' }}>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {rows.length === 0 && <tr><td colSpan={10} style={{ textAlign: 'center', padding: '32px', color: 'var(--cs-text-muted)' }}>No staff match these filters.</td></tr>}
+                            {rows.length === 0 && <tr><td colSpan={8} style={{ textAlign: 'center', padding: '32px', color: 'var(--cs-text-muted)' }}>No staff match these filters.</td></tr>}
                             {rows.map(m => {
                                 const s = m.salary;
                                 const allow = s ? total(s.allowances) : 0;
@@ -346,29 +347,33 @@ function StructuresTab({ canWrite, canManage, currency }: { canWrite: boolean; c
                                     <tr key={m.membershipId} style={m.isActive ? undefined : { opacity: 0.6 }}>
                                         <td>
                                             <div style={{ fontWeight: 600 }}>{m.fullName} {!m.isActive && <span className="badge badge-secondary" style={{ marginLeft: 4 }}>Inactive</span>}</div>
-                                            <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>{[m.title, m.email].filter(Boolean).join(' · ') || '—'}</div>
+                                            <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere' }}>{[m.title, m.email].filter(Boolean).join(' · ') || '—'}</div>
                                         </td>
-                                        <td>{ROLE_LABELS[m.role] ?? m.role}</td>
-                                        <td>{m.branchName ?? 'All branches'}</td>
+                                        <td>
+                                            <div>{ROLE_LABELS[m.role] ?? m.role}</div>
+                                            <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>{m.branchName ?? 'All branches'}</div>
+                                        </td>
                                         {s ? (
                                             <>
-                                                <td>{PAY_TYPE_LABEL[s.payType]}</td>
+                                                <td>
+                                                    <div>{PAY_TYPE_LABEL[s.payType]}</div>
+                                                    <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>From {formatDate(s.effectiveFrom)}</div>
+                                                </td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{money(s.baseAmount)}{s.payType !== 'monthly' && <span style={{ color: 'var(--cs-text-muted)', fontSize: '11.5px' }}> /{unit}</span>}</td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: allow ? '#047857' : undefined }}>{allow ? `+${money(allow)}` : '—'}</td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: ded ? 'var(--cs-danger)' : undefined }}>{ded ? `−${money(ded)}` : '—'}</td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700 }}>
                                                     {s.payType === 'monthly' ? money(round2(s.baseAmount + allow - ded)) : <span style={{ fontWeight: 400, fontSize: '12px', color: 'var(--cs-text-muted)' }}>Rate × {unit}s</span>}
                                                 </td>
-                                                <td style={{ whiteSpace: 'nowrap' }}>{formatDate(s.effectiveFrom)}</td>
                                             </>
                                         ) : (
-                                            <td colSpan={6}><span className="badge badge-warning">Not allocated</span></td>
+                                            <td colSpan={5}><span className="badge badge-warning">Not allocated</span></td>
                                         )}
                                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                             <div style={{ display: 'inline-flex', gap: '6px' }}>
                                                 {canWrite && canManage(m) && (
-                                                    <button type="button" className={s ? 'btn-secondary' : 'btn-primary'} style={{ padding: '5px 10px', fontSize: '12px' }} onClick={() => open(m)}>
-                                                        {s ? <><Pencil size={13} /> Edit salary</> : <><Plus size={13} /> Allocate salary</>}
+                                                    <button type="button" className={s ? 'btn-secondary' : 'btn-primary'} style={{ padding: '5px 10px', fontSize: '12px' }} title={s ? 'Edit salary' : 'Allocate salary'} onClick={() => open(m)}>
+                                                        {s ? <><Pencil size={13} /> Edit</> : <><Plus size={13} /> Allocate</>}
                                                     </button>
                                                 )}
                                                 {s && <button type="button" className="btn-ghost" style={{ padding: '5px 8px' }} title="Salary history" onClick={() => setHistoryFor(m)}><History size={14} /></button>}
@@ -384,72 +389,70 @@ function StructuresTab({ canWrite, canManage, currency }: { canWrite: boolean; c
             </div>
 
             {form && formMeta && preview && (
-                <Modal title={`${form.member.salary ? 'Edit' : 'Allocate'} salary — ${form.member.fullName}`} onClose={() => { if (!saving) setForm(null); }} maxWidth={680}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-                        <div>
-                            <label className="cs-label">Pay type *</label>
-                            <select className="cs-input" value={form.payType} onChange={e => { patch({ payType: e.target.value as PayType }); setErrors(er => ({ ...er, deductions: undefined })); }}>
-                                {PAY_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label className="cs-label">{formMeta.base} ({currency}) *</label>
-                            <input className="cs-input" inputMode="decimal" placeholder="0.00" value={form.baseAmount} style={invalidStyle(errors.baseAmount)}
-                                onChange={e => { patch({ baseAmount: e.target.value }); setErrors(er => ({ ...er, baseAmount: undefined })); }} />
-                            <FieldError message={errors.baseAmount} />
-                        </div>
-                        {form.payType !== 'monthly' && (
-                            <div style={{ gridColumn: '1 / -1', fontSize: '12.5px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', borderRadius: '10px', padding: '8px 12px' }}>
-                                Each month&apos;s pay is the rate × the {unitWord(form.payType)} entered on that month&apos;s payslip, plus allowances, minus deductions.
+                <Modal title={`${form.member.salary ? 'Edit' : 'Allocate'} salary — ${form.member.fullName}`} onClose={() => { if (!saving) setForm(null); }} maxWidth={540} className="salary-modal">
+                    <div className="salary-form">
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px 14px', borderRadius: '10px', background: '#EEF2FF', border: '1px solid #C7D2FE' }}>
+                            <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
+                                <strong style={{ color: 'var(--cs-text-primary)' }}>{ROLE_LABELS[form.member.role] ?? form.member.role}</strong> · {form.member.branchName ?? 'All branches'}
                             </div>
+                            <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <span style={{ fontSize: '11.5px', color: '#4338CA', marginRight: '6px' }}>{form.payType === 'monthly' ? 'Net pay:' : `Rate / ${formMeta.unit}:`}</span>
+                                <strong style={{ fontSize: '15px', color: '#312E81' }}>{money(headline)}</strong>
+                            </div>
+                        </div>
+                        {form.payType === 'monthly' && preview.net < 0 && (
+                            <div style={{ fontSize: '12px', color: 'var(--cs-danger)' }}>Deductions are more than the salary plus allowances.</div>
                         )}
-                        <div style={{ gridColumn: '1 / -1' }}>
-                            <LinesEditor label="Allowance" lines={form.allowances} prefix="allowances" errors={errors} currency={currency}
-                                onChange={l => { patch({ allowances: l }); setErrors({}); }} />
-                        </div>
-                        <div style={{ gridColumn: '1 / -1' }}>
-                            <LinesEditor label="Deduction" lines={form.deductions} prefix="deductions" errors={errors} currency={currency}
-                                onChange={l => { patch({ deductions: l }); setErrors({}); }} />
-                        </div>
-                        <div style={{ gridColumn: '1 / -1', borderRadius: '12px', border: '1px solid var(--cs-border)', background: 'var(--cs-surface-2)', padding: '12px 14px', fontSize: '13px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{form.payType === 'monthly' ? 'Monthly salary' : `${formMeta.base} (per ${formMeta.unit})`}</span><span>{money(preview.base)}</span></div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', color: '#047857' }}><span>Allowances</span><span>+{money(preview.allow)}</span></div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--cs-danger)' }}><span>Deductions</span><span>−{money(preview.ded)}</span></div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, borderTop: '1px solid var(--cs-border)', marginTop: '6px', paddingTop: '6px' }}>
-                                {form.payType === 'monthly'
-                                    ? <><span>Net monthly pay</span><span style={{ color: preview.net < 0 ? 'var(--cs-danger)' : undefined }}>{money(preview.net)}</span></>
-                                    : <><span>Net pay</span><span style={{ fontWeight: 600 }}>{money(preview.base)} × {unitWord(form.payType)} {preview.allow - preview.ded >= 0 ? '+' : '−'} {money(Math.abs(round2(preview.allow - preview.ded)))}</span></>}
-                            </div>
-                        </div>
                         <div>
-                            <label className="cs-label">Effective from *</label>
-                            <input type="date" className="cs-input" min={form.member.salary && form.member.salary.effectiveFrom < minEffective ? form.member.salary.effectiveFrom : minEffective} max={maxEffective} value={form.effectiveFrom} style={invalidStyle(errors.effectiveFrom)}
-                                onChange={e => { patch({ effectiveFrom: e.target.value }); setErrors(er => ({ ...er, effectiveFrom: undefined })); }} />
-                            <FieldError message={errors.effectiveFrom} />
-                            {form.member.salary && (
-                                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: 4 }}>
-                                    For a raise, set the date the new salary starts: payroll for earlier months keeps the old salary. Keep the date to correct the current salary.
+                            <span className="cs-label">Pay type *</span>
+                            <div className="salary-pay-types" role="group" aria-label="Pay type">
+                                {PAY_TYPES.map(t => (
+                                    <button key={t.value} type="button" aria-pressed={form.payType === t.value}
+                                        onClick={() => { patch({ payType: t.value }); setErrors(er => ({ ...er, baseAmount: undefined, deductions: undefined })); }}>{t.label}</button>
+                                ))}
+                            </div>
+                            {form.payType !== 'monthly' && (
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '6px' }}>
+                                    You enter the {unitWord(form.payType)} worked on each month&apos;s payslip.
                                 </div>
                             )}
                         </div>
                         <div>
-                            <label className="cs-label">Payment method *</label>
-                            <select className="cs-input" value={form.paymentMethod} style={invalidStyle(errors.paymentMethod)} onChange={e => patch({ paymentMethod: e.target.value })}>
-                                {PAYMENT_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
-                            </select>
-                            <FieldError message={errors.paymentMethod} />
+                            <label className="cs-label" htmlFor="salary-base">{formMeta.base} ({currency}) *</label>
+                            <input id="salary-base" className="cs-input" inputMode="decimal" placeholder="0.00" value={form.baseAmount} style={{ fontSize: '15px', fontWeight: 600, ...invalidStyle(errors.baseAmount) }}
+                                onChange={e => { patch({ baseAmount: e.target.value }); setErrors(er => ({ ...er, baseAmount: undefined })); }} />
+                            <FieldError message={errors.baseAmount} />
                         </div>
-                        <div style={{ gridColumn: '1 / -1' }}>
-                            <label className="cs-label">Notes</label>
-                            <textarea className="cs-input" rows={2} maxLength={500} value={form.notes} style={{ resize: 'vertical', ...invalidStyle(errors.notes) }} onChange={e => patch({ notes: e.target.value })} />
+                        <LinesEditor label="Allowance" lines={form.allowances} prefix="allowances" errors={errors} currency={currency}
+                            onChange={l => { patch({ allowances: l }); setErrors({}); }} />
+                        <LinesEditor label="Deduction" lines={form.deductions} prefix="deductions" errors={errors} currency={currency}
+                            onChange={l => { patch({ deductions: l }); setErrors({}); }} />
+                        <div className="salary-pair">
+                            <div>
+                                <label className="cs-label" htmlFor="salary-from">Effective from *</label>
+                                <input id="salary-from" type="date" className="cs-input" min={form.member.salary && form.member.salary.effectiveFrom < minEffective ? form.member.salary.effectiveFrom : minEffective} max={maxEffective} value={form.effectiveFrom} style={invalidStyle(errors.effectiveFrom)}
+                                    onChange={e => { patch({ effectiveFrom: e.target.value }); setErrors(er => ({ ...er, effectiveFrom: undefined })); }} />
+                                <FieldError message={errors.effectiveFrom} />
+                            </div>
+                            <div>
+                                <span className="cs-label">Payment method *</span>
+                                <SelectMenu required label="Payment method" placeholder="Select payment method" value={form.paymentMethod}
+                                    options={PAYMENT_METHODS.map(m => ({ value: m, label: m }))} onChange={v => patch({ paymentMethod: v })} />
+                                <FieldError message={errors.paymentMethod} />
+                            </div>
+                        </div>
+                        <div>
+                            <label className="cs-label" htmlFor="salary-notes">Notes <span style={{ color: 'var(--cs-text-muted)', fontWeight: 400 }}>(optional)</span></label>
+                            <textarea id="salary-notes" className="cs-input no-scrollbar" rows={2} maxLength={500} value={form.notes} style={{ height: 'auto', minHeight: 56, resize: 'none', ...invalidStyle(errors.notes) }} onChange={e => patch({ notes: e.target.value })} />
                             <FieldError message={errors.notes} />
                         </div>
                     </div>
-                    {form.member.salary && <div style={{ marginTop: '10px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>Saving keeps the current structure in the salary history. Payslips already generated are not changed.</div>}
-                    <ErrorBox message={formError} />
-                    <div className="cs-modal-actions" style={actionsStyle}>
-                        <button type="button" className="btn-secondary" onClick={() => setForm(null)} disabled={saving}>Cancel</button>
-                        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>{saving && <Loader2 size={14} className="animate-spin" />} Save salary</button>
+                    <div className="salary-modal-foot">
+                        <ErrorBox message={formError} />
+                        <div className="cs-modal-actions" style={{ ...actionsStyle, marginTop: formError ? '12px' : 0 }}>
+                            <button type="button" className="btn-secondary" onClick={() => setForm(null)} disabled={saving}>Cancel</button>
+                            <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>{saving && <Loader2 size={14} className="animate-spin" />} {saving ? 'Saving…' : 'Save salary'}</button>
+                        </div>
                     </div>
                 </Modal>
             )}
@@ -463,23 +466,33 @@ function HistoryModal({ member, currency, onClose }: { member: StaffSalary; curr
     const { data, error } = useApi<HistoryRow[]>(`/salaries?view=history&membershipId=${encodeURIComponent(member.membershipId)}`);
     const money = (v: number) => formatMoney(v, currency, 2);
     return (
-        <Modal title={`Salary history — ${member.fullName}`} onClose={onClose} maxWidth={760}>
+        <Modal title={`Salary history — ${member.fullName}`} onClose={onClose} maxWidth={960}>
             {!data ? <PageState error={error} /> : data.length === 0 ? (
                 <div style={{ padding: '24px', textAlign: 'center', color: 'var(--cs-text-muted)', fontSize: '13px' }}>No salary has been allocated yet.</div>
             ) : (
-                <div style={{ overflowX: 'auto' }}>
+                <div>
                     <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
-                        <thead><tr><th>Effective from</th><th>Pay type</th><th style={{ textAlign: 'right' }}>Base</th><th>Allowances</th><th>Deductions</th><th>Method</th><th>Changed on</th></tr></thead>
+                        <thead>
+                            <tr>
+                                <th style={{ padding: '10px 10px' }}>Effective from</th>
+                                <th style={{ padding: '10px 10px' }}>Pay type</th>
+                                <th style={{ padding: '10px 10px', textAlign: 'right' }}>Base</th>
+                                <th style={{ padding: '10px 10px' }}>Allowances</th>
+                                <th style={{ padding: '10px 10px' }}>Deductions</th>
+                                <th style={{ padding: '10px 10px' }}>Method</th>
+                                <th style={{ padding: '10px 10px', textAlign: 'right' }}>Changed on</th>
+                            </tr>
+                        </thead>
                         <tbody>
                             {data.map(h => (
                                 <tr key={h.salaryId}>
-                                    <td style={{ whiteSpace: 'nowrap' }}>{formatDate(h.effectiveFrom)} {h.isCurrent && <span className="badge badge-success" style={{ marginLeft: 4 }}>Current</span>}</td>
-                                    <td>{PAY_TYPE_LABEL[h.payType]}</td>
-                                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{money(h.baseAmount)}</td>
-                                    <td style={{ fontSize: '12px' }}>{h.allowances?.length ? h.allowances.map(l => `${l.name}: ${money(l.amount)}`).join(', ') : '—'}</td>
-                                    <td style={{ fontSize: '12px' }}>{h.deductions?.length ? h.deductions.map(l => `${l.name}: ${money(l.amount)}`).join(', ') : '—'}</td>
-                                    <td>{h.paymentMethod}</td>
-                                    <td style={{ whiteSpace: 'nowrap' }}>{formatDate(h.createdAt)}</td>
+                                    <td style={{ padding: '10px 10px', whiteSpace: 'nowrap' }}>{formatDate(h.effectiveFrom)} {h.isCurrent && <span className="badge badge-success" style={{ marginLeft: 4 }}>Current</span>}</td>
+                                    <td style={{ padding: '10px 10px', whiteSpace: 'nowrap' }}>{PAY_TYPE_LABEL[h.payType]}</td>
+                                    <td style={{ padding: '10px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>{money(h.baseAmount)}</td>
+                                    <td style={{ padding: '10px 10px', fontSize: '12px' }}>{h.allowances?.length ? h.allowances.map(l => `${l.name}: ${money(l.amount)}`).join(', ') : '—'}</td>
+                                    <td style={{ padding: '10px 10px', fontSize: '12px' }}>{h.deductions?.length ? h.deductions.map(l => `${l.name}: ${money(l.amount)}`).join(', ') : '—'}</td>
+                                    <td style={{ padding: '10px 10px', whiteSpace: 'nowrap' }}>{h.paymentMethod}</td>
+                                    <td style={{ padding: '10px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>{formatDate(h.createdAt)}</td>
                                 </tr>
                             ))}
                         </tbody>
@@ -504,6 +517,7 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [busy, setBusy] = useState<string | null>(null);
     const [page, setPage] = useState(1);
+    const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'paid'>('all');
     const [adjust, setAdjust] = useState<AdjustForm | null>(null);
     const [pay, setPay] = useState<PayForm | null>(null);
     const [errors, setErrors] = useState<Errors>({});
@@ -516,9 +530,11 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
     const pendingIds = new Set(payouts.filter(p => p.status === 'pending').map(p => p.payoutId));
     const chosen = payouts.filter(p => selected.has(p.payoutId) && pendingIds.has(p.payoutId));
     const missingUnits = payouts.filter(needsUnits);
-    const totalPages = Math.max(1, Math.ceil(payouts.length / PAGE_SIZE));
+    // Paid / pending filter for the table (the summary cards keep showing the whole month)
+    const listed = statusFilter === 'all' ? payouts : payouts.filter(p => p.status === statusFilter);
+    const totalPages = Math.max(1, Math.ceil(listed.length / PAGE_SIZE));
     const currentPage = Math.min(page, totalPages);
-    const rows = payouts.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+    const rows = listed.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
     const isFuture = month > thisMonth;
 
     const changeMonth = (m: string) => { setMonth(m); setSelected(new Set()); setPage(1); };
@@ -707,6 +723,22 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
                         </div>
                     )}
 
+                    {payouts.length > 0 && (
+                        <div className="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="Payslip status">
+                            {([['all', 'All'], ['pending', 'Pending'], ['paid', 'Paid']] as const).map(([id, label]) => {
+                                const n = id === 'all' ? payouts.length : payouts.filter(p => p.status === id).length;
+                                const on = statusFilter === id;
+                                return (
+                                    <button key={id} type="button" role="tab" aria-selected={on} onClick={() => { setStatusFilter(id); setPage(1); }}
+                                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border cursor-pointer ${on ? 'text-white' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
+                                        style={on ? { background: 'var(--cs-primary)', borderColor: 'var(--cs-primary)' } : undefined}>
+                                        {label} ({n})
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+
                     <div className="cs-card" style={{ overflow: 'hidden', borderRadius: '16px' }}>
                         <div style={{ overflowX: 'auto' }}>
                             <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -727,7 +759,12 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {rows.length === 0 && (
+                                    {rows.length === 0 && payouts.length > 0 && (
+                                        <tr><td colSpan={canWrite ? 9 : 8} style={{ textAlign: 'center', padding: '32px', color: 'var(--cs-text-muted)' }}>
+                                            No {statusFilter} payslips for {monthName(month)}.
+                                        </td></tr>
+                                    )}
+                                    {payouts.length === 0 && (
                                         <tr><td colSpan={canWrite ? 9 : 8} style={{ textAlign: 'center', padding: '32px', color: 'var(--cs-text-muted)' }}>
                                             No payslips for {monthName(month)}.{canWrite && !isFuture ? ' Use "Generate payroll" to create them for staff with an allocated salary.' : ''}
                                         </td></tr>
@@ -765,9 +802,9 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: allow ? '#047857' : undefined }}>{allow ? `+${money(allow)}` : '—'}</td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: ded ? 'var(--cs-danger)' : undefined }}>{ded ? `−${money(ded)}` : '—'}</td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 800 }}>{money(p.netAmount)}</td>
-                                                <td style={{ whiteSpace: 'nowrap' }}>
+                                                <td>
                                                     {p.status === 'paid'
-                                                        ? <><span className="badge badge-success">Paid</span><div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: 2 }}>{formatDate(p.paidOn)} · {p.paymentMethod}{p.reference ? ` · ${p.reference}` : ''}</div></>
+                                                        ? <><span className="badge badge-success">Paid</span><div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: 2, overflowWrap: 'anywhere' }}>{formatDate(p.paidOn)} · {p.paymentMethod}{p.reference ? ` · ${p.reference}` : ''}</div></>
                                                         : <span className="badge badge-warning">Pending</span>}
                                                 </td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -783,11 +820,6 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
                                                                 </button>
                                                             </>
                                                         )}
-                                                        {manage && p.status === 'paid' && (
-                                                            <button type="button" className="btn-ghost" style={{ padding: '5px 8px', fontSize: '12px' }} onClick={() => void runAction(p, 'undo_payment')} disabled={busy !== null}>
-                                                                {rowBusy ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo payment
-                                                            </button>
-                                                        )}
                                                     </div>
                                                 </td>
                                             </tr>
@@ -796,14 +828,24 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
                                 </tbody>
                             </table>
                         </div>
-                        <Pagination currentPage={currentPage} totalItems={payouts.length} pageSize={PAGE_SIZE} onPageChange={setPage} recordLabel="payslips" />
+                        <Pagination currentPage={currentPage} totalItems={listed.length} pageSize={PAGE_SIZE} onPageChange={setPage} recordLabel="payslips" />
                     </div>
                 </>
             )}
 
             {adjust && adjustPreview && (
-                <Modal title={`Adjust payslip — ${adjust.payout.fullName}, ${monthName(month)}`} onClose={() => { if (!saving) setAdjust(null); }} maxWidth={660}>
+                <Modal title="Adjust payslip" onClose={() => { if (!saving) setAdjust(null); }} maxWidth={520}>
                     <div style={{ display: 'grid', gap: '14px' }}>
+                        {/* Who and which month, with the live net pay (same strip as the salary pop-up) */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px 14px', borderRadius: '10px', background: '#EEF2FF', border: '1px solid #C7D2FE' }}>
+                            <div style={{ minWidth: 0, fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>
+                                <strong style={{ color: 'var(--cs-text-primary)' }}>{adjust.payout.fullName}</strong> · {monthName(month)}
+                            </div>
+                            <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <span style={{ fontSize: '11.5px', color: '#4338CA', marginRight: '6px' }}>Net pay:</span>
+                                <strong style={{ fontSize: '15px', color: adjustPreview.net < 0 ? 'var(--cs-danger)' : '#312E81' }}>{money(adjustPreview.net)}</strong>
+                            </div>
+                        </div>
                         {adjust.payout.payType && adjust.payout.payType !== 'monthly' && (
                             <div>
                                 <label className="cs-label">{adjust.payout.payType === 'hourly' ? 'Hours worked' : 'Sessions taken'} * <span style={{ fontWeight: 400, color: 'var(--cs-text-muted)' }}>({money(adjust.payout.baseAmount ?? 0)} per {adjust.payout.payType === 'hourly' ? 'hour' : 'session'})</span></label>
@@ -814,22 +856,22 @@ function PayrollTab({ canWrite, canManage, currency, academy }: { canWrite: bool
                         )}
                         <LinesEditor label="Allowance" lines={adjust.allowances} prefix="allowances" errors={errors} currency={currency} onChange={l => { setAdjust({ ...adjust, allowances: l }); setErrors({}); }} />
                         <LinesEditor label="Deduction" lines={adjust.deductions} prefix="deductions" errors={errors} currency={currency} onChange={l => { setAdjust({ ...adjust, deductions: l }); setErrors({}); }} />
-                        <div style={{ borderRadius: '12px', border: '1px solid var(--cs-border)', background: 'var(--cs-surface-2)', padding: '12px 14px', fontSize: '13px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Gross ({earningLabel({ ...adjust.payout, units: Number(adjust.units) || 0 }, currency)})</span><span>{money(adjustPreview.gross)}</span></div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', color: '#047857' }}><span>Allowances</span><span>+{money(adjustPreview.allow)}</span></div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--cs-danger)' }}><span>Deductions</span><span>−{money(adjustPreview.ded)}</span></div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, borderTop: '1px solid var(--cs-border)', marginTop: '6px', paddingTop: '6px' }}>
+                        <div style={{ display: 'grid', gap: '7px', borderRadius: '12px', border: '1px solid var(--cs-border)', background: 'var(--cs-surface-2)', padding: '12px 14px', fontSize: '13px', fontVariantNumeric: 'tabular-nums' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', color: 'var(--cs-text-secondary)' }}><span>Gross ({earningLabel({ ...adjust.payout, units: Number(adjust.units) || 0 }, currency)})</span><span style={{ color: 'var(--cs-text-primary)', fontWeight: 600 }}>{money(adjustPreview.gross)}</span></div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', color: '#047857' }}><span>Allowances</span><span>+{money(adjustPreview.allow)}</span></div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', color: 'var(--cs-danger)' }}><span>Deductions</span><span>−{money(adjustPreview.ded)}</span></div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontWeight: 800, borderTop: '1px solid var(--cs-border)', marginTop: '2px', paddingTop: '8px' }}>
                                 <span>Net pay</span><span style={{ color: adjustPreview.net < 0 ? 'var(--cs-danger)' : undefined }}>{money(adjustPreview.net)}</span>
                             </div>
                         </div>
                         <div>
-                            <label className="cs-label">Notes</label>
-                            <textarea className="cs-input" rows={2} maxLength={500} value={adjust.notes} style={{ resize: 'vertical', ...invalidStyle(errors.notes) }} onChange={e => setAdjust({ ...adjust, notes: e.target.value })} />
+                            <label className="cs-label">Notes <span style={{ color: 'var(--cs-text-muted)', fontWeight: 400 }}>(optional)</span></label>
+                            <textarea className="cs-input no-scrollbar" rows={2} maxLength={500} placeholder="e.g. Bonus for the tournament weekend" value={adjust.notes} style={{ height: 'auto', minHeight: 56, resize: 'none', ...invalidStyle(errors.notes) }} onChange={e => setAdjust({ ...adjust, notes: e.target.value })} />
                             <FieldError message={errors.notes} />
                         </div>
                     </div>
                     <ErrorBox message={modalError} />
-                    <div className="cs-modal-actions" style={actionsStyle}>
+                    <div className="cs-modal-actions" style={{ ...actionsStyle, borderTop: '1px solid var(--cs-border)', paddingTop: '16px', marginTop: '16px' }}>
                         <button type="button" className="btn-secondary" onClick={() => setAdjust(null)} disabled={saving}>Cancel</button>
                         <button type="button" className="btn-primary" onClick={() => void saveAdjust()} disabled={saving}>{saving && <Loader2 size={14} className="animate-spin" />} Save payslip</button>
                     </div>
@@ -902,7 +944,7 @@ export default function SalariesPage() {
     return (
         <>
             <Topbar title="Staff Salaries" subtitle="Allocate salaries, run monthly payroll and print payslips" />
-            <div className="page-body">
+            <div className="page-body hide-page-scrollbar">
                 <div className="tab-list" style={{ marginBottom: '16px', alignSelf: 'flex-start' }}>
                     <button type="button" className={`tab-trigger${tab === 'structures' ? ' active' : ''}`} onClick={() => setTab('structures')}>Salary structures</button>
                     <button type="button" className={`tab-trigger${tab === 'payroll' ? ' active' : ''}`} onClick={() => setTab('payroll')}>Monthly payroll</button>

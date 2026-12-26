@@ -2,6 +2,7 @@
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
+import FieldError from '@/components/FieldError';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, ChevronDown, Pencil, Trash2 } from 'lucide-react';
@@ -23,6 +24,8 @@ interface Notice {
     authorName: string | null;
     publishedAt: string;
     expiresAt: string | null;
+    /** Days before expiry the audience is reminded (1–7); null = no reminder */
+    expiryReminderDays?: number | null;
     eventStartAt: string | null;
     eventEndAt: string | null;
     venue: string | null;
@@ -41,6 +44,17 @@ const typeConfigBase: Record<string, { icon: React.ElementType; color: string; l
 
 const fmtDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const toIso = (v: string) => (v ? new Date(v).toISOString() : null);
+/** A saved instant as a datetime-local value in the user's own time zone (YYYY-MM-DDTHH:MM). */
+const toLocalInput = (iso: string | Date | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+// Same limits as the API
+const TITLE_MAX = 200;
+const CONTENT_MAX = 5000;
 
 const statusConfig: Record<string, { label: string; cls: string }> = {
     published: { label: 'Published', cls: 'badge-success' },
@@ -454,7 +468,7 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
 const CHANNELS = ['in-app', 'email', 'sms', 'whatsapp'];
 const channelIcons: Record<string, string> = { 'in-app': '📱', email: '✉️', sms: '💬', whatsapp: '💚' };
 
-const emptyForm = { title: '', content: '', noticeType: 'notice', priority: 'normal', targetAudience: 'all', targetBatchId: '', channels: ['in-app'], status: 'published', scheduledAt: '', expiresAt: '', eventStartAt: '', eventEndAt: '', venue: '', meetingLink: '', targetStudents: [] as PickedStudent[] };
+const emptyForm = { title: '', content: '', noticeType: 'notice', priority: 'normal', targetAudience: 'all', targetBatchId: '', channels: ['in-app'], status: 'published', scheduledAt: '', expiresAt: '', expiryReminderDays: '1', eventStartAt: '', eventEndAt: '', venue: '', meetingLink: '', targetStudents: [] as PickedStudent[] };
 
 export default function NoticesPage() {
     const L = useLabels();
@@ -488,6 +502,10 @@ export default function NoticesPage() {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [form, setForm] = useState(emptyForm);
     const [formError, setFormError] = useState<string | null>(null);
+    const [timeErrors, setTimeErrors] = useState<{ scheduledAt?: string; expiresAt?: string }>({});
+    // The send time and expiry the edited notice already has: the API lets an edit keep them even once passed
+    const [savedTimes, setSavedTimes] = useState({ scheduledAt: '', expiresAt: '' });
+    const nowInput = toLocalInput(new Date());
     const [saving, setSaving] = useState(false);
 
     const filtered = notices?.filter(n => activeTab === 'all' || n.status === activeTab) ?? [];
@@ -509,8 +527,14 @@ export default function NoticesPage() {
         e.preventDefault();
         setSaving(true);
         setFormError(null);
+        setTimeErrors({});
         if (!form.title.trim() || !form.content.trim()) {
             setFormError('Title and message are required.');
+            setSaving(false);
+            return;
+        }
+        if (form.title.trim().length > TITLE_MAX || form.content.trim().length > CONTENT_MAX) {
+            setFormError(`Title can be at most ${TITLE_MAX} characters and the message at most ${CONTENT_MAX}.`);
             setSaving(false);
             return;
         }
@@ -542,18 +566,41 @@ export default function NoticesPage() {
             setSaving(false);
             return;
         }
+        // Send time and expiry (datetime-local values in local time compare as strings)
+        const now = toLocalInput(new Date());
+        const errs: typeof timeErrors = {};
+        if (form.status === 'scheduled' && form.scheduledAt <= now && !(editingId && form.scheduledAt === savedTimes.scheduledAt)) {
+            errs.scheduledAt = 'Scheduled send time must be in the future.';
+        }
+        if (form.expiresAt) {
+            const eventEnd = isEvent || isMeeting ? form.eventEndAt || form.eventStartAt : '';
+            if (form.expiresAt <= now && !(editingId && form.expiresAt === savedTimes.expiresAt)) errs.expiresAt = 'Expiry must be in the future.';
+            else if (form.status === 'scheduled' && form.scheduledAt && form.expiresAt <= form.scheduledAt) errs.expiresAt = 'Expiry must be after the scheduled send time.';
+            else if (eventEnd && form.expiresAt <= eventEnd) errs.expiresAt = `Expiry must be after the ${isMeeting ? 'meeting' : 'event'} ${form.eventEndAt ? 'ends' : 'starts'}.`;
+        }
+        if (errs.scheduledAt || errs.expiresAt) {
+            setTimeErrors(errs);
+            // A draft shows no expiry field, so its message goes to the form's banner
+            if (form.status === 'draft') setFormError(errs.expiresAt ?? null);
+            setSaving(false);
+            return;
+        }
         try {
             const { targetStudents, ...rest } = form;
             const payload = {
                 ...rest,
+                title: form.title.trim(),
+                content: form.content.trim(),
                 targetStudentIds: form.targetAudience === 'individual' ? targetStudents.map(s => s.studentId) : null,
                 eventStartAt: isEvent || isMeeting ? toIso(form.eventStartAt) : null,
                 eventEndAt: isEvent || isMeeting ? toIso(form.eventEndAt) : null,
                 venue: isEvent ? form.venue.trim() : null,
                 meetingLink: isMeeting ? form.meetingLink.trim() : null,
                 targetBatchId: form.targetAudience === 'students' && form.targetBatchId !== 'all-batches' ? form.targetBatchId : null,
-                scheduledAt: form.status === 'scheduled' ? form.scheduledAt : null,
-                expiresAt: form.expiresAt || null,
+                // Sent as instants (with the offset) so the server reads the user's local time correctly
+                scheduledAt: form.status === 'scheduled' ? toIso(form.scheduledAt) : null,
+                expiresAt: toIso(form.expiresAt),
+                expiryReminderDays: form.expiresAt && form.expiryReminderDays ? Number(form.expiryReminderDays) : null,
             };
             if (editingId) {
                 await api('/notices', { method: 'PUT', body: JSON.stringify({ ...payload, noticeId: editingId }) });
@@ -678,12 +725,10 @@ export default function NoticesPage() {
                                                                 title="Edit Notice"
                                                                 style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                                                 onClick={() => {
-                                                                    const toLocal = (iso: string | null) => {
-                                                                        if (!iso) return '';
-                                                                        const d = new Date(iso);
-                                                                        return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-                                                                    };
+                                                                    const toLocal = toLocalInput;
                                                                     setEditingId(n.noticeId);
+                                                                    setSavedTimes({ scheduledAt: n.status === 'scheduled' ? toLocal(n.publishedAt) : '', expiresAt: toLocal(n.expiresAt) });
+                                                                    setTimeErrors({});
                                                                     setForm({
                                                                         title: n.title,
                                                                         content: n.content,
@@ -694,7 +739,9 @@ export default function NoticesPage() {
                                                                         channels: n.channels?.length ? n.channels : ['in-app'],
                                                                         status: n.status,
                                                                         scheduledAt: n.status === 'scheduled' ? toLocal(n.publishedAt) : '',
-                                                                        expiresAt: n.expiresAt ? n.expiresAt.slice(0, 10) : '',
+                                                                        // datetime-local needs date and time; a date-only value showed as blank
+                                                                        expiresAt: toLocal(n.expiresAt),
+                                                                        expiryReminderDays: n.expiresAt ? (n.expiryReminderDays ? String(n.expiryReminderDays) : '') : '1',
                                                                         eventStartAt: toLocal(n.eventStartAt),
                                                                         eventEndAt: toLocal(n.eventEndAt),
                                                                         venue: n.venue || '',
@@ -771,6 +818,7 @@ export default function NoticesPage() {
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
                                                         <Calendar size={12} /> {n.status === 'scheduled' ? 'Scheduled' : 'Published'}: {formatDate(n.publishedAt)}
                                                         {n.expiresAt && ` • Expires: ${formatDate(n.expiresAt)}`}
+                                                        {n.expiresAt && n.expiryReminderDays ? ` • Reminder ${n.expiryReminderDays === 7 ? '1 week' : `${n.expiryReminderDays} day${n.expiryReminderDays > 1 ? 's' : ''}`} before` : ''}
                                                         {n.authorName && ` • by ${n.authorName}`}
                                                     </div>
                                                 </div>
@@ -846,11 +894,11 @@ export default function NoticesPage() {
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
                             <label className="cs-label">Title <span style={{ color: '#EF4444' }}>*</span></label>
-                            <input className="cs-input" required maxLength={255} placeholder="e.g. Holiday on Monday" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                            <input className="cs-input" required maxLength={TITLE_MAX} placeholder="e.g. Holiday on Monday" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                         </div>
                         <div>
                             <label className="cs-label">Message <span style={{ color: '#EF4444' }}>*</span></label>
-                            <textarea className="cs-input" required rows={3} value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} style={{ resize: 'vertical' }} />
+                            <textarea className="cs-input" required rows={3} maxLength={CONTENT_MAX} value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} style={{ resize: 'vertical' }} />
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
                             <div>
@@ -1121,10 +1169,12 @@ export default function NoticesPage() {
                                             className="cs-input"
                                             required={form.status === 'scheduled'}
                                             value={form.scheduledAt}
-                                            min={new Date().toISOString().slice(0, 16)}
-                                            onChange={e => setForm({ ...form, scheduledAt: e.target.value })}
+                                            min={nowInput}
+                                            aria-invalid={!!timeErrors.scheduledAt}
+                                            onChange={e => { setForm({ ...form, scheduledAt: e.target.value }); setTimeErrors(t => ({ ...t, scheduledAt: undefined })); }}
                                             style={{ background: 'var(--cs-surface)' }}
                                         />
+                                        <FieldError message={timeErrors.scheduledAt} />
                                     </div>
                                     <div>
                                         <label className="cs-label" style={{ fontWeight: 500, color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1134,10 +1184,12 @@ export default function NoticesPage() {
                                             type="datetime-local"
                                             className="cs-input"
                                             value={form.expiresAt}
-                                            min={form.scheduledAt || new Date().toISOString().slice(0, 16)}
-                                            onChange={e => setForm({ ...form, expiresAt: e.target.value })}
+                                            min={form.scheduledAt || nowInput}
+                                            aria-invalid={!!timeErrors.expiresAt}
+                                            onChange={e => { setForm({ ...form, expiresAt: e.target.value }); setTimeErrors(t => ({ ...t, expiresAt: undefined })); }}
                                             style={{ background: 'var(--cs-surface)' }}
                                         />
+                                        <FieldError message={timeErrors.expiresAt} />
                                     </div>
                                 </div>
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1159,10 +1211,34 @@ export default function NoticesPage() {
                                     type="datetime-local"
                                     className="cs-input"
                                     value={form.expiresAt}
-                                    min={new Date().toISOString().slice(0, 16)}
-                                    onChange={e => setForm({ ...form, expiresAt: e.target.value })}
+                                    min={nowInput}
+                                    aria-invalid={!!timeErrors.expiresAt}
+                                    onChange={e => { setForm({ ...form, expiresAt: e.target.value }); setTimeErrors(t => ({ ...t, expiresAt: undefined })); }}
                                     style={{ maxWidth: '300px' }}
                                 />
+                                <FieldError message={timeErrors.expiresAt} />
+                            </div>
+                        )}
+
+                        {/* Reminder before the notice expires (sent once to the same audience) */}
+                        {form.expiresAt && (
+                            <div>
+                                <label className="cs-label" style={{ fontSize: '12px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <Bell size={13} /> Reminder before expiry
+                                </label>
+                                <select className="cs-input" aria-label="Reminder before expiry" style={{ maxWidth: '300px' }}
+                                    value={form.expiryReminderDays} onChange={e => setForm({ ...form, expiryReminderDays: e.target.value })}>
+                                    <option value="">No reminder</option>
+                                    <option value="1">1 day before</option>
+                                    <option value="2">2 days before</option>
+                                    <option value="3">3 days before</option>
+                                    <option value="7">1 week before</option>
+                                </select>
+                                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
+                                    {form.expiryReminderDays
+                                        ? 'Everyone who receives this notice gets one reminder notification at that time (parents in their portal).'
+                                        : 'No reminder will be sent before this notice expires.'}
+                                </div>
                             </div>
                         )}
 

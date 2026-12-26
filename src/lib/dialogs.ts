@@ -30,10 +30,10 @@ export async function successDialog(title: string, text?: string) {
 }
 
 /** Asks for a line of text; resolves the trimmed value, or null when cancelled or left empty. */
-export async function promptDialog(title: string, placeholder?: string, confirmText = 'Save') {
+export async function promptDialog(title: string, placeholder?: string, confirmText = 'Save', maxLength = 500) {
     const result = await AppSwal.fire({
-        title, input: 'text', inputPlaceholder: placeholder, showCancelButton: true, confirmButtonText: confirmText,
-        inputValidator: (value: string | null | undefined) => (String(value || '').trim() ? null : 'Please enter a value.'),
+        title, input: 'text', inputPlaceholder: placeholder, showCancelButton: true, confirmButtonText: confirmText, inputAttributes: { maxlength: String(maxLength) },
+        inputValidator: (value: string | null | undefined) => (!String(value || '').trim() ? 'Please enter a value.' : String(value).trim().length > maxLength ? `Use at most ${maxLength} characters.` : null),
     });
     return result.isConfirmed ? String(result.value).trim() : null;
 }

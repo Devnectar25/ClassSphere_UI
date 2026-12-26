@@ -152,8 +152,8 @@ export default function AdvisoryRequestsPage() {
 
     const respondToAdvisory = async (booking: AdvisoryBooking, status: 'confirmed' | 'cancelled') => {
         if (status === 'cancelled' && !(await confirmDialog(
-            'Cancel advisory request?',
-            `Cancel the advisory request for ${booking.studentName}?`,
+            'Cancel meeting request?',
+            `Cancel the meeting request for ${booking.studentName}?`,
             'Yes, cancel request',
             { icon: 'warning' }
         ))) return;
@@ -180,7 +180,7 @@ export default function AdvisoryRequestsPage() {
 
     return (
         <>
-            <Topbar title="Advisory Requests" subtitle="Manage parent meeting and absence requests" />
+            <Topbar title="Meeting Requests" subtitle="Manage parent meeting and absence requests" />
             <div className="page-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                     <div>
@@ -196,7 +196,7 @@ export default function AdvisoryRequestsPage() {
 
                 <div role="tablist" aria-label="Request category" style={{ display: 'inline-flex', alignSelf: 'flex-start', gap: 4, padding: 4, borderRadius: 12, border: '1px solid var(--cs-border)', background: 'var(--cs-bg)' }}>
                     {([
-                        { id: 'advisory', label: 'Advisory Requests' },
+                        { id: 'advisory', label: 'Meeting Requests' },
                         { id: 'absence', label: 'Absence Requests' },
                     ] as const).map(item => (
                         <button
@@ -223,7 +223,7 @@ export default function AdvisoryRequestsPage() {
                         </div>
                     </div>
 
-                    <div role="group" aria-label={`${category === 'advisory' ? 'Advisory' : 'Absence'} request status filters`} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <div role="group" aria-label={`${category === 'advisory' ? 'Meeting' : 'Absence'} request status filters`} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         {STATUS_FILTERS.map(status => (
                             <button
                                 key={status.id}
@@ -268,7 +268,7 @@ export default function AdvisoryRequestsPage() {
                                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><CalendarDays size={15} /> Submitted · {formatDate(booking.createdAt, true)}</span>
                                     </div>
                                     <div style={{ borderRadius: 10, background: 'var(--cs-bg)', padding: 13 }}>
-                                        <div style={{ fontSize: 10, fontWeight: 750, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>Advisory details</div>
+                                        <div style={{ fontSize: 10, fontWeight: 750, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>Meeting details</div>
                                         <div style={{ marginTop: 5, fontSize: 14, lineHeight: 1.5, color: 'var(--cs-text-primary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{booking.topic}</div>
                                     </div>
                                     {booking.requesterName && <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--cs-text-muted)' }}><UserRound size={14} /> Requested by {booking.requesterName}</div>}

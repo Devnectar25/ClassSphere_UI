@@ -25,6 +25,9 @@ export interface StudentDailyRow {
     branchId: string | null;
     branchName: string | null;
     subjects: Array<{ subjectId: string; name: string }>;
+    /** The academy approved an absence request for this day */
+    approvedAbsence?: boolean;
+    approvedAbsenceReason?: string | null;
     attendanceId: string | null;
     status: AttendanceStatus | null;
     remarks: string | null;
