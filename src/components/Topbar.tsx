@@ -200,7 +200,8 @@ export function DashboardHeader() {
     const userRole = session?.session.role ?? '';
     const branchView = session?.session.branchId ?? session?.selectedBranchId;
     const scope = branchView ? workspace?.branches.find(b => b.branchId === branchView)?.name : 'All branches';
-    const roleLabel = ROLE_LABELS[userRole] ?? userRole;
+    // Sports academies call instructors coaches
+    const roleLabel = userRole === 'Instructor' && category === 'sports' ? 'Coach' : ROLE_LABELS[userRole] ?? userRole;
     const actorLabel = [roleLabel, scope].filter(Boolean).join(' • ');
 
     // Close dropdowns on outside click

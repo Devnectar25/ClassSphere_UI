@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import Topbar from '@/components/Topbar';
 import Modal from '@/components/Modal';
+import Pagination from '@/components/Pagination';
 import {
     Package, Plus, Search, Printer, CheckCircle2, Clock, AlertTriangle,
     Boxes, ClipboardList, History, Bell, ChevronDown, ChevronLeft, ChevronRight, ArrowUpDown, Trash2,
@@ -96,6 +97,7 @@ export default function WelcomeKitsPage() {
     const [expandedItemIds, setExpandedItemIds] = useState<Record<string, boolean>>({});
     const [distPage, setDistPage] = useState(1);
     const [inventoryPage, setInventoryPage] = useState(1);
+    const [historyPage, setHistoryPage] = useState(1);
     const [invSearch, setInvSearch] = useState('');
     const [invBranchFilter, setInvBranchFilter] = useState<string>('all');
     const [invCourseFilter, setInvCourseFilter] = useState<string>('all');
@@ -356,6 +358,11 @@ export default function WelcomeKitsPage() {
             return true;
         });
     }, [transactions, historyItemFilter, historyTypeFilter, branchFilter]);
+    // Stock history: 10 records per page
+    const HISTORY_PAGE_SIZE = 10;
+    const historyTotalPages = Math.max(1, Math.ceil(filteredTransactions.length / HISTORY_PAGE_SIZE));
+    const safeHistoryPage = Math.min(historyPage, historyTotalPages);
+    const pagedTransactions = filteredTransactions.slice((safeHistoryPage - 1) * HISTORY_PAGE_SIZE, safeHistoryPage * HISTORY_PAGE_SIZE);
 
     const handleIssueSinglePending = async (distId: string, itemId: string) => {
         try {
@@ -1374,11 +1381,11 @@ export default function WelcomeKitsPage() {
                 {activeTab === 'history' && (
                     <div className="space-y-4">
                         <div className="cs-card p-3.5 flex flex-wrap items-center gap-2.5">
-                            <select className="cs-input" style={{ width: '200px', height: '36px', fontSize: '12.5px' }} value={historyItemFilter} onChange={e => setHistoryItemFilter(e.target.value)}>
+                            <select className="cs-input" style={{ width: '200px', height: '36px', fontSize: '12.5px' }} value={historyItemFilter} onChange={e => { setHistoryItemFilter(e.target.value); setHistoryPage(1); }}>
                                 <option value="all">All Items</option>
                                 {items.map(i => <option key={i.id} value={i.id}>{i.name}</option>)}
                             </select>
-                            <select className="cs-input" style={{ width: '165px', height: '36px', fontSize: '12.5px' }} value={historyTypeFilter} onChange={e => setHistoryTypeFilter(e.target.value)}>
+                            <select className="cs-input" style={{ width: '165px', height: '36px', fontSize: '12.5px' }} value={historyTypeFilter} onChange={e => { setHistoryTypeFilter(e.target.value); setHistoryPage(1); }}>
                                 <option value="all">All Types</option>
                                 <option value="Stock In">Stock In</option>
                                 <option value="Issued">Issued</option>
@@ -1406,7 +1413,7 @@ export default function WelcomeKitsPage() {
                                     <tbody>
                                         {filteredTransactions.length === 0 ? (
                                             <tr><td colSpan={9} className="p-8 text-center text-xs text-slate-400">No stock transactions match the selected filters.</td></tr>
-                                        ) : filteredTransactions.map(tx => (
+                                        ) : pagedTransactions.map(tx => (
                                             <tr key={tx.id}>
                                                 <td className="text-xs text-slate-500">{formatDate(tx.date)}</td>
                                                 <td className="text-xs font-semibold">{tx.itemName ?? itemsById[tx.itemId]?.name ?? tx.itemId}</td>
@@ -1424,6 +1431,11 @@ export default function WelcomeKitsPage() {
                                     </tbody>
                                 </table>
                             </div>
+                            {filteredTransactions.length > HISTORY_PAGE_SIZE && (
+                                <div className="border-t border-slate-100 px-4 py-3">
+                                    <Pagination currentPage={safeHistoryPage} totalItems={filteredTransactions.length} pageSize={HISTORY_PAGE_SIZE} onPageChange={setHistoryPage} recordLabel="records" />
+                                </div>
+                            )}
                         </div>
                     </div>
                 )}

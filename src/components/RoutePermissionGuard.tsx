@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ShieldAlert } from 'lucide-react';
 import { can, homePath, useSession } from '@/lib/session';
-import { routePermission } from '@/lib/route-permissions';
+import { routeHiddenForRole, routePermission } from '@/lib/route-permissions';
 
 /**
  * Renders a dashboard page only when the signed-in role has the permission that route needs
@@ -15,7 +15,7 @@ export default function RoutePermissionGuard({ children }: { children: React.Rea
     const router = useRouter();
     const session = useSession();
     const permission = routePermission(pathname);
-    const allowed = !permission || can(session, permission);
+    const allowed = (!permission || can(session, permission)) && !routeHiddenForRole(pathname, session?.session.role);
     const isHome = pathname.replace(/\/+$/, '') === '/dashboard';
     const home = session ? homePath(session) : '/login';
 

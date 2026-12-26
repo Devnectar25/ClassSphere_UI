@@ -148,7 +148,10 @@ export default function DataTable({
                                                     }}
                                                     aria-hidden="true"
                                                 >
-                                                    {initials(g.fullName)}
+                                                    {g.photo
+                                                    // eslint-disable-next-line @next/next/no-img-element -- the photo is a data URL
+                                                    ? <img src={g.photo} alt={`Photo of ${g.fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} />
+                                                    : initials(g.fullName)}
                                                 </div>
                                                 <div style={{ minWidth: 0, flex: 1 }}>
                                                     <div

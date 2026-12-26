@@ -185,12 +185,12 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
             },
             teamsMatches: {
                 title: 'Teams & Matches',
-                subtitle: 'Academy squads, rosters, fixtures & match scores',
+                subtitle: 'Academy squads, rosters, matches & scores',
                 columns: [
                     { key: 'team', label: 'Team' },
                     { key: 'coach', label: 'Coach' },
                     { key: 'rosterCount', label: 'Roster' },
-                    { key: 'nextFixture', label: 'Next Fixture' },
+                    { key: 'nextFixture', label: 'Next Match' },
                     { key: 'score', label: 'Last Score' },
                     { key: 'status', label: 'Status', kind: 'badge' },
                 ],

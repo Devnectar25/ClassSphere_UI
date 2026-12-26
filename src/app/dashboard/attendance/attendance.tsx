@@ -2,6 +2,7 @@
 import Topbar from '@/components/Topbar';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import {
     Calendar,
     CalendarDays,
@@ -76,10 +77,14 @@ function addDays(dateStr: string, days: number): string {
 
 export default function AttendancePage() {
     const L = useLabels();
+    // Sports academies take attendance for the whole batch: no per-sport (subject) filter
+    const { category } = useAcademyCategory();
+    const showSubjectFilter = category !== 'sports';
     const session = useSession();
     const { workspace, currency } = useWorkspace();
     const canMark = can(session, 'attendance.write');
-    const isInstructor = session?.session.role === 'Instructor';
+    // Teachers and front-desk staff have no Staff Attendance tab (the API refuses them, QA BUG-S-05)
+    const isInstructor = session?.session.role === 'Instructor' || session?.session.role === 'Staff';
     const branchScoped = Boolean(session?.session.branchId);
     const today = localToday();
 
@@ -402,7 +407,8 @@ export default function AttendancePage() {
             for (const row of rowsToSave) {
                 const edit = studentEdits[`${row.batchId}:${row.studentId}`];
                 const status = edit?.status ?? row.status ?? 'present';
-                const remarks = edit?.remarks ?? row.remarks ?? null;
+                // Trimmed like the server does; a blank note is saved as no note
+                const remarks = (edit?.remarks ?? row.remarks ?? '').trim() || null;
                 if (!byBatch.has(row.batchId)) byBatch.set(row.batchId, []);
                 byBatch.get(row.batchId)!.push({ studentId: row.studentId, status, remarks });
             }
@@ -453,7 +459,7 @@ export default function AttendancePage() {
                     status: edit?.status ?? row.status ?? 'present',
                     checkInTime: edit?.checkInTime || null,
                     checkOutTime: edit?.checkOutTime || null,
-                    remarks: edit?.remarks || null,
+                    remarks: edit?.remarks?.trim() || null,
                 };
             });
             await api('/attendance', {
@@ -634,7 +640,7 @@ export default function AttendancePage() {
                         </select>
                     </div>
 
-                    {subjectOptions.length > 0 && (
+                    {showSubjectFilter && subjectOptions.length > 0 && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1.15 1 155px', minWidth: '135px' }}>
                             <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)' }}>
                                 {L.subject}
@@ -1079,6 +1085,11 @@ export default function AttendancePage() {
                                                                     <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>
                                                                         {row.email || row.enrollmentNumber} • {row.batchName}
                                                                     </div>
+                                                                    {row.approvedAbsence && (
+                                                                        <div title={row.approvedAbsenceReason ?? undefined} style={{ marginTop: '3px', display: 'inline-block', fontSize: '11px', fontWeight: 600, color: '#92400E', background: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: '999px', padding: '1px 8px' }}>
+                                                                            Approved absence
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                             </div>
                                                         </td>
@@ -1120,6 +1131,7 @@ export default function AttendancePage() {
                                                                 className="cs-input"
                                                                 disabled={!canMark}
                                                                 placeholder="Add notes / remarks..."
+                                                                maxLength={250}
                                                                 value={edit.remarks}
                                                                 onChange={e => setStudentEdits(prev => ({ ...prev, [key]: { status: edit.status, remarks: e.target.value } }))}
                                                                 style={{ height: '34px', fontSize: '12.5px' }}
@@ -1367,6 +1379,7 @@ export default function AttendancePage() {
                                                                 className="cs-input"
                                                                 disabled={!canMark}
                                                                 placeholder="Remarks…"
+                                                                maxLength={250}
                                                                 value={edit.remarks}
                                                                 onChange={e => setStaffEdits(prev => ({ ...prev, [row.userId]: { ...edit, remarks: e.target.value } }))}
                                                                 style={{ height: '32px', fontSize: '12px' }}

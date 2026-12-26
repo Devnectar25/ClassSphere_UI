@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import Modal from '@/components/Modal';
+import SelectMenu from '@/components/SelectMenu';
+import { useLabels } from '@/academy-categories/labels';
 import {
     Award, CheckCircle2, Clock, AlertTriangle, Search, Filter,
     RefreshCw, User, BookOpen, GraduationCap, ChevronRight, Check
@@ -23,6 +25,9 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
     const [statusFilter, setStatusFilter] = useState<'all' | 'eligible' | 'completed' | 'returned'>('all');
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedEnrollmentId, setSelectedEnrollmentId] = useState<string | null>(null);
+    // Branch → program → batch filters (built from the students in the queue)
+    const [where, setWhere] = useState({ branchId: '', courseId: '', batchId: '' });
+    const L = useLabels();
 
     const loadCandidates = async () => {
         setLoading(true);
@@ -41,7 +46,17 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
         loadCandidates();
     }, [statusFilter]);
 
+    const uniq = (rows: Array<[string | null, string | null]>) => [...new Map(rows.filter(([id]) => id).map(([id, label]) => [id as string, label || '—'])).entries()]
+        .sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }));
+    const branchOptions = uniq(candidates.map(c => [c.branchId, c.branchName]));
+    const courseOptions = uniq(candidates.filter(c => !where.branchId || c.branchId === where.branchId).map(c => [c.courseId, c.courseTitle]));
+    const batchOptions = uniq(candidates.filter(c => (!where.branchId || c.branchId === where.branchId) && (!where.courseId || c.courseId === where.courseId)).map(c => [c.batchId, c.batchName]));
+    const anyPlace = Boolean(where.branchId || where.courseId || where.batchId);
+
     const filtered = candidates.filter(c => {
+        if (where.branchId && c.branchId !== where.branchId) return false;
+        if (where.courseId && c.courseId !== where.courseId) return false;
+        if (where.batchId && c.batchId !== where.batchId) return false;
         if (!searchTerm) return true;
         const q = searchTerm.toLowerCase();
         return (
@@ -56,7 +71,7 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
     return (
         <>
             <Modal
-                title="Course Completion & Graduation Queue"
+                title={`${L.course} Completion & Graduation Queue`}
                 onClose={onClose}
                 maxWidth="900px"
             >
@@ -99,7 +114,7 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
                                 <input
                                     type="text"
                                     className="cs-input"
-                                    placeholder="Search student, course, batch..."
+                                    placeholder={`Search ${L.studentLower}, ${L.courseLower}, ${L.batchLower}...`}
                                     value={searchTerm}
                                     onChange={e => setSearchTerm(e.target.value)}
                                     style={{ paddingLeft: '30px', height: '32px', fontSize: '12px', width: '220px' }}
@@ -117,11 +132,36 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
                         </div>
                     </div>
 
+                    {/* Branch → program → batch */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
+                        {branchOptions.length > 1 && (
+                            <div style={{ width: 190 }}>
+                                <SelectMenu label="Branch" placeholder="All branches" value={where.branchId} options={branchOptions}
+                                    onChange={branchId => setWhere({ branchId, courseId: '', batchId: '' })} />
+                            </div>
+                        )}
+                        <div style={{ width: 220 }}>
+                            <SelectMenu label={L.course} placeholder={`All ${L.coursesLower}`} value={where.courseId} options={courseOptions}
+                                onChange={courseId => setWhere(w => ({ ...w, courseId, batchId: '' }))} />
+                        </div>
+                        <div style={{ width: 220 }}>
+                            <SelectMenu label={L.batch} placeholder={`All ${L.batchesLower}`} value={where.batchId} options={batchOptions}
+                                onChange={batchId => setWhere(w => ({ ...w, batchId }))} />
+                        </div>
+                        {anyPlace && (
+                            <button type="button" onClick={() => setWhere({ branchId: '', courseId: '', batchId: '' })}
+                                style={{ border: 'none', background: 'none', color: 'var(--cs-primary)', fontWeight: 600, fontSize: '12px', cursor: 'pointer' }}>
+                                Clear filters
+                            </button>
+                        )}
+                        <span style={{ marginLeft: 'auto', fontSize: '12px', color: '#64748b' }}>{filtered.length} {filtered.length === 1 ? L.studentLower : L.studentsLower}</span>
+                    </div>
+
                     {/* Content Table */}
                     {loading ? (
                         <div style={{ textAlign: 'center', padding: '40px 20px', color: '#64748b' }}>
                             <RefreshCw className="animate-spin" size={24} style={{ margin: '0 auto 8px auto' }} />
-                            <p>Loading course completion records...</p>
+                            <p>Loading {L.courseLower} completion records...</p>
                         </div>
                     ) : error ? (
                         <div style={{ padding: '16px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', color: '#991b1b' }}>
@@ -132,7 +172,7 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
                             <Award size={32} style={{ margin: '0 auto 8px auto', opacity: 0.4 }} />
                             <div style={{ fontWeight: 600, color: '#334155' }}>No completion candidates found</div>
                             <p style={{ fontSize: '12px', margin: '4px 0 0 0' }}>
-                                {statusFilter === 'eligible' ? 'No students are currently eligible and waiting for review.' : 'No student course records match the selected filter.'}
+                                {statusFilter === 'eligible' ? 'No students are currently eligible and waiting for review.' : `No ${L.studentLower} ${L.courseLower} records match the selected filter.`}
                             </p>
                         </div>
                     ) : (
@@ -141,7 +181,7 @@ export default function CourseCompletionQueueModal({ onClose, canManage = true }
                                 <thead>
                                     <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', color: '#475569', fontWeight: 700 }}>
                                         <th style={{ padding: '10px 14px' }}>Student</th>
-                                        <th style={{ padding: '10px 14px' }}>Course & Batch</th>
+                                        <th style={{ padding: '10px 14px' }}>{L.course} &amp; {L.batch}</th>
                                         <th style={{ padding: '10px 14px', textAlign: 'center' }}>Attendance</th>
                                         <th style={{ padding: '10px 14px', textAlign: 'center' }}>Assessments</th>
                                         <th style={{ padding: '10px 14px', textAlign: 'center' }}>Status</th>

@@ -10,6 +10,7 @@ import { confirmDialog, errorDialog } from '@/lib/dialogs';
 import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+import FieldError from '@/components/FieldError';
 
 interface Achievement {
     achievementId: string;
@@ -92,6 +93,22 @@ const emptyForm = {
     bannerUrl: '',
 };
 
+/** Same limits as POST/PUT /achievements; the server checks them again. */
+function achievementErrors(f: typeof emptyForm) {
+    const e: Partial<Record<'title' | 'awardDate' | 'issuer' | 'grade' | 'remarks', string>> = {};
+    const title = f.title.trim();
+    if (!title) e.title = 'Achievement title is required.';
+    else if (title.length < 2 || title.length > 200) e.title = 'Title must be 2 to 200 characters.';
+    if (!f.awardDate) e.awardDate = 'Award date is required.';
+    else if (f.awardDate > localToday()) e.awardDate = "Award date can't be in the future.";
+    const issuer = f.issuer.trim();
+    if (!issuer) e.issuer = 'Awarding body is required.';
+    else if (issuer.length > 150) e.issuer = 'Awarding body must be 150 characters or fewer.';
+    if (f.grade.trim().length > 50) e.grade = 'Grade must be 50 characters or fewer.';
+    if (f.remarks.trim().length > 2000) e.remarks = 'Remarks must be 2000 characters or fewer.';
+    return e;
+}
+
 export default function AchievementsPage() {
     const L = useLabels();
     const { category } = useAcademyCategory();
@@ -138,6 +155,7 @@ export default function AchievementsPage() {
         });
         setEditing(ach);
         setFormError(null);
+        setTried(false);
         setShowModal(true);
     };
     const closeModal = () => { setShowModal(false); setEditing(null); };
@@ -160,6 +178,9 @@ export default function AchievementsPage() {
     const [showModal, setShowModal] = useState(false);
     const [form, setForm] = useState(emptyForm);
     const [formError, setFormError] = useState<string | null>(null);
+    // Inline field errors show once Save is pressed
+    const [tried, setTried] = useState(false);
+    const fieldErrors = tried ? achievementErrors(form) : {};
     const [saving, setSaving] = useState(false);
 
     const students = studentData?.students ?? [];
@@ -204,12 +225,15 @@ export default function AchievementsPage() {
             setFormError(`Please select a ${L.studentLower}.`);
             return;
         }
+        setTried(true);
+        if (Object.keys(achievementErrors(form)).length > 0) return;
         setSaving(true);
         setFormError(null);
+        const payload = { ...form, title: form.title.trim(), issuer: form.issuer.trim(), grade: form.grade.trim(), remarks: form.remarks.trim() };
         try {
             await api('/achievements', editing
-                ? { method: 'PUT', body: JSON.stringify({ ...form, achievementId: editing.achievementId }) }
-                : { method: 'POST', body: JSON.stringify(form) });
+                ? { method: 'PUT', body: JSON.stringify({ ...payload, achievementId: editing.achievementId }) }
+                : { method: 'POST', body: JSON.stringify(payload) });
             setShowModal(false);
             setEditing(null);
             setForm(emptyForm);
@@ -266,7 +290,7 @@ export default function AchievementsPage() {
                     {can(session, 'students.write') && (
                         <button
                             className="btn-primary"
-                            onClick={() => { setForm(emptyForm); setEditing(null); setFormError(null); setShowModal(true); }}
+                            onClick={() => { setForm(emptyForm); setEditing(null); setFormError(null); setTried(false); setShowModal(true); }}
                             style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '8px 16px', borderRadius: '10px' }}
                         >
                             <Plus size={16} /> New Achievement
@@ -276,26 +300,25 @@ export default function AchievementsPage() {
 
                 {/* Achievement cards */}
                 {!achievements ? <PageState error={error} /> : (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '18px', alignItems: 'stretch' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(265px, 1fr))', gap: '16px', alignItems: 'stretch' }}>
                         {visible.map(ach => {
                             const vc = visibilityConfig[ach.visibility] ?? visibilityConfig.private;
                             const color = categoryColor[ach.category] ?? '#6C63FF';
                             const levelColor = levelConfig[ach.level] ?? '#64748B';
                             const pill: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 9px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 700, background: 'rgba(255,255,255,0.94)', boxShadow: '0 1px 4px rgba(15,23,42,0.18)' };
                             return (
-                                <div key={ach.achievementId} className="cs-card ach-card" style={{ padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', height: '100%', borderRadius: '14px', boxShadow: '0 1px 3px rgba(15,23,42,0.06), 0 8px 24px -16px rgba(15,23,42,0.25)' }}>
+                                <div key={ach.achievementId} data-focus-id={ach.achievementId} className="cs-card ach-card" style={{ padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', height: '100%', borderRadius: '14px', boxShadow: '0 1px 3px rgba(15,23,42,0.06), 0 8px 24px -16px rgba(15,23,42,0.25)' }}>
                                     {/* Banner shown whole (3:1 frame; other shapes sit on a blurred copy), or a pattern in the category colour */}
-                                    <div style={{ position: 'relative', aspectRatio: '3 / 1', flexShrink: 0, overflow: 'hidden',
+                                    <div style={{ position: 'relative', height: '82px', flexShrink: 0, overflow: 'hidden',
                                         background: ach.bannerUrl ? '#0F172A' : `repeating-linear-gradient(135deg, ${color}10 0 12px, transparent 12px 24px), linear-gradient(135deg, ${color}, ${color}AA)` }}>
                                         {ach.bannerUrl ? (
                                             <div style={{ position: 'absolute', inset: 0 }}>
+                                                {/* The banner fills the whole frame (cropped at the edges when its shape differs) */}
                                                 {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
-                                                <img src={ach.bannerUrl} alt="" aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transform: 'scale(1.1)', filter: 'blur(10px)', opacity: 0.6 }} />
-                                                {/* eslint-disable-next-line @next/next/no-img-element -- uploaded banner is a data URL */}
-                                                <img src={ach.bannerUrl} alt="" style={{ position: 'relative', width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
+                                                <img src={ach.bannerUrl} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center', display: 'block' }} />
                                             </div>
                                         ) : (
-                                            <Trophy size={80} color="rgba(255,255,255,0.16)" style={{ position: 'absolute', right: -8, bottom: -14, transform: 'rotate(-12deg)' }} />
+                                            <Trophy size={60} color="rgba(255,255,255,0.16)" style={{ position: 'absolute', right: -6, bottom: -10, transform: 'rotate(-12deg)' }} />
                                         )}
                                         {canEditAchievements && (
                                             <div style={{ position: 'absolute', top: 8, left: 8, display: 'flex', gap: '6px' }}>
@@ -309,46 +332,43 @@ export default function AchievementsPage() {
                                                 </button>
                                             </div>
                                         )}
-                                        <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: '6px', pointerEvents: 'none' }}>
-                                            <span style={{ ...pill, color: '#475569' }} title={vc.label}><vc.icon size={11} /></span>
-                                        </div>
                                     </div>
 
                                     {/* Photo, name and title in one row; level on the right */}
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 16px 4px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 14px 4px' }}>
                                         {ach.photoUrl ? (
                                             <button type="button" onClick={() => setPhotoView({ src: ach.photoUrl!, title: `${ach.title} · ${ach.studentName}` })} aria-label={`View photo of ${ach.studentName}`}
-                                                style={{ width: 48, height: 48, borderRadius: '50%', padding: 0, border: '2px solid #fff', boxShadow: '0 0 0 1px var(--cs-border), 0 2px 6px rgba(15,23,42,0.15)', overflow: 'hidden', cursor: 'zoom-in', background: '#E2E8F0', flexShrink: 0 }}>
+                                                style={{ width: 42, height: 42, borderRadius: '50%', padding: 0, border: '2px solid #fff', boxShadow: '0 0 0 1px var(--cs-border), 0 2px 6px rgba(15,23,42,0.15)', overflow: 'hidden', cursor: 'zoom-in', background: '#E2E8F0', flexShrink: 0 }}>
                                                 {/* eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL */}
                                                 <img src={ach.photoUrl} alt={ach.studentName} style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 20%', display: 'block' }} />
                                             </button>
                                         ) : (
-                                            <div style={{ width: 48, height: 48, borderRadius: '50%', background: `linear-gradient(135deg, ${color}, ${color}CC)`, color: '#fff', fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, boxShadow: '0 2px 6px rgba(15,23,42,0.15)' }}>
+                                            <div style={{ width: 42, height: 42, borderRadius: '50%', background: `linear-gradient(135deg, ${color}, ${color}CC)`, color: '#fff', fontSize: '14px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, boxShadow: '0 2px 6px rgba(15,23,42,0.15)' }}>
                                                 {initials(ach.studentName)}
                                             </div>
                                         )}
                                         <div style={{ minWidth: 0, flex: 1 }}>
-                                            <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--cs-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ach.studentName}</div>
-                                            <div title={ach.title} style={{ fontSize: '14.5px', fontWeight: 800, color: 'var(--cs-text-primary)', lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                            <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ach.studentName}</div>
+                                            <div title={ach.title} style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--cs-text-primary)', lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                                                 {ach.title}
                                             </div>
                                         </div>
-                                        <span style={{ alignSelf: 'flex-start', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '3px 9px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 700, background: `${levelColor}14`, color: levelColor }}>
-                                            <Medal size={11} /> {ach.level}
+                                        <span style={{ alignSelf: 'flex-start', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 700, background: `${levelColor}14`, color: levelColor }}>
+                                            <Medal size={10} /> {ach.level}
                                         </span>
                                     </div>
-                                    <div style={{ padding: '6px 16px 12px', flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                    <div style={{ padding: '6px 14px 10px', flex: 1, display: 'flex', flexDirection: 'column', gap: '5px' }}>
                                         <div>
-                                            <span style={{ padding: '2px 9px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 700, background: `${color}14`, color }}>{ach.category}{ach.grade ? ` · ${ach.grade}` : ''}</span>
+                                            <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 700, background: `${color}14`, color }}>{ach.category}{ach.grade ? ` · ${ach.grade}` : ''}</span>
                                         </div>
                                         {ach.remarks && (
-                                            <p title={ach.remarks} style={{ margin: 0, fontSize: '12.5px', color: 'var(--cs-text-secondary)', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                            <p title={ach.remarks} style={{ margin: 0, fontSize: '12px', color: 'var(--cs-text-secondary)', lineHeight: 1.45, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                                                 {ach.remarks}
                                             </p>
                                         )}
                                     </div>
 
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '9px 16px', borderTop: '1px solid var(--cs-border)', fontSize: '11px', color: 'var(--cs-text-muted)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '8px 14px', borderTop: '1px solid var(--cs-border)', fontSize: '10.5px', color: 'var(--cs-text-muted)' }}>
                                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px' }} title={`Awarded by ${ach.issuer}`}>
                                             <Award size={12} /> {ach.issuer}
                                         </span>
@@ -501,9 +521,12 @@ export default function AchievementsPage() {
                                 className="cs-input"
                                 required
                                 placeholder={category === 'sports' ? 'e.g. State U-16 Football Championship — Gold' : 'e.g. Regional Theory Olympiad — Finalist'}
+                                maxLength={200}
                                 value={form.title}
                                 onChange={e => setForm({ ...form, title: e.target.value })}
+                                aria-invalid={Boolean(fieldErrors.title)}
                             />
+                            <FieldError message={fieldErrors.title} />
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -545,9 +568,12 @@ export default function AchievementsPage() {
                                     className="cs-input"
                                     type="date"
                                     required
+                                    max={localToday()}
                                     value={form.awardDate}
                                     onChange={e => setForm({ ...form, awardDate: e.target.value })}
+                                    aria-invalid={Boolean(fieldErrors.awardDate)}
                                 />
+                                <FieldError message={fieldErrors.awardDate} />
                             </div>
                             <div>
                                 <label className="cs-label">Visibility <span style={{ color: '#EF4444' }}>*</span></label>
@@ -571,18 +597,24 @@ export default function AchievementsPage() {
                                     className="cs-input"
                                     required
                                     placeholder={category === 'sports' ? 'e.g. District Sports Association' : 'e.g. Apex Conservatory Faculty'}
+                                    maxLength={150}
                                     value={form.issuer}
                                     onChange={e => setForm({ ...form, issuer: e.target.value })}
+                                    aria-invalid={Boolean(fieldErrors.issuer)}
                                 />
+                                <FieldError message={fieldErrors.issuer} />
                             </div>
                             <div>
                                 <label className="cs-label">Grade / Distinction (optional)</label>
                                 <input
                                     className="cs-input"
                                     placeholder={category === 'sports' ? 'e.g. Gold Medal, 1st Place' : 'e.g. Grade VII, 1st Place'}
+                                    maxLength={50}
                                     value={form.grade}
                                     onChange={e => setForm({ ...form, grade: e.target.value })}
+                                    aria-invalid={Boolean(fieldErrors.grade)}
                                 />
+                                <FieldError message={fieldErrors.grade} />
                             </div>
                         </div>
 
@@ -592,9 +624,12 @@ export default function AchievementsPage() {
                                 className="cs-input"
                                 rows={3}
                                 placeholder="Add notes, citations or achievement details..."
+                                maxLength={2000}
                                 value={form.remarks}
                                 onChange={e => setForm({ ...form, remarks: e.target.value })}
+                                aria-invalid={Boolean(fieldErrors.remarks)}
                             />
+                            <FieldError message={fieldErrors.remarks} />
                         </div>
 
                         {formError && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{formError}</div>}

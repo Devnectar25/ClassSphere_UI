@@ -27,6 +27,8 @@ interface BranchManagerDropdownProps {
     staffList?: StaffDropdownItem[] | null;
     currentBranchId?: string;
     placeholder?: string;
+    /** Longest typed manager name accepted (the API allows 150). */
+    maxLength?: number;
 }
 
 const ROLE_STYLES: Record<string, { bg: string; color: string; border: string }> = {
@@ -45,7 +47,8 @@ export default function BranchManagerDropdown({
     onToggleCustomMode,
     staffList = [],
     currentBranchId,
-    placeholder = 'No Manager Assigned'
+    placeholder = 'No Manager Assigned',
+    maxLength = 150
 }: BranchManagerDropdownProps) {
     const [isOpen, setIsOpen] = useState(false);
     const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
@@ -147,6 +150,7 @@ export default function BranchManagerDropdown({
                     <input
                         type="text"
                         value={customName}
+                        maxLength={maxLength}
                         onChange={e => {
                             const val = e.target.value;
                             const matched = staffList?.find(s => s.fullName.toLowerCase() === val.trim().toLowerCase());

@@ -103,6 +103,86 @@ const emptyCourse = {
     completionPolicy: { ...defaultCompletionPolicy }
 };
 
+/** Same limits as the API (courses route): fees are NUMERIC(10,2), subject names VARCHAR(150). */
+const MAX_FEE = 99_999_999.99;
+const SUBJECT_NAME_MAX = 150;
+const TITLE_MAX = 200;
+const hasAtMost2Decimals = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
+
+function AgeGroupField({ label, options, value, onChange }: {
+    label: string; options: string[]; value: string; onChange: (val: string) => void;
+}) {
+    const isPreset = !value || options.includes(value);
+    const [customMode, setCustomMode] = useState(false);
+    const showCustom = customMode || !isPreset;
+    const selectValue = showCustom ? '__other__' : value;
+
+    // "Other": a text box in the dropdown's place (same size, so the row stays aligned), with a button back to the list
+    if (showCustom) {
+        return (
+            <div>
+                <label className="cs-label">{label}</label>
+                <div style={{ position: 'relative' }}>
+                    <input
+                        className="cs-input"
+                        style={{ paddingRight: '64px' }}
+                        maxLength={50}
+                        autoFocus={customMode && !value}
+                        placeholder="Type age group"
+                        aria-label={`Custom ${label.toLowerCase()}`}
+                        value={value}
+                        onChange={e => onChange(e.target.value)}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => { setCustomMode(false); onChange(''); }}
+                        title="Choose from the list"
+                        style={{ position: 'absolute', right: '6px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'var(--cs-surface-2)', borderRadius: '6px', padding: '4px 8px', fontSize: '11.5px', fontWeight: 600, color: 'var(--cs-primary)', cursor: 'pointer' }}
+                    >
+                        List
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div>
+            <label className="cs-label">{label}</label>
+            <SelectMenu
+                label={label}
+                placeholder={`Select ${label}`}
+                value={selectValue}
+                options={[
+                    ...options.map(opt => ({ value: opt, label: /^(Under )?\d/.test(opt) ? `${opt} years` : opt })),
+                    { value: '__other__', label: 'Other' },
+                ]}
+                onChange={v => {
+                    if (v === '__other__') {
+                        setCustomMode(true);
+                        if (isPreset) onChange('');
+                    } else {
+                        setCustomMode(false);
+                        onChange(v);
+                    }
+                }}
+            />
+        </div>
+    );
+}
+
+/** Title and duration checks shared by create and edit; returns the problem or null. */
+function courseBasicsProblem(title: string, durationRaw: string, courseLabel: string): string | null {
+    const t = title.trim();
+    if (t.length < 2) return `${courseLabel} title must be at least 2 characters.`;
+    if (t.length > TITLE_MAX) return `${courseLabel} title must be ${TITLE_MAX} characters or fewer.`;
+    if (String(durationRaw ?? '').trim() !== '') {
+        const d = Number(durationRaw);
+        if (!Number.isInteger(d) || d < 1 || d > 120) return 'Duration must be a whole number of months from 1 to 120.';
+    }
+    return null;
+}
+
 export default function CoursesPage() {
     const session = useSession();
     const branchScoped = !!session?.session.branchId;
@@ -272,6 +352,10 @@ export default function CoursesPage() {
     const addSubject = (name: string) => {
         const value = name.trim();
         if (!value) return;
+        if (value.length > SUBJECT_NAME_MAX) {
+            setMessage(`${L.subject} name must be ${SUBJECT_NAME_MAX} characters or fewer.`);
+            return;
+        }
         if (form.subjects.some(s => s.name.toLowerCase() === value.toLowerCase())) {
             setMessage(`${L.subject} "${value}" is already added to this ${L.courseLower}.`);
             return;
@@ -284,6 +368,10 @@ export default function CoursesPage() {
     const addEditSubject = (name: string) => {
         const value = name.trim();
         if (!value) return;
+        if (value.length > SUBJECT_NAME_MAX) {
+            setMessage(`${L.subject} name must be ${SUBJECT_NAME_MAX} characters or fewer.`);
+            return;
+        }
         if (editForm.subjects.some(s => s.name.toLowerCase() === value.toLowerCase())) {
             setMessage(`${L.subject} "${value}" is already added to this ${L.courseLower}.`);
             return;
@@ -298,6 +386,11 @@ export default function CoursesPage() {
         if (!Number.isFinite(totalFee) || totalFee < 0) {
             return { ok: false, error: `Total ${L.courseLower} fee cannot be negative.` };
         }
+        // Refused rather than rounded, as the API does
+        const rawTotal = Number(totalFeeRaw || 0);
+        if (rawTotal > MAX_FEE || !hasAtMost2Decimals(rawTotal)) {
+            return { ok: false, error: `Total ${L.courseLower} fee must be at most 99,999,999.99 with no more than 2 decimal places.` };
+        }
         if (subjects.length === 0) {
             return { ok: false, error: `Add at least one ${L.subjectLower} to the ${L.courseLower}.` };
         }
@@ -310,9 +403,15 @@ export default function CoursesPage() {
                 return { ok: false, error: `Duplicate ${L.subjectLower} "${name}" is not allowed.` };
             }
             seen.add(name.toLowerCase());
+            if (name.length > SUBJECT_NAME_MAX) {
+                return { ok: false, error: `${L.subject} name "${name.slice(0, 30)}…" must be ${SUBJECT_NAME_MAX} characters or fewer.` };
+            }
             const fee = Number(s.feeAmount || 0);
             if (!Number.isFinite(fee) || fee < 0) {
                 return { ok: false, error: `Fee for "${name}" cannot be negative.` };
+            }
+            if (fee > MAX_FEE || !hasAtMost2Decimals(fee)) {
+                return { ok: false, error: `Fee for "${name}" must be at most 99,999,999.99 with no more than 2 decimal places.` };
             }
             payload.push({ name, feeAmount: Math.round(fee * 100) / 100 });
         }
@@ -330,6 +429,11 @@ export default function CoursesPage() {
         e.preventDefault();
         if (savingCreateRef.current) return;
         setMessage(null);
+        const basics = courseBasicsProblem(form.title, form.durationMonths, L.course);
+        if (basics) {
+            setMessage(basics);
+            return;
+        }
 
         const cleanCode = form.code.trim().toUpperCase();
         if (!cleanCode) {
@@ -429,6 +533,11 @@ export default function CoursesPage() {
     const submitEdit = async (e: React.FormEvent) => {
         e.preventDefault();
         setMessage(null);
+        const basics = courseBasicsProblem(editForm.title, editForm.durationMonths, L.course);
+        if (basics) {
+            setMessage(basics);
+            return;
+        }
 
         const cleanCode = editForm.code.trim().toUpperCase();
         if (!cleanCode) {
@@ -500,8 +609,12 @@ export default function CoursesPage() {
     };
 
     const addSubjectToCourse = async (course: Course) => {
-        const subject = await promptDialog(`Add ${L.subjectLower}`, `New ${L.subjectLower} for ${course.title}`, `Add ${L.subjectLower}`);
+        const subject = await promptDialog(`Add ${L.subjectLower}`, `New ${L.subjectLower} for ${course.title}`, `Add ${L.subjectLower}`, SUBJECT_NAME_MAX);
         if (!subject) return;
+        if (course.subjects.some(s => s.name.trim().toLowerCase() === subject.toLowerCase())) {
+            void errorDialog(`${L.subject} "${subject}" already exists in this ${L.courseLower}.`, `Could not add the ${L.subjectLower}`);
+            return;
+        }
         try {
             await api('/courses', { method: 'PUT', body: JSON.stringify({ courseId: course.courseId, subject }) });
             reload();
@@ -516,7 +629,8 @@ export default function CoursesPage() {
             if (statusFilter === 'draft' && c.isActive) return false;
         }
         if (branchScoped && userBranchId) {
-            if (c.branchId !== userBranchId) return false;
+            // Their branch's courses and the academy-wide ones (QA BUG-S-11: academy-wide courses were hidden)
+            if (c.branchId && c.branchId !== userBranchId) return false;
         } else if (branchFilter !== 'all') {
             if (c.branchId !== branchFilter) return false;
         }
@@ -823,7 +937,7 @@ export default function CoursesPage() {
                                         </tr>
                                     ) : (
                                         paginatedCourses.map(c => (
-                                            <tr key={c.courseId}>
+                                            <tr key={c.courseId} data-focus-id={c.courseId}>
                                                 <td style={{ padding: '10px 8px 10px 12px' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                                                         <div style={{ width: 28, height: 28, borderRadius: '7px', background: 'rgba(108,99,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -1089,7 +1203,7 @@ export default function CoursesPage() {
                                 </div>
                             ) : (
                                 paginatedCourses.map(c => (
-                                    <div key={c.courseId} className="cs-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                    <div key={c.courseId} data-focus-id={c.courseId} className="cs-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
                                             <div style={{ display: 'flex', gap: '10px', alignItems: 'center', minWidth: 0 }}>
                                                 <div style={{ width: 36, height: 36, borderRadius: '10px', background: 'rgba(108,99,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -1441,7 +1555,7 @@ export default function CoursesPage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">{L.course} Title</label>
-                                        <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                                        <input className="cs-input" required minLength={2} maxLength={TITLE_MAX} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                                     </div>
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1496,12 +1610,12 @@ export default function CoursesPage() {
                                         )}
 
                                     </div>
-                                    <div>
-                                        <label className="cs-label">{L.standard}</label>
-                                        <SelectMenu label={L.standard} placeholder={`Select ${L.standard}`} value={form.ageGroup}
-                                            options={(L.standardOptions || []).map(opt => ({ value: opt, label: /\d/.test(opt) ? `${opt} years` : opt }))}
-                                            onChange={ageGroup => setForm(f => ({ ...f, ageGroup }))} />
-                                    </div>
+                                    <AgeGroupField
+                                        label={L.standard}
+                                        options={L.standardOptions || []}
+                                        value={form.ageGroup}
+                                        onChange={ageGroup => setForm(f => ({ ...f, ageGroup }))}
+                                    />
                                 </div>
 
                                 {/* 4. Sport Fee Allocation (when 1 or more sports added) */}
@@ -1523,6 +1637,8 @@ export default function CoursesPage() {
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max="99999999.99"
+                                            step="0.01"
                                             required
                                             readOnly={parseSportsList(form.category).length >= 1}
                                             style={parseSportsList(form.category).length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
@@ -1540,7 +1656,7 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">Duration (Months)</label>
-                                        <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
+                                        <input className="cs-input" type="number" min="1" max="120" step="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
 
@@ -1618,7 +1734,7 @@ export default function CoursesPage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">{L.course} Title</label>
-                                        <input className="cs-input" required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                                        <input className="cs-input" required minLength={2} maxLength={TITLE_MAX} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                                     </div>
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1696,6 +1812,8 @@ export default function CoursesPage() {
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max="99999999.99"
+                                            step="0.01"
                                             required
                                             readOnly={form.subjects.length >= 1}
                                             style={form.subjects.length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
@@ -1713,7 +1831,7 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">Duration (Months)</label>
-                                        <input className="cs-input" type="number" min="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
+                                        <input className="cs-input" type="number" min="1" max="120" step="1" value={form.durationMonths} onChange={e => setForm({ ...form, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
 
@@ -1839,7 +1957,7 @@ export default function CoursesPage() {
                                                                 ...f,
                                                                 completionPolicy: {
                                                                     ...f.completionPolicy,
-                                                                    requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
+                                                                    requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Math.trunc(Number(e.target.value) || 0))),
                                                                 },
                                                             }))}
                                                             className="cs-input"
@@ -1891,7 +2009,7 @@ export default function CoursesPage() {
                                                             max="500"
                                                             disabled={!(form.completionPolicy?.checkSessions ?? false)}
                                                             value={form.completionPolicy?.requiredSessions ?? 0}
-                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.max(0, Number(e.target.value)) } }))}
+                                                            onChange={e => setForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.min(500, Math.max(0, Math.trunc(Number(e.target.value) || 0))) } }))}
                                                             className="cs-input"
                                                             style={{ height: '30px', fontSize: '12px' }}
                                                         />
@@ -1973,7 +2091,7 @@ export default function CoursesPage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px', alignItems: 'start' }}>
                                     <div>
                                         <label className="cs-label">{L.course} Title</label>
-                                        <input className="cs-input" required value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
+                                        <input className="cs-input" required minLength={2} maxLength={TITLE_MAX} value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
                                     </div>
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2021,12 +2139,12 @@ export default function CoursesPage() {
                                             }}
                                         />
                                     </div>
-                                    <div>
-                                        <label className="cs-label">{L.standard}</label>
-                                        <SelectMenu label={L.standard} placeholder={`Select ${L.standard}`} value={editForm.ageGroup}
-                                            options={(L.standardOptions || []).map(opt => ({ value: opt, label: /\d/.test(opt) ? `${opt} years` : opt }))}
-                                            onChange={ageGroup => setEditForm(f => ({ ...f, ageGroup }))} />
-                                    </div>
+                                    <AgeGroupField
+                                        label={L.standard}
+                                        options={L.standardOptions || []}
+                                        value={editForm.ageGroup}
+                                        onChange={ageGroup => setEditForm(f => ({ ...f, ageGroup }))}
+                                    />
                                 </div>
 
                                 {/* 4. Sport Fee Allocation (when 1 or more sports added) */}
@@ -2048,6 +2166,8 @@ export default function CoursesPage() {
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max="99999999.99"
+                                            step="0.01"
                                             required
                                             readOnly={parseSportsList(editForm.category).length >= 1}
                                             style={parseSportsList(editForm.category).length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
@@ -2065,7 +2185,7 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">Duration (Months)</label>
-                                        <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
+                                        <input className="cs-input" type="number" min="1" max="120" step="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
 
@@ -2113,7 +2233,7 @@ export default function CoursesPage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
                                     <div>
                                         <label className="cs-label">{L.course} Title</label>
-                                        <input className="cs-input" required value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
+                                        <input className="cs-input" required minLength={2} maxLength={TITLE_MAX} value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
                                     </div>
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2208,6 +2328,8 @@ export default function CoursesPage() {
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max="99999999.99"
+                                            step="0.01"
                                             required
                                             readOnly={editForm.subjects.length >= 1}
                                             style={editForm.subjects.length >= 1 ? { background: 'var(--cs-surface-2)', cursor: 'default' } : undefined}
@@ -2225,7 +2347,7 @@ export default function CoursesPage() {
                                     </div>
                                     <div>
                                         <label className="cs-label">Duration (Months)</label>
-                                        <input className="cs-input" type="number" min="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
+                                        <input className="cs-input" type="number" min="1" max="120" step="1" value={editForm.durationMonths} onChange={e => setEditForm({ ...editForm, durationMonths: e.target.value })} />
                                     </div>
                                 </div>
 
@@ -2347,7 +2469,7 @@ export default function CoursesPage() {
                                                                 ...f,
                                                                 completionPolicy: {
                                                                     ...f.completionPolicy,
-                                                                    requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Number(e.target.value))),
+                                                                    requiredAssessments: e.target.value === '' ? 0 : Math.min(50, Math.max(0, Math.trunc(Number(e.target.value) || 0))),
                                                                 },
                                                             }))}
                                                             className="cs-input"
@@ -2399,7 +2521,7 @@ export default function CoursesPage() {
                                                             max="500"
                                                             disabled={!(editForm.completionPolicy?.checkSessions ?? false)}
                                                             value={editForm.completionPolicy?.requiredSessions ?? 0}
-                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.max(0, Number(e.target.value)) } }))}
+                                                            onChange={e => setEditForm(f => ({ ...f, completionPolicy: { ...f.completionPolicy, requiredSessions: Math.min(500, Math.max(0, Math.trunc(Number(e.target.value) || 0))) } }))}
                                                             className="cs-input"
                                                             style={{ height: '30px', fontSize: '12px' }}
                                                         />
@@ -2643,6 +2765,7 @@ function SubjectFeeAllocator({
                                 className="cs-input"
                                 type="number"
                                 min="0"
+                                max="99999999"
                                 step="1"
                                 aria-label={`Fee for ${s.name}`}
                                 placeholder="0"
@@ -2674,6 +2797,7 @@ function SubjectFeeAllocator({
                 <input
                     className="cs-input"
                     placeholder={`Type a ${L.subjectLower} and press Enter`}
+                    maxLength={SUBJECT_NAME_MAX}
                     value={input}
                     onChange={e => onInputChange(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onAdd(input); } }}
@@ -2743,6 +2867,7 @@ function SportsFeeAllocator({
                                 className="cs-input"
                                 type="number"
                                 min="0"
+                                max="99999999"
                                 step="1"
                                 aria-label={`Fee for ${name}`}
                                 placeholder="0"
