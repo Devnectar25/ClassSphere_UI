@@ -233,7 +233,7 @@ function StandingsTable({ rows, team }: { rows: Standing[]; team: boolean }) {
     if (!rows.length) return <p className="text-sm text-slate-500">Standings appear once results are confirmed.</p>;
     return (
         <table className="cs-table w-full text-sm">
-            <thead><tr><th className="text-left">#</th><th className="text-left">{team ? 'Team' : 'Player'}</th><th>P</th><th>W</th><th>D</th><th>L</th>{team && <th>For</th>}{team && <th>Against</th>}<th>Pts</th></tr></thead>
+            <thead><tr><th className="text-left">#</th><th className="text-left">{team ? 'Team' : 'Player'}</th><th><div className="text-center">P</div></th><th><div className="text-center">W</div></th><th><div className="text-center">D</div></th><th><div className="text-center">L</div></th>{team && <th><div className="text-center">For</div></th>}{team && <th><div className="text-center">Against</div></th>}<th><div className="text-center">Pts</div></th></tr></thead>
             <tbody>{rows.map((r, i) => (
                 <tr key={r.id}><td>{i + 1}</td><td className="font-semibold">{r.name}</td><td className="text-center">{r.played}</td><td className="text-center">{r.won}</td><td className="text-center">{r.drawn}</td><td className="text-center">{r.lost}</td>
                     {team && <td className="text-center">{r.scored}</td>}{team && <td className="text-center">{r.conceded}</td>}<td className="text-center font-extrabold">{r.points}</td></tr>
@@ -289,7 +289,7 @@ function Expenses({ t, onChanged }: { t: TournamentDetail; onChanged: () => void
             {error && !data ? <LoadError error={error} /> : !data ? <Loading /> : data.length === 0 ? <Empty title="No expenses yet" text="Referees, travel, trophies, ground hire… They also appear on the Expenses page." /> : (
                 <div className="cs-card overflow-x-auto">
                     <table className="cs-table w-full text-sm">
-                        <thead><tr><th className="text-left">Date</th><th className="text-left">Description</th><th className="text-left">Category</th><th className="text-left">Paid to</th><th className="text-left">Method</th><th className="text-right">Amount</th></tr></thead>
+                        <thead><tr><th className="text-left">Date</th><th className="text-left">Description</th><th className="text-left">Category</th><th className="text-left">Paid to</th><th className="text-left">Method</th><th><div className="text-right">Amount</div></th></tr></thead>
                         <tbody>{data.map(e => (
                             <tr key={e.expenseId} style={e.isVoid ? { opacity: 0.5 } : undefined}><td>{dateLabel(e.expenseDate)}</td><td className="font-semibold">{e.title}{e.isVoid && ' (void)'}</td><td>{e.category}</td><td>{e.vendor ?? '—'}</td><td>{e.paymentMethod}</td><td className="text-right font-bold">{money(e.amount)}</td></tr>
                         ))}</tbody>
