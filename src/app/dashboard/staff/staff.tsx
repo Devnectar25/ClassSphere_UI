@@ -1124,10 +1124,10 @@ export default function StaffPage() {
                                                 <tr key={s.membershipId} data-focus-id={s.membershipId}>
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                            <div className="avatar-placeholder" style={{ width: 34, height: 34, fontSize: '12px', overflow: 'hidden', flexShrink: 0 }}>
+                                                            <div className="avatar-placeholder" style={{ width: 40, height: 40, fontSize: '13px', overflow: 'hidden', flexShrink: 0, boxShadow: '0 0 0 2px #fff, 0 0 0 3px #E2E8F0', background: s.photo ? '#F1F5F9' : undefined }}>
                                                                 {s.photo
                                                                     // eslint-disable-next-line @next/next/no-img-element -- the photo is a data URL
-                                                                    ? <img src={s.photo} alt={`Photo of ${s.fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                                    ? <img src={s.photo} alt={`Photo of ${s.fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center top', display: 'block' }} />
                                                                     : initials(s.fullName)}
                                                             </div>
                                                             <div>
