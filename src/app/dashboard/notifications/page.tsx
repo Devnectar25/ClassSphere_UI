@@ -1,13 +1,14 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
     Bell, CheckCheck, CheckCircle2, Clock, RefreshCw, AlertCircle,
     ChevronLeft, ChevronRight, ExternalLink
 } from 'lucide-react';
 import { api, NOTIFICATIONS_EVENT, NOTIFICATIONS_READ_EVENT } from '@/lib/api';
 import type { NotificationItem } from '@/components/NotificationCenter';
+import { MODULE_LABELS as SHARED_LABELS, modulesLabel } from '@/lib/notification-scopes';
 
 interface NotificationsApiResponse {
     items: NotificationItem[];
@@ -20,22 +21,10 @@ interface NotificationsApiResponse {
 
 const MODULE_OPTIONS = [
     { value: 'all', label: 'All Modules' },
-    { value: 'branches', label: 'Branches' },
-    { value: 'courses', label: 'Courses' },
-    { value: 'batches', label: 'Batches' },
-    { value: 'students', label: 'Students' },
-    { value: 'guardians', label: 'Guardians' },
-    { value: 'id_cards', label: 'ID Cards' },
-    { value: 'fees', label: 'Fees' },
-    { value: 'invoices', label: 'Invoices' },
-    { value: 'payments', label: 'Payments' },
-    { value: 'attendance', label: 'Attendance' },
-    { value: 'tests', label: 'Tests & Results' },
-    { value: 'notices', label: 'Notice & Events' },
-    { value: 'welcome_kits', label: 'Welcome Kit' },
+    ...Object.entries(SHARED_LABELS).filter(([value]) => value !== 'system').map(([value, label]) => ({ value, label })),
 ];
 
-const MODULE_LABELS: Record<string, string> = Object.fromEntries(MODULE_OPTIONS.map(m => [m.value, m.label]));
+const MODULE_LABELS: Record<string, string> = SHARED_LABELS;
 
 export default function NotificationsPage() {
     const router = useRouter();
@@ -44,8 +33,14 @@ export default function NotificationsPage() {
     const [unreadCount, setUnreadCount] = useState(0);
     const [page, setPage] = useState(1);
     const [totalPages, setTotalPages] = useState(1);
-    const [moduleFilter, setModuleFilter] = useState('all');
+    const searchParams = useSearchParams();
+    // Opened from a page bell's "View all": that page's modules (?module=teams,matches)
+    const [moduleFilter, setModuleFilter] = useState(() => {
+        const m = searchParams.get('module');
+        return m && /^[a-z_,]{2,200}$/.test(m) ? m : 'all';
+    });
     const [unreadOnly, setUnreadOnly] = useState(false);
+    const moduleOptions = MODULE_OPTIONS.some(o => o.value === moduleFilter) ? MODULE_OPTIONS : [...MODULE_OPTIONS, { value: moduleFilter, label: modulesLabel(moduleFilter) }];
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -160,7 +155,7 @@ export default function NotificationsPage() {
                         onChange={e => { setModuleFilter(e.target.value); setPage(1); }}
                         style={{ minWidth: '180px' }}
                     >
-                        {MODULE_OPTIONS.map(opt => (
+                        {moduleOptions.map(opt => (
                             <option key={opt.value} value={opt.value}>{opt.label}</option>
                         ))}
                     </select>

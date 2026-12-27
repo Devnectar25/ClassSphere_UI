@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
     Bell, CheckCheck, CheckCircle2, AlertTriangle,
     Megaphone, Info, Calendar, CreditCard, GraduationCap,
     ClipboardList, ExternalLink, Clock, RefreshCw,
-    Building2, BookOpen, Layers, IdCard, Package, FileCheck2, AlertCircle
+    Building2, BookOpen, Layers, IdCard, Package, FileCheck2, AlertCircle,
+    Trophy, Users, Shield, MapPin, Star, Dumbbell, Wallet, Banknote, UserCog, Medal
 } from 'lucide-react';
+import { MODULE_LABELS as SHARED_MODULE_LABELS, notificationTime, scopeForPath } from '@/lib/notification-scopes';
+import { useLabels } from '@/academy-categories/labels';
 import { api } from '@/lib/api';
 import { NOTIFICATIONS_EVENT, NOTIFICATIONS_READ_EVENT } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -34,28 +37,14 @@ interface NotificationsApiResponse {
     items: NotificationItem[];
     total: number;
     unreadCount: number;
+    /** Unread across every module (the page bell's count is only its own modules) */
+    totalUnread?: number;
     page: number;
     limit: number;
     totalPages: number;
 }
 
-const MODULE_LABELS: Record<string, string> = {
-    branches: 'Branches',
-    courses: 'Courses',
-    batches: 'Batches',
-    students: 'Students',
-    guardians: 'Guardians',
-    id_cards: 'ID Cards',
-    fees: 'Fees',
-    invoices: 'Invoices',
-    payments: 'Payments',
-    attendance: 'Attendance',
-    tests: 'Tests & Results',
-    notices: 'Notice & Events',
-    welcome_kits: 'Welcome Kit',
-    advisory: 'Advisory Meetings',
-    system: 'System',
-};
+const MODULE_LABELS = SHARED_MODULE_LABELS;
 
 function timeAgo(dateString: string): string {
     try {
@@ -108,6 +97,29 @@ function getNotificationStyle(moduleName: string, priority: string) {
             return { icon: Calendar, bg: '#E0E7FF', color: '#4338CA', border: '#C7D2FE' };
         case 'welcome_kits':
             return { icon: Package, bg: '#FFEDD5', color: '#EA580C', border: '#FED7AA' };
+        case 'memberships':
+            return { icon: Medal, bg: '#FCE7F3', color: '#DB2777', border: '#FBCFE8' };
+        case 'teams':
+            return { icon: Users, bg: '#DBEAFE', color: '#2563EB', border: '#BFDBFE' };
+        case 'matches':
+            return { icon: Shield, bg: '#DCFCE7', color: '#16A34A', border: '#BBF7D0' };
+        case 'tournaments':
+        case 'events':
+            return { icon: Trophy, bg: '#FEF3C7', color: '#D97706', border: '#FDE68A' };
+        case 'achievements':
+            return { icon: Trophy, bg: '#FEF9C3', color: '#CA8A04', border: '#FEF08A' };
+        case 'facilities':
+            return { icon: MapPin, bg: '#CCFBF1', color: '#0D9488', border: '#99F6E4' };
+        case 'assessments':
+            return { icon: Star, bg: '#F3E8FF', color: '#9333EA', border: '#E9D5FF' };
+        case 'equipment':
+            return { icon: Dumbbell, bg: priority === 'high' ? '#FEF3C7' : '#E0E7FF', color: priority === 'high' ? '#D97706' : '#4F46E5', border: priority === 'high' ? '#FDE68A' : '#C7D2FE' };
+        case 'expenses':
+            return { icon: Wallet, bg: '#FFE4E6', color: '#E11D48', border: '#FECDD3' };
+        case 'payroll':
+            return { icon: Banknote, bg: '#DCFCE7', color: '#059669', border: '#86EFAC' };
+        case 'staff':
+            return { icon: UserCog, bg: '#E0F2FE', color: '#0284C7', border: '#BAE6FD' };
         default:
             return { icon: Info, bg: '#F1F5F9', color: '#475569', border: '#E2E8F0' };
     }
@@ -116,6 +128,16 @@ function getNotificationStyle(moduleName: string, priority: string) {
 export default function NotificationCenter() {
     const router = useRouter();
     const session = useSession();
+    const pathname = usePathname();
+    const L = useLabels();
+    // On a module page the bell is that page's: only its modules are listed, counted and marked read
+    const scope = useMemo(() => {
+        const s = scopeForPath(pathname);
+        if (!s) return null;
+        return s.modules[0] === 'courses' ? { ...s, label: L.courses } : s;
+    }, [pathname, L.courses]);
+    const scopeKey = scope ? scope.modules.join(',') : '';
+    const [otherUnread, setOtherUnread] = useState(0);
 
     const [isOpen, setIsOpen] = useState(false);
     const [activeTab, setActiveTab] = useState<'all' | 'unread' | 'notices' | 'finance'>('all');
@@ -127,6 +149,7 @@ export default function NotificationCenter() {
     const containerRef = useRef<HTMLDivElement>(null);
     // Ids already seen, so newly arrived notifications can be announced to the open page (null = first load)
     const seenIds = useRef<Set<string> | null>(null);
+    const seenScope = useRef<string | null>(null);
     const isGuardian = session?.session?.role === 'Guardian';
 
     const fetchNotifications = useCallback(async (forceSync = false) => {
@@ -137,13 +160,18 @@ export default function NotificationCenter() {
             const qs = new URLSearchParams({
                 page: '1',
                 limit: '15',
+                ...(scopeKey ? { module: scopeKey } : {}),
                 ...(forceSync ? { sync: '1' } : {}),
             });
             const res = await api<NotificationsApiResponse>(`/notifications?${qs.toString()}`);
             const items = Array.isArray(res?.items) ? res.items : [];
             setNotifications(items);
-            setUnreadCount(typeof res?.unreadCount === 'number' ? res.unreadCount : 0);
+            const pageUnread = typeof res?.unreadCount === 'number' ? res.unreadCount : 0;
+            setUnreadCount(pageUnread);
+            setOtherUnread(scopeKey && typeof res?.totalUnread === 'number' ? Math.max(0, res.totalUnread - pageUnread) : 0);
             // Something new happened (a parent's request, a payment, a notice…): let the open page refetch its data
+            // seenIds is per page: a page change starts again, so the other page's items are not announced as new
+            if (seenScope.current !== scopeKey) { seenIds.current = null; seenScope.current = scopeKey; }
             const fresh = seenIds.current ? items.filter(i => !seenIds.current!.has(i.notificationId)) : [];
             seenIds.current = new Set(items.map(i => i.notificationId));
             if (fresh.length > 0) {
@@ -154,7 +182,7 @@ export default function NotificationCenter() {
         } finally {
             setLoading(false);
         }
-    }, [session?.user]);
+    }, [session?.user, scopeKey]);
 
     // Initial load + efficient visibility-aware polling (every 30s)
     useEffect(() => {
@@ -210,6 +238,15 @@ export default function NotificationCenter() {
         };
     }, [isOpen]);
 
+    // A new page: its own list (a stale list of the last page must not show for a moment)
+    const [listedScope, setListedScope] = useState(scopeKey);
+    if (listedScope !== scopeKey) {
+        setListedScope(scopeKey);
+        setNotifications([]);
+        setUnreadCount(0);
+        setActiveTab('all');
+    }
+
     const filteredNotifications = useMemo(() => {
         if (activeTab === 'unread') return notifications.filter(n => !n.isRead);
         if (activeTab === 'notices') return notifications.filter(n => n.module === 'notices');
@@ -225,14 +262,15 @@ export default function NotificationCenter() {
                 method: 'PATCH',
                 body: JSON.stringify({ action: 'mark_read', notificationId }),
             });
-            if (typeof res?.unreadCount === 'number') {
+            // The reply counts every module; a page bell keeps its own count (already lowered above)
+            if (!scopeKey && typeof res?.unreadCount === 'number') {
                 setUnreadCount(res.unreadCount);
             }
             window.dispatchEvent(new CustomEvent(NOTIFICATIONS_READ_EVENT, { detail: { source: 'bell' } }));
         } catch {
             // Silently ignore; next poll reconciles
         }
-    }, []);
+    }, [scopeKey]);
 
     const markAllAsRead = useCallback(async () => {
         setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
@@ -240,13 +278,13 @@ export default function NotificationCenter() {
         try {
             await api('/notifications', {
                 method: 'PATCH',
-                body: JSON.stringify({ action: 'mark_all_read' }),
+                body: JSON.stringify({ action: 'mark_all_read', ...(scope ? { modules: scope.modules } : {}) }),
             });
             window.dispatchEvent(new CustomEvent(NOTIFICATIONS_READ_EVENT, { detail: { source: 'bell' } }));
         } catch {
             fetchNotifications(false);
         }
-    }, [fetchNotifications]);
+    }, [fetchNotifications, scope]);
 
     // Items marked read elsewhere (the Notifications page): refresh the count and list at once
     useEffect(() => {
@@ -280,10 +318,10 @@ export default function NotificationCenter() {
             <button
                 type="button"
                 className="cs-topbar-bell"
-                aria-label={`Notifications (${unreadCount} unread)`}
+                aria-label={scope ? `${scope.label} notifications (${unreadCount} unread)` : `Notifications (${unreadCount} unread)`}
                 aria-expanded={isOpen}
                 onClick={() => setIsOpen(prev => !prev)}
-                title={unreadCount > 0 ? `${unreadCount} unread notifications` : 'Notifications'}
+                title={scope ? `${scope.label} notifications${unreadCount > 0 ? ` · ${unreadCount} unread` : ''}` : unreadCount > 0 ? `${unreadCount} unread notifications` : 'Notifications'}
                 style={{
                     width: 40,
                     height: 40,
@@ -363,7 +401,7 @@ export default function NotificationCenter() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                             <Bell size={16} color="#6C63FF" />
                             <span style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-text-primary)' }}>
-                                Notifications
+                                {scope ? scope.label : 'Notifications'}
                             </span>
                             {unreadCount > 0 ? (
                                 <span
@@ -374,6 +412,7 @@ export default function NotificationCenter() {
                                         color: '#EF4444',
                                         padding: '2px 8px',
                                         borderRadius: '999px',
+                                        whiteSpace: 'nowrap',
                                     }}
                                 >
                                     {unreadCount} unread
@@ -412,6 +451,7 @@ export default function NotificationCenter() {
                                         gap: '4px',
                                         padding: '4px 8px',
                                         borderRadius: '6px',
+                                        whiteSpace: 'nowrap',
                                     }}
                                 >
                                     <CheckCheck size={14} />
@@ -450,12 +490,14 @@ export default function NotificationCenter() {
                             borderBottom: '1px solid var(--cs-border)',
                         }}
                     >
-                        {([
-                            { key: 'all', label: 'All' },
-                            { key: 'unread', label: 'Unread' },
-                            { key: 'notices', label: 'Notices' },
-                            { key: 'finance', label: 'Finance' },
-                        ] as const).map(tab => {
+                        {(scope
+                            ? [{ key: 'all', label: 'All' }, { key: 'unread', label: 'Unread' }] as const
+                            : [
+                                { key: 'all', label: 'All' },
+                                { key: 'unread', label: 'Unread' },
+                                { key: 'notices', label: 'Notices' },
+                                { key: 'finance', label: 'Finance' },
+                            ] as const).map(tab => {
                             const isActive = activeTab === tab.key;
                             return (
                                 <button
@@ -518,13 +560,15 @@ export default function NotificationCenter() {
                                     All caught up!
                                 </div>
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', maxWidth: '250px' }}>
-                                    No {activeTab !== 'all' ? activeTab : ''} notifications to show right now.
+                                    {scope
+                                        ? `No ${activeTab === 'unread' ? 'unread ' : ''}${scope.label} notifications right now.`
+                                        : `No ${activeTab !== 'all' ? activeTab : ''} notifications to show right now.`}
                                 </div>
                             </div>
                         ) : (
                             filteredNotifications.map(item => {
                                 const { icon: ItemIcon, bg, color, border } = getNotificationStyle(item.module, item.priority);
-                                const moduleLabel = MODULE_LABELS[item.module] || item.module;
+                                const moduleLabel = item.module === 'courses' ? L.courses : MODULE_LABELS[item.module] || item.module;
                                 return (
                                     <div
                                         key={item.notificationId}
@@ -634,8 +678,8 @@ export default function NotificationCenter() {
                                                 >
                                                     {moduleLabel}
                                                 </span>
-                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                    <Clock size={11} /> {timeAgo(item.createdAt)}
+                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }} title={notificationTime(item.createdAt)}>
+                                                    <Clock size={11} /> {timeAgo(item.createdAt)} · {notificationTime(item.createdAt)}
                                                 </span>
                                                 {item.branchName && (
                                                     <span style={{ fontSize: '10px', color: 'var(--cs-text-muted)' }}>
@@ -691,7 +735,7 @@ export default function NotificationCenter() {
                             type="button"
                             onClick={() => {
                                 setIsOpen(false);
-                                router.push(isGuardian ? '/portal?page=notices' : '/dashboard/notifications');
+                                router.push(isGuardian ? '/portal?page=notices' : scope ? `/dashboard/notifications?module=${encodeURIComponent(scopeKey)}` : '/dashboard/notifications');
                             }}
                             style={{
                                 background: 'none',
@@ -705,8 +749,19 @@ export default function NotificationCenter() {
                                 gap: '4px',
                             }}
                         >
-                            View All Notifications <ExternalLink size={12} />
+                            {scope ? `View all ${scope.label}` : 'View All Notifications'} <ExternalLink size={12} />
                         </button>
+
+                        {scope && otherUnread > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => { setIsOpen(false); router.push('/dashboard/notifications'); }}
+                                title="Unread notifications of other pages"
+                                style={{ background: 'none', border: 'none', color: 'var(--cs-text-muted)', fontSize: '11.5px', cursor: 'pointer' }}
+                            >
+                                {otherUnread} unread elsewhere
+                            </button>
+                        )}
 
                         <button
                             type="button"

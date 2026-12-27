@@ -20,6 +20,7 @@ interface ForgotResponse {
     resetToken: string;
     expiresInSeconds: number;
     maskedTarget: string;
+    message?: string;
     demoOtp?: string;
 }
 
@@ -309,7 +310,7 @@ export default function ForgotPasswordPanel({
                                     </span>
                                 </>
                             ) : (
-                                <>If an account matches <strong>{challenge.maskedTarget}</strong>, enter the 6-digit verification code.</>
+                                <>{challenge.message ?? <>If an account matches <strong>{challenge.maskedTarget}</strong>, enter the 6-digit verification code.</>}</>
                             )}
                         </p>
                         <div style={{ display: 'flex', gap: '8px' }}>

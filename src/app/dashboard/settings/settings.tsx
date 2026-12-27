@@ -6,6 +6,7 @@ import PageState from '@/components/PageState';
 import { useLabels } from '@/academy-categories/labels';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
+import FieldError from '@/components/FieldError';
 import {
     Settings,
     Palette,
@@ -29,6 +30,30 @@ const tabs = [
     { id: 'branding', label: 'Branding', icon: Palette },
     { id: 'payments', label: 'Payments', icon: CreditCard },
 ];
+
+/** Same rules as PUT /tenants (branding): colours are #RRGGBB, phone as the API's v.phone. */
+const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+const MAX_IMAGE_BYTES = 512 * 1024;
+
+/** Mirrors isValidMobile() behind the API's v.phone. */
+function isValidMobile(phone: string) {
+    if (!/^\+?[\d\s\-()]+$/.test(phone)) return false;
+    const digits = phone.replace(/\D/g, '');
+    const international = phone.startsWith('+');
+    if (!international || digits.startsWith('91')) {
+        let national = digits;
+        if (international || (digits.length === 12 && digits.startsWith('91'))) national = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('0')) national = digits.slice(1);
+        return /^[6-9]\d{9}$/.test(national) && !/^(\d)\1{9}$/.test(national);
+    }
+    return digits.length >= 7 && digits.length <= 15;
+}
+
+const colorError = (value: string, label: string) =>
+    value.trim() && !HEX_COLOR.test(value.trim()) ? `${label} must be a hex colour like #1E3A8A.` : undefined;
+const academyPhoneError = (value: string) =>
+    value.trim() && !isValidMobile(value.trim()) ? 'Enter a valid contact number (10 digits starting 6–9, or with a country code).' : undefined;
 
 function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption; number: string } {
     const defaultCountry = COUNTRIES.find(c => c.code === 'IN') || COUNTRIES[0];
@@ -138,9 +163,13 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
     const handleSaveRule = async (e: React.FormEvent) => {
         e.preventDefault();
-        setSavingRule(true);
         setRuleNotice(null);
         setRuleError(null);
+        if (calcMethod === 'percent' && Number(ruleValue || 0) > 100) {
+            setRuleError('A percentage late fee must be between 0 and 100.');
+            return;
+        }
+        setSavingRule(true);
         try {
             await api('/billing/late-fee-rules', {
                 method: 'PUT',
@@ -199,6 +228,9 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         signatoryDesignation: org.branding.signatoryDesignation ?? '',
         signatorySignatureUrl: org.branding.signatorySignatureUrl ?? '',
     });
+    // As in the API, the contact number is checked only when it changes (older saved values never block a save)
+    const [savedAcademyPhone] = useState(() => branding.academyPhone);
+    const brandingPhoneError = branding.academyPhone.trim() !== savedAcademyPhone.trim() ? academyPhoneError(branding.academyPhone) : undefined;
     const [triggers, setTriggers] = useState(org.settings.notificationTriggers ?? []);
     const [status, setStatus] = useState<string | null>(null);
 
@@ -207,13 +239,14 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         const file = e.target.files?.[0];
         if (!file) return;
         // The file picker's accept filter can be bypassed ("All files"), so check the type as well
-        if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) {
+        if (!IMAGE_TYPES.includes(file.type)) {
             setStatus('Logo must be a PNG, JPG, WEBP or SVG image.');
             e.target.value = '';
             return;
         }
-        if (file.size > 512 * 1024) {
+        if (file.size > MAX_IMAGE_BYTES) {
             setStatus('Logo must be 512 KB or smaller.');
+            e.target.value = '';
             return;
         }
         const reader = new FileReader();
@@ -222,6 +255,42 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
             setStatus(null);
         };
         reader.readAsDataURL(file);
+    };
+
+    // Signature: same type and size checks as the logo (the API refuses anything else)
+    const pickSignature = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!IMAGE_TYPES.includes(file.type)) {
+            setStatus('Signatory signature must be a PNG, JPG, WEBP or SVG image.');
+            e.target.value = '';
+            return;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+            setStatus('Signatory signature must be 512 KB or smaller.');
+            e.target.value = '';
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+            setBranding(b => ({ ...b, signatorySignatureUrl: String(reader.result) }));
+            setStatus(null);
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const saveBranding = () => {
+        const problem = colorError(branding.primaryColor, 'Primary colour') ?? colorError(branding.secondaryColor, 'Secondary colour')
+            ?? brandingPhoneError;
+        if (problem) {
+            setStatus(problem);
+            return;
+        }
+        const trimmed = { ...branding };
+        for (const key of ['primaryColor', 'secondaryColor', 'tagline', 'academyAddress', 'academyPhone', 'signatoryName', 'signatoryDesignation'] as const) {
+            trimmed[key] = trimmed[key].trim();
+        }
+        void save({ branding: trimmed });
     };
 
     const save = async (payload: object) => {
@@ -242,6 +311,20 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
         if (!general.name.trim()) {
             setFormError('Academy Name is required.');
+            return;
+        }
+        if (general.name.trim().length < 2 || general.name.trim().length > 200) {
+            setFormError('Academy Name must be 2 to 200 characters.');
+            return;
+        }
+        // Saved as the academy type, a 50-character column
+        if (general.category.trim().length > 50) {
+            setFormError('Class Category must be 50 characters or fewer.');
+            return;
+        }
+        // Copied into the primary branch's city (100 characters)
+        if (general.city.trim().length > 100) {
+            setFormError('City / Location must be 100 characters or fewer.');
             return;
         }
 
@@ -395,6 +478,8 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <input
                                 className="cs-input"
                                 required
+                                minLength={2}
+                                maxLength={200}
                                 placeholder="Academy Name"
                                 value={general.name}
                                 onChange={e => setGeneral({ ...general, name: e.target.value })}
@@ -405,6 +490,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <label className="cs-label">Class Category</label>
                             <input
                                 className="cs-input"
+                                maxLength={50}
                                 placeholder="e.g. Dance Academy, Music, Test Prep"
                                 value={general.category}
                                 onChange={e => setGeneral({ ...general, category: e.target.value })}
@@ -416,6 +502,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <input
                                 className="cs-input"
                                 type="email"
+                                maxLength={254}
                                 placeholder="academy@example.com"
                                 value={general.email}
                                 onChange={e => setGeneral({ ...general, email: e.target.value })}
@@ -457,6 +544,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <label className="cs-label">City / Location</label>
                             <input
                                 className="cs-input"
+                                maxLength={100}
                                 placeholder="e.g. Pune, Mumbai, Dhule"
                                 value={general.city}
                                 onChange={e => setGeneral({ ...general, city: e.target.value })}
@@ -679,37 +767,40 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                     <label className="cs-label">Primary Color</label>
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                                         <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-                                        <input className="cs-input" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                        <input className="cs-input" maxLength={7} value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
                                     </div>
+                                    <FieldError message={colorError(branding.primaryColor, 'Primary colour')} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Secondary Color</label>
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                                         <input type="color" value={branding.secondaryColor || '#0F172A'} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
-                                        <input className="cs-input" value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                        <input className="cs-input" maxLength={7} value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
                                     </div>
+                                    <FieldError message={colorError(branding.secondaryColor, 'Secondary colour')} />
                                 </div>
                             </div>
                             <div style={{ marginBottom: '14px' }}>
                                 <label className="cs-label">Academy Tagline</label>
-                                <input className="cs-input" value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
+                                <input className="cs-input" maxLength={150} value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
                                 <div>
                                     <label className="cs-label">Academy Address (ID Card Back)</label>
-                                    <input className="cs-input" placeholder="e.g. 2nd Floor, MG Road, Pune" value={branding.academyAddress} onChange={e => setBranding({ ...branding, academyAddress: e.target.value })} />
+                                    <input className="cs-input" maxLength={300} placeholder="e.g. 2nd Floor, MG Road, Pune" value={branding.academyAddress} onChange={e => setBranding({ ...branding, academyAddress: e.target.value })} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Academy Contact Number</label>
-                                    <input className="cs-input" placeholder="e.g. +91 98765 43210" value={branding.academyPhone} onChange={e => setBranding({ ...branding, academyPhone: e.target.value })} />
+                                    <input className="cs-input" maxLength={20} placeholder="e.g. +91 98765 43210" value={branding.academyPhone} onChange={e => setBranding({ ...branding, academyPhone: e.target.value })} />
+                                    <FieldError message={brandingPhoneError} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Authorized Signatory Name</label>
-                                    <input className="cs-input" placeholder="e.g. Dr. Ananya Kulkarni" value={branding.signatoryName} onChange={e => setBranding({ ...branding, signatoryName: e.target.value })} />
+                                    <input className="cs-input" maxLength={100} placeholder="e.g. Dr. Ananya Kulkarni" value={branding.signatoryName} onChange={e => setBranding({ ...branding, signatoryName: e.target.value })} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Signatory Designation</label>
-                                    <input className="cs-input" placeholder="e.g. Principal / Director" value={branding.signatoryDesignation} onChange={e => setBranding({ ...branding, signatoryDesignation: e.target.value })} />
+                                    <input className="cs-input" maxLength={100} placeholder="e.g. Principal / Director" value={branding.signatoryDesignation} onChange={e => setBranding({ ...branding, signatoryDesignation: e.target.value })} />
                                 </div>
                             </div>
                             <div style={{ marginTop: '14px' }}>
@@ -725,13 +816,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                             type="file"
                                             accept="image/png,image/jpeg,image/webp,image/svg+xml"
                                             style={{ display: 'none' }}
-                                            onChange={e => {
-                                                const file = e.target.files?.[0];
-                                                if (!file) return;
-                                                const reader = new FileReader();
-                                                reader.onload = () => setBranding(b => ({ ...b, signatorySignatureUrl: String(reader.result) }));
-                                                reader.readAsDataURL(file);
-                                            }}
+                                            onChange={pickSignature}
                                         />
                                     </label>
                                     {branding.signatorySignatureUrl && (
@@ -742,7 +827,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                 </div>
                             </div>
                         </div>
-                        <SaveButton status={status} label="Save Branding" onClick={() => save({ branding })} />
+                        <SaveButton status={status} label="Save Branding" onClick={saveBranding} />
                     </div>
                 </div>
             )}
@@ -878,6 +963,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max={calcMethod === 'percent' ? '100' : undefined}
                                             step={calcMethod === 'percent' ? '0.1' : '1'}
                                             required
                                             value={ruleValue}

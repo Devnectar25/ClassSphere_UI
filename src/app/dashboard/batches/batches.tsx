@@ -6,6 +6,8 @@ import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import AssignInstructorModal from '@/components/AssignInstructorModal';
+import FieldError from '@/components/FieldError';
+import { rules, useFormValidation, invalidStyle, type Validator } from '@/lib/validation';
 import { MapPin, ArrowLeft, X, Filter, UserPlus, AlertTriangle, Calendar as CalendarIcon, Plus, Trash2, Pencil, Search, Clock, BookOpen, Building2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { localToday } from '@/lib/installments';
 import { api, useApi, initials } from '@/lib/api';
@@ -306,6 +308,7 @@ function BatchesContent() {
             startDate: localToday()
         });
         setFormError(null);
+        batchV.reset();
         setShowAddBatch(true);
     };
 
@@ -335,6 +338,7 @@ function BatchesContent() {
                 : [{ weekday: 1, startTime: '10:00', endTime: '11:30', sessionType: 'Class' }]
         });
         setFormError(null);
+        batchV.reset();
         setShowAddBatch(true);
     };
 
@@ -359,17 +363,46 @@ function BatchesContent() {
         }));
     };
 
+    // Same limits as the API: name 2–150, capacity 1–1000 and not below the students already enrolled
+    const editingEnrolled = batchForm.batchId ? (batches?.find(b => b.batchId === batchForm.batchId)?.enrolledCount ?? 0) : 0;
+    const notBelowEnrolled: Validator = value => {
+        const n = Number(String(value ?? '').trim());
+        return editingEnrolled > 0 && Number.isFinite(n) && n < editingEnrolled
+            ? `Capacity cannot be below the ${editingEnrolled} ${editingEnrolled === 1 ? 'student' : 'students'} already enrolled.`
+            : undefined;
+    };
+    const batchV = useFormValidation({ name: batchForm.name, capacity: batchForm.capacity }, {
+        name: [rules.required(`${L.batch} name`), rules.minLength(`${L.batch} name`, 2), rules.maxLength(`${L.batch} name`, 150)],
+        capacity: [rules.required('Capacity'), rules.number('Capacity', { min: 1, max: 1000, integer: true }), notBelowEnrolled],
+    });
+    // Per-row problems in the weekly timetable (shown live under each row)
+    const scheduleErrors = batchForm.schedules.map((s, idx) => {
+        if (s.startTime && s.endTime && s.endTime <= s.startTime) return 'End time must be after the start time.';
+        const firstSame = batchForm.schedules.findIndex(o => o.weekday === s.weekday && o.startTime && o.startTime === s.startTime);
+        if (s.startTime && firstSame !== -1 && firstSame < idx) return `Same day and start time as session ${firstSame + 1}.`;
+        if (s.sessionType.trim().length > 50) return 'Session type must be 50 characters or fewer.';
+        return undefined;
+    });
+
     const submitBatch = async (e: React.FormEvent) => {
         e.preventDefault();
-        setSaving(true);
         setFormError(null);
+        const fieldsOk = batchV.validate();
+        if (!fieldsOk || scheduleErrors.some(Boolean)) {
+            setFormError(fieldsOk ? 'Fix the highlighted sessions in the weekly schedule.' : null);
+            return;
+        }
+        setSaving(true);
         try {
             const isEditing = Boolean(batchForm.batchId);
             await api('/batches', {
                 method: isEditing ? 'PUT' : 'POST',
                 body: JSON.stringify({
                     ...batchForm,
-                    capacity: Number(batchForm.capacity || 25),
+                    name: batchForm.name.trim(),
+                    room: batchForm.room.trim(),
+                    // No silent default: an empty capacity is refused above
+                    capacity: Number(batchForm.capacity),
                     branchId: batchForm.branchId || workspace?.branches?.[0]?.branchId,
                     schedules: batchForm.schedules.filter(s => s.startTime && s.endTime)
                 })
@@ -804,14 +837,14 @@ function BatchesContent() {
                         <table className="cs-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                             <thead>
                                 <tr style={{ background: 'var(--cs-surface-2)', borderBottom: '1px solid var(--cs-border)' }}>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColBatch}</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColCourse}</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColTeacher}</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Schedule</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColClassroom}</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Capacity</th>
-                                    <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center' }}>Status</th>
-                                    {canManage && <th style={{ padding: '14px 18px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right' }}>Action</th>}
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColBatch}</th>
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColCourse}</th>
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColTeacher}</th>
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', minWidth: '150px' }}>Schedule</th>
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>{L.batchesColClassroom}</th>
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left' }}>Capacity</th>
+                                    <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center' }}>Status</th>
+                                    {canManage && <th style={{ padding: '12px 10px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right' }}>Action</th>}
                                 </tr>
                             </thead>
                             <tbody>
@@ -851,9 +884,9 @@ function BatchesContent() {
                                         const first = b.schedules[0];
 
                                         return (
-                                            <tr key={b.batchId} style={{ borderBottom: '1px solid var(--cs-border)', transition: 'background 0.15s ease' }}>
+                                            <tr key={b.batchId} data-focus-id={b.batchId} style={{ borderBottom: '1px solid var(--cs-border)', transition: 'background 0.15s ease' }}>
                                                 {/* Batch + Branch */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                                                         <div style={{
                                                             width: 38,
@@ -893,7 +926,7 @@ function BatchesContent() {
                                                 </td>
 
                                                 {/* Course */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                     <span style={{
                                                         fontSize: '13px',
                                                         fontWeight: 700,
@@ -904,7 +937,7 @@ function BatchesContent() {
                                                 </td>
 
                                                 {/* Instructor */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                     {b.instructorName ? (
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
                                                             <div style={{
@@ -923,15 +956,17 @@ function BatchesContent() {
                                                             }}>
                                                                 {initials(b.instructorName)}
                                                             </div>
-                                                            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
-                                                                {b.instructorName}
-                                                            </span>
-                                                            {canAssignInstructor && !['completed', 'cancelled', 'inactive'].includes(b.status) && (
-                                                                <button type="button" className="btn-ghost" style={{ padding: '2px 6px', fontSize: '11px' }}
-                                                                    onClick={() => setAssigningBatch(b)} aria-label={`Change ${L.teacherLower} of ${b.name}`}>
-                                                                    Change
-                                                                </button>
-                                                            )}
+                                                            <div style={{ minWidth: 0 }}>
+                                                                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)', lineHeight: 1.3 }}>
+                                                                    {b.instructorName}
+                                                                </div>
+                                                                {canAssignInstructor && !['completed', 'cancelled', 'inactive'].includes(b.status) && (
+                                                                    <button type="button" onClick={() => setAssigningBatch(b)} aria-label={`Change ${L.teacherLower} of ${b.name}`}
+                                                                        style={{ background: 'none', border: 'none', padding: 0, marginTop: '2px', fontSize: '11.5px', fontWeight: 600, color: 'var(--cs-primary)', cursor: 'pointer' }}>
+                                                                        Change
+                                                                    </button>
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     ) : ['completed', 'cancelled', 'inactive'].includes(b.status) ? (
                                                         // A finished batch cannot get a teacher any more: no badge, no Assign button (QA BUG-039)
@@ -950,13 +985,13 @@ function BatchesContent() {
                                                 </td>
 
                                                 {/* Schedule */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle', minWidth: '150px' }}>
                                                     {first ? (
                                                         <div>
-                                                            <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                                                                <Clock size={12} color="var(--cs-primary)" /> {first.startTime} – {first.endTime}
+                                                            <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)', display: 'inline-flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}>
+                                                                <Clock size={12} color="var(--cs-primary)" style={{ flexShrink: 0 }} /> {first.startTime} – {first.endTime}
                                                             </div>
-                                                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '3px' }}>
+                                                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '5px' }}>
                                                                 {b.schedules.map((s, idx) => (
                                                                     <span key={idx} style={{
                                                                         fontSize: '10.5px',
@@ -964,8 +999,9 @@ function BatchesContent() {
                                                                         color: 'var(--cs-text-secondary)',
                                                                         background: 'var(--cs-surface-2)',
                                                                         border: '1px solid var(--cs-border)',
-                                                                        padding: '1px 5px',
-                                                                        borderRadius: '4px'
+                                                                        padding: '1px 6px',
+                                                                        borderRadius: '4px',
+                                                                        whiteSpace: 'nowrap',
                                                                     }}>
                                                                         {s.day}
                                                                     </span>
@@ -978,7 +1014,7 @@ function BatchesContent() {
                                                 </td>
 
                                                 {/* Venue / Room */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                     {b.room ? (
                                                         <span style={{
                                                             display: 'inline-flex',
@@ -1000,7 +1036,7 @@ function BatchesContent() {
                                                 </td>
 
                                                 {/* Capacity Meter */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '5px' }}>
                                                         <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--cs-text-primary)' }}>
                                                             {b.enrolledCount}
@@ -1021,7 +1057,7 @@ function BatchesContent() {
                                                         </span>
                                                     </div>
                                                     <div style={{
-                                                        width: '90px',
+                                                        width: '70px',
                                                         height: '6px',
                                                         borderRadius: '99px',
                                                         background: 'var(--cs-surface-2)',
@@ -1039,7 +1075,7 @@ function BatchesContent() {
                                                 </td>
 
                                                 {/* Status Badge */}
-                                                <td style={{ padding: '14px 18px', verticalAlign: 'middle', textAlign: 'center' }}>
+                                                <td style={{ padding: '12px 10px', verticalAlign: 'middle', textAlign: 'center' }}>
                                                     <span style={{
                                                         fontSize: '11px',
                                                         fontWeight: 600,
@@ -1050,7 +1086,8 @@ function BatchesContent() {
                                                         border: b.status === 'active' ? '1px solid #A7F3D0' : '1px solid var(--cs-border)',
                                                         display: 'inline-flex',
                                                         alignItems: 'center',
-                                                        gap: '5px'
+                                                        gap: '5px',
+                                                        whiteSpace: 'nowrap'
                                                     }}>
                                                         <span style={{ width: 6, height: 6, borderRadius: '50%', background: b.status === 'active' ? '#10B981' : '#9CA3AF' }} />
                                                         {b.status === 'active' ? 'Active' : b.status || 'Draft'}
@@ -1059,7 +1096,7 @@ function BatchesContent() {
 
                                                 {/* Action Edit Button */}
                                                 {canManage && (
-                                                    <td style={{ padding: '14px 18px', verticalAlign: 'middle', textAlign: 'right' }}>
+                                                    <td style={{ padding: '12px 10px', verticalAlign: 'middle', textAlign: 'right' }}>
                                                         <button
                                                             type="button"
                                                             onClick={() => openEditBatch(b)}
@@ -1376,10 +1413,15 @@ function BatchesContent() {
                             <input
                                 className="cs-input"
                                 required
+                                minLength={2}
+                                maxLength={150}
                                 placeholder={`e.g. Morning ${L.batch} A`}
                                 value={batchForm.name}
                                 onChange={e => setBatchForm({ ...batchForm, name: e.target.value })}
+                                onBlur={batchV.touch('name')}
+                                style={invalidStyle(batchV.error('name'))}
                             />
+                            <FieldError message={batchV.error('name')} />
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -1400,6 +1442,7 @@ function BatchesContent() {
                                 <label className="cs-label">{L.classroom}</label>
                                 <input
                                     className="cs-input"
+                                    maxLength={100}
                                     placeholder={roomPlaceholder}
                                     value={batchForm.room}
                                     onChange={e => setBatchForm({ ...batchForm, room: e.target.value })}
@@ -1413,11 +1456,20 @@ function BatchesContent() {
                                 <input
                                     className="cs-input"
                                     type="number"
-                                    min="1"
+                                    min={Math.max(1, editingEnrolled)}
+                                    max="1000"
+                                    step="1"
                                     required
                                     value={batchForm.capacity}
                                     onChange={e => setBatchForm({ ...batchForm, capacity: e.target.value })}
+                                    onBlur={batchV.touch('capacity')}
+                                    style={invalidStyle(batchV.error('capacity'))}
                                 />
+                                {/* Shown as soon as it applies: lowering capacity below enrolment is refused */}
+                                <FieldError message={batchV.error('capacity') ?? notBelowEnrolled(batchForm.capacity)} />
+                                {editingEnrolled > 0 && !batchV.error('capacity') && !notBelowEnrolled(batchForm.capacity) && (
+                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>{editingEnrolled} enrolled</div>
+                                )}
                             </div>
                             <div>
                                 <label className="cs-label">Start Date <span style={{ color: '#EF4444' }}>*</span></label>
@@ -1468,7 +1520,8 @@ function BatchesContent() {
 
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                                 {batchForm.schedules.map((sch, idx) => (
-                                    <div key={idx} style={{
+                                    <div key={idx}>
+                                    <div style={{
                                         display: 'grid',
                                         gridTemplateColumns: '1.4fr 1fr 1fr 1fr auto',
                                         gap: '8px',
@@ -1539,6 +1592,7 @@ function BatchesContent() {
                                                                 className="cs-input"
                                                                 required
                                                                 autoFocus
+                                                                maxLength={50}
                                                                 placeholder="Enter type"
                                                                 style={{ height: '30px', fontSize: '12px', padding: '0 6px', marginTop: '4px' }}
                                                                 value={sch.sessionType}
@@ -1569,6 +1623,8 @@ function BatchesContent() {
                                                 </button>
                                             )}
                                         </div>
+                                    </div>
+                                    <FieldError message={scheduleErrors[idx]} />
                                     </div>
                                 ))}
                             </div>

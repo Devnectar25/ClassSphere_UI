@@ -43,6 +43,7 @@ interface GuardianDetail {
     dueAmount?: number;
     overdueDays?: number;
     students: LinkedStudent[];
+    photo?: string | null;
     invoices?: Array<{
         invoiceId: string;
         invoiceNumber: string;
@@ -184,7 +185,10 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                         color: '#FFFFFF',
                                     }}
                                 >
-                                    {initials(fullName)}
+                                    {guardian?.photo
+                                                    // eslint-disable-next-line @next/next/no-img-element -- the photo is a data URL
+                                                    ? <img src={guardian?.photo} alt={`Photo of ${fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} />
+                                                    : initials(fullName)}
                                 </div>
                                 <div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -563,6 +567,7 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                     email: guardian.email,
                                     isPrimary: guardian.isPrimary,
                                     students: guardian.students,
+                                    photo: guardian.photo ?? null,
                                 }}
                                 onClose={() => setIsEditing(false)}
                                 onSaved={() => {

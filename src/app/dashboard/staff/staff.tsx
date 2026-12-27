@@ -5,6 +5,8 @@ import PageState from '@/components/PageState';
 import BadgeList from '@/components/BadgeList';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
+import FieldError from '@/components/FieldError';
+import { rules, useFormValidation, invalidStyle, type Validator } from '@/lib/validation';
 import {
     Mail, Phone, Shield, Users, ShieldCheck, CheckCircle2, Eye, Lock,
     MapPin, Plus, Trash2, RotateCcw, Search, Sliders, X, ChevronLeft, ChevronRight,
@@ -15,10 +17,13 @@ import { can, ROLE_LABELS, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { NO_ASSIGNMENTS, StaffAccessDialog, StaffAccessFields, type StaffAssignments } from '@/components/StaffAccess';
 import AssignBatchesModal from '@/components/AssignBatchesModal';
+import PhotoUploadField from '@/components/PhotoUploadField';
 import SalaryAllocationFields, { emptySalary, salaryError, salaryPayload, type SalaryDraft } from '@/components/SalaryAllocationFields';
 import { useLabels } from '@/academy-categories/labels';
 
 interface StaffMember {
+    /** A photo (image data URL), when one was uploaded */
+    photo?: string | null;
     membershipId: string;
     userId: string;
     fullName: string;
@@ -449,7 +454,42 @@ function generateRolePassword(role: string): string {
     return `${prefix}@${digits}${suffix}`;
 }
 
-const emptyUser = { fullName: '', email: '', phone: '', title: '', role: 'Instructor', branchId: '', password: '', assignments: NO_ASSIGNMENTS };
+const emptyUser = { fullName: '', email: '', phone: '', title: '', role: 'Instructor', branchId: '', password: '', assignments: NO_ASSIGNMENTS, photo: null as string | null };
+
+/** Same policy as passwordProblem() in the API (staff and sign-up passwords). */
+const passwordRule: Validator = value => {
+    const password = String(value ?? '');
+    if (!password) return 'Password is required.';
+    if (password !== password.trim()) return 'The password cannot start or end with a space.';
+    if (password.length < 8 || password.length > 64) return 'Password must be 8 to 64 characters.';
+    if (/\s/.test(password)) return 'Password cannot contain spaces.';
+    if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^a-zA-Z0-9\s]/.test(password)) {
+        return 'Password must include an uppercase letter, a lowercase letter, a number and a special character.';
+    }
+    return undefined;
+};
+
+/** Mirrors isValidMobile() behind the API's v.phone, which also refuses e.g. 9999999999 (CountryPhoneInput checks only length and the 6–9 start). */
+function isValidMobile(phone: string) {
+    if (!/^\+?[\d\s\-()]+$/.test(phone)) return false;
+    const digits = phone.replace(/\D/g, '');
+    const international = phone.startsWith('+');
+    if (!international || digits.startsWith('91')) {
+        let national = digits;
+        if (international || (digits.length === 12 && digits.startsWith('91'))) national = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('0')) national = digits.slice(1);
+        return /^[6-9]\d{9}$/.test(national) && !/^(\d)\1{9}$/.test(national);
+    }
+    return digits.length >= 7 && digits.length <= 15;
+}
+
+/** Phone is optional, as in the API (users created through the API or older flows may have none). */
+function staffPhoneError(phone: string, country: CountryOption): string {
+    const digits = phone.replace(/\D/g, '');
+    const basic = validatePhoneNumber(digits, country, false);
+    if (basic || !digits) return basic;
+    return isValidMobile(`${country.dialCode} ${digits}`) ? '' : 'Enter a valid phone number (not a repeated or dummy number).';
+}
 
 interface PaginationControlsProps {
     currentPage: number;
@@ -644,6 +684,12 @@ export default function StaffPage() {
 
     const [adding, setAdding] = useState(false);
     const [form, setForm] = useState(emptyUser);
+    // Same limits as POST /staff
+    const userV = useFormValidation(form, {
+        fullName: [rules.required('Full name'), rules.minLength('Full name', 2), rules.maxLength('Full name', 150)],
+        title: [rules.maxLength('Job title', 100)],
+        password: [passwordRule],
+    });
     // Optional salary allocated with the new user (admins and Finance only; payroll.write)
     const [salary, setSalary] = useState<SalaryDraft>(emptySalary);
     const canAllocateSalary = can(session, 'payroll.write');
@@ -837,8 +883,10 @@ export default function StaffPage() {
         const salaryProblem = canAllocateSalary ? salaryError(salary) : null;
         if (salaryProblem) { setMessage(salaryProblem); return; }
 
+        const fieldsOk = userV.validate();
         const phoneDigits = form.phone ? form.phone.replace(/\D/g, '') : '';
-        const phoneErr = validatePhoneNumber(phoneDigits, phoneCountry, true);
+        const phoneErr = staffPhoneError(phoneDigits, phoneCountry);
+        if (!fieldsOk) return;
         if (phoneErr) {
             setPhoneError(phoneErr);
             setPhoneTouched(true);
@@ -852,10 +900,13 @@ export default function StaffPage() {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
+                    fullName: form.fullName.trim(),
+                    title: form.title.trim(),
                     phone: finalPhone,
                     branchId: form.branchId || null,
                     assignments: ['Instructor', 'Staff'].includes(form.role) ? form.assignments : undefined,
                     salary: canAllocateSalary && salary.enabled ? salaryPayload(salary) : undefined,
+                    photo: form.photo || undefined,
                 })
             });
             const assignedPassword = created?.temporaryPassword || form.password;
@@ -998,6 +1049,7 @@ export default function StaffPage() {
                                 setPhoneError('');
                                 setPhoneTouched(false);
                                 setMessage(null);
+                                userV.reset();
                                 setAdding(true);
                             }}
                             style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', fontSize: '13px', fontWeight: 700 }}
@@ -1069,10 +1121,15 @@ export default function StaffPage() {
                                             </tr>
                                         ) : (
                                             paginatedStaff.map(s => (
-                                                <tr key={s.membershipId}>
+                                                <tr key={s.membershipId} data-focus-id={s.membershipId}>
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                            <div className="avatar-placeholder" style={{ width: 34, height: 34, fontSize: '12px' }}>{initials(s.fullName)}</div>
+                                                            <div className="avatar-placeholder" style={{ width: 34, height: 34, fontSize: '12px', overflow: 'hidden', flexShrink: 0 }}>
+                                                                {s.photo
+                                                                    // eslint-disable-next-line @next/next/no-img-element -- the photo is a data URL
+                                                                    ? <img src={s.photo} alt={`Photo of ${s.fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                                    : initials(s.fullName)}
+                                                            </div>
                                                             <div>
                                                                 <div className="cell-nowrap" style={{ fontWeight: 600, fontSize: '13px' }}>{s.fullName}</div>
                                                                 {s.title && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{s.title}</div>}
@@ -1785,44 +1842,48 @@ export default function StaffPage() {
                     maxWidth="680px"
                 >
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <PhotoUploadField value={form.photo} onChange={photo => setForm(f => ({ ...f, photo }))} name={form.fullName.trim()} disabled={busy} />
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                             <div>
                                 <label className="cs-label">Full Name <span style={{ color: '#EF4444' }}>*</span></label>
-                                <input className="cs-input" required value={form.fullName} onChange={e => setForm({ ...form, fullName: e.target.value })} />
+                                <input className="cs-input" required minLength={2} maxLength={150} value={form.fullName} onChange={e => setForm({ ...form, fullName: e.target.value })}
+                                    onBlur={userV.touch('fullName')} style={invalidStyle(userV.error('fullName'))} />
+                                <FieldError message={userV.error('fullName')} />
                             </div>
                             <div>
                                 <label className="cs-label">Job Title</label>
-                                <input className="cs-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                                <input className="cs-input" maxLength={100} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })}
+                                    onBlur={userV.touch('title')} style={invalidStyle(userV.error('title'))} />
+                                <FieldError message={userV.error('title')} />
                             </div>
                             <div>
                                 <label className="cs-label">Email (sign-in) <span style={{ color: '#EF4444' }}>*</span></label>
                                 <input className="cs-input" type="email" required value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
                             </div>
                             <div>
-                                <label className="cs-label">Phone <span style={{ color: '#EF4444' }}>*</span></label>
+                                <label className="cs-label">Phone</label>
                                 <CountryPhoneInput
                                     value={form.phone}
                                     selectedCountry={phoneCountry}
                                     onCountryChange={country => {
                                         setPhoneCountry(country);
                                         if (phoneTouched) {
-                                            setPhoneError(validatePhoneNumber(form.phone, country, true));
+                                            setPhoneError(staffPhoneError(form.phone, country));
                                         }
                                     }}
                                     onChange={(val: string, country: CountryOption) => {
                                         setForm(f => ({ ...f, phone: val }));
                                         setPhoneCountry(country);
                                         if (phoneTouched) {
-                                            setPhoneError(validatePhoneNumber(val, country, true));
+                                            setPhoneError(staffPhoneError(val, country));
                                         }
                                     }}
                                     onBlur={() => {
                                         setPhoneTouched(true);
-                                        setPhoneError(validatePhoneNumber(form.phone, phoneCountry, true));
+                                        setPhoneError(staffPhoneError(form.phone, phoneCountry));
                                     }}
                                     touched={phoneTouched}
                                     error={phoneError}
-                                    required
                                     placeholder="e.g. 9840012345"
                                 />
                             </div>
@@ -1880,9 +1941,11 @@ export default function StaffPage() {
                                     className="cs-input"
                                     required
                                     minLength={8}
+                                    maxLength={64}
                                     value={form.password}
                                     onChange={e => setForm({ ...form, password: e.target.value })}
-                                    style={{ fontFamily: 'monospace', fontWeight: 600 }}
+                                    onBlur={userV.touch('password')}
+                                    style={{ fontFamily: 'monospace', fontWeight: 600, ...invalidStyle(userV.error('password')) }}
                                 />
                                 <button
                                     type="button"
@@ -1893,6 +1956,7 @@ export default function StaffPage() {
                                     <RefreshCw size={14} /> Regenerate
                                 </button>
                             </div>
+                            <FieldError message={userV.error('password')} />
                             <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
                                 Automatically generated for <strong>{roleLabel(form.role)}</strong> to sign in at <code>/login</code>.
                             </div>

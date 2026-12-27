@@ -195,7 +195,11 @@ const feesConfig: Record<string, { label: string; cls: string }> = {
     none: { label: '—', cls: 'badge-secondary' },
 };
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
+const isValidEmail = (value: string) => value.length <= 254 && value.split('@')[0].length <= 64 && !value.includes('..') && EMAIL_REGEX.test(value);
+const PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+/** Oldest date of birth the API accepts (120 years). */
+const oldestBirthDate = () => `${new Date().getFullYear() - 120}-01-01`;
 const NAME_REGEX = /^[a-zA-Z\s'-]+$/;
 
 const emptyForm = { firstName: '', lastName: '', email: '', phone: '', photo: '', dateOfBirth: '', enrollmentNumber: '', courseId: '', batchId: '', branchId: '', feeStatus: 'none', feeAmount: '' };
@@ -208,6 +212,7 @@ interface GuardianFormData {
     relationship: string;
     email: string;
     phone: string;
+    photo?: string;
     createLogin: boolean;
 }
 
@@ -219,6 +224,7 @@ const emptyGuardianForm: GuardianFormData = {
     relationship: 'Mother',
     email: '',
     phone: '',
+    photo: '',
     createLogin: true,
 };
 
@@ -280,6 +286,9 @@ export default function StudentsPage() {
     // 3-Step Registration state: Step 1 (Student) -> Step 2 (Guardian) -> Step 3 (Fee Structure)
     const [step, setStep] = useState<1 | 2 | 3>(1);
     const [guardianForm, setGuardianForm] = useState<GuardianFormData>(emptyGuardianForm);
+    const [guardianPhotoPreview, setGuardianPhotoPreview] = useState<string | null>(null);
+    const [guardianPhotoError, setGuardianPhotoError] = useState<string | null>(null);
+    const guardianFileInputRef = useRef<HTMLInputElement>(null);
     const [guardianCountry, setGuardianCountry] = useState<CountryOption>(COUNTRIES[0]);
     const [guardianFieldErrors, setGuardianFieldErrors] = useState<Record<string, string>>({});
     const [guardianTouched, setGuardianTouched] = useState<Record<string, boolean>>({});
@@ -407,11 +416,13 @@ export default function StudentsPage() {
             case 'firstName':
                 if (!val) return 'First name is required.';
                 if (val.length < 2) return 'First name must be at least 2 characters.';
+                if (val.length > 100) return 'First name must be 100 characters or fewer.';
                 if (!NAME_REGEX.test(val)) return 'First name can only contain letters.';
                 return '';
             case 'lastName':
                 if (!val) return 'Last name is required.';
                 if (val.length < 2) return 'Last name must be at least 2 characters.';
+                if (val.length > 100) return 'Last name must be 100 characters or fewer.';
                 if (!NAME_REGEX.test(val)) return 'Last name can only contain letters.';
                 return '';
             case 'enrollmentNumber':
@@ -421,7 +432,7 @@ export default function StudentsPage() {
                 return '';
             case 'email':
                 if (!val) return 'Email address is required.';
-                if (!EMAIL_REGEX.test(val)) return 'Please enter a valid email address.';
+                if (!isValidEmail(val)) return 'Please enter a valid email address.';
                 return '';
             case 'phone':
                 return validatePhoneNumber(val, country, true);
@@ -429,6 +440,7 @@ export default function StudentsPage() {
                 if (val) {
                     const dob = new Date(val);
                     if (dob > new Date()) return 'Date of birth cannot be in the future.';
+                    if (val < oldestBirthDate()) return 'Enter a realistic date of birth.';
                 }
                 return '';
             default:
@@ -463,8 +475,8 @@ export default function StudentsPage() {
         const file = e.target.files?.[0];
         if (!file) return;
 
-        if (!file.type.startsWith('image/')) {
-            setPhotoError('Please select a valid image file (PNG, JPG, WebP).');
+        if (!PHOTO_TYPES.includes(file.type)) {
+            setPhotoError('Please select a PNG, JPG or WebP image.');
             return;
         }
 
@@ -490,6 +502,37 @@ export default function StudentsPage() {
         if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
+    const handleGuardianPhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        if (!PHOTO_TYPES.includes(file.type)) {
+            setGuardianPhotoError('Please select a PNG, JPG or WebP image.');
+            return;
+        }
+
+        if (file.size > 2 * 1024 * 1024) {
+            setGuardianPhotoError('Image must be 2 MB or smaller.');
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = () => {
+            const dataUrl = String(reader.result);
+            setGuardianPhotoPreview(dataUrl);
+            setGuardianForm(g => ({ ...g, photo: dataUrl }));
+            setGuardianPhotoError(null);
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const handleRemoveGuardianPhoto = () => {
+        setGuardianPhotoPreview(null);
+        setGuardianForm(g => ({ ...g, photo: '' }));
+        setGuardianPhotoError(null);
+        if (guardianFileInputRef.current) guardianFileInputRef.current.value = '';
+    };
+
     const getInputStyle = (fieldName: string) => {
         const hasError = touched[fieldName] && Boolean(fieldErrors[fieldName]);
         return {
@@ -504,16 +547,18 @@ export default function StudentsPage() {
             case 'firstName':
                 if (!val) return 'Guardian first name is required.';
                 if (val.length < 2) return 'Guardian first name must be at least 2 characters.';
+                if (val.length > 100) return 'Guardian first name must be 100 characters or fewer.';
                 if (!NAME_REGEX.test(val)) return 'First name can only contain letters.';
                 return '';
             case 'lastName':
                 if (!val) return 'Guardian last name is required.';
                 if (val.length < 2) return 'Guardian last name must be at least 2 characters.';
+                if (val.length > 100) return 'Guardian last name must be 100 characters or fewer.';
                 if (!NAME_REGEX.test(val)) return 'Last name can only contain letters.';
                 return '';
             case 'email':
                 if (!val) return 'Guardian email address is required.';
-                if (!EMAIL_REGEX.test(val)) return 'Please enter a valid email address.';
+                if (!isValidEmail(val)) return 'Please enter a valid email address.';
                 return '';
             case 'phone':
                 return validatePhoneNumber(val, country, true);
@@ -767,6 +812,8 @@ export default function StudentsPage() {
         setTouched({});
         setFormError(null);
         setGuardianForm(emptyGuardianForm);
+        setGuardianPhotoPreview(null);
+        setGuardianPhotoError(null);
         setGuardianFieldErrors({});
         setGuardianTouched({});
         setGuardianCountry(COUNTRIES[0]);
@@ -1060,6 +1107,15 @@ export default function StudentsPage() {
         }));
     };
 
+    /** Same limits as the API: up to today (or the batch end), and from the batch start once the batch has started. */
+    const enrollmentDateLimits = (batchId: string) => {
+        const today = dateInDays();
+        const batch = batches?.find(b => b.batchId === batchId);
+        const start = batch?.startDate?.slice(0, 10) || '';
+        const end = batch?.endDate?.slice(0, 10) || '';
+        return { min: start && start <= today ? start : undefined, max: end && end < today ? end : today };
+    };
+
     const submitAddCourse = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!viewingStudent) return;
@@ -1078,6 +1134,15 @@ export default function StudentsPage() {
         }
         if (!addCourseForm.enrollmentDate) {
             setAddCourseError('Please select an enrollment date.');
+            return;
+        }
+        const enrollmentLimits = enrollmentDateLimits(addCourseForm.batchId);
+        if (addCourseForm.enrollmentDate > enrollmentLimits.max) {
+            setAddCourseError(enrollmentLimits.max === dateInDays() ? 'Enrollment date cannot be in the future.' : `Enrollment date cannot be after the batch end date (${formatDate(enrollmentLimits.max)}).`);
+            return;
+        }
+        if (enrollmentLimits.min && addCourseForm.enrollmentDate < enrollmentLimits.min) {
+            setAddCourseError(`Enrollment date cannot be before the batch start date (${formatDate(enrollmentLimits.min)}).`);
             return;
         }
 
@@ -1376,6 +1441,10 @@ export default function StudentsPage() {
         }
 
         // Validate step 3: Fee Structure & Installment Schedule
+        if (feePlanForm.discountAmount < 0 || feePlanForm.discountAmount > feePlanForm.courseFee) {
+            setFormError(`Discount cannot exceed the ${L.courseLower} fee.`);
+            return;
+        }
         if (feePlanForm.paymentType === 'installment') {
             const problem = registrationProblem();
             if (problem) {
@@ -1401,6 +1470,10 @@ export default function StudentsPage() {
             }
             if (initAmt > feePlanForm.finalFee) {
                 setFormError(`Initial payment cannot exceed final fee (₹${feePlanForm.finalFee.toLocaleString('en-IN')}).`);
+                return;
+            }
+            if (feePlanForm.initialPaymentReference.trim().length > 100) {
+                setFormError('Payment reference must be 100 characters or fewer.');
                 return;
             }
         }
@@ -1473,6 +1546,7 @@ export default function StudentsPage() {
                             email: guardianForm.email.trim().toLowerCase(),
                             phone: formattedGuardianPhone,
                             countryCode: guardianCountry.dialCode,
+                            photo: guardianForm.photo || undefined,
                             createLogin: guardianForm.createLogin,
                         } : undefined
                     ),
@@ -1554,8 +1628,8 @@ export default function StudentsPage() {
         const file = e.target.files?.[0];
         if (!file) return;
 
-        if (!file.type.startsWith('image/')) {
-            setEditPhotoError('Please select a valid image file (PNG, JPG, WebP).');
+        if (!PHOTO_TYPES.includes(file.type)) {
+            setEditPhotoError('Please select a PNG, JPG or WebP image.');
             return;
         }
 
@@ -1847,8 +1921,9 @@ export default function StudentsPage() {
                                 padding: '0 12px',
                                 height: '38px',
                                 boxSizing: 'border-box',
-                                width: '280px',
-                                flexShrink: 0
+                                // Fills the room beside the status tabs (full width on a narrow screen)
+                                flex: '1 1 300px',
+                                minWidth: '280px'
                             }}>
                                 <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                                 <input
@@ -1936,9 +2011,10 @@ export default function StudentsPage() {
                             </div>
                         </div>
 
-                        {/* Action buttons: Completion Queue & {L.studentsCreateButton} */}
+                        {/* Action buttons: Completion Queue & {L.studentsCreateButton}. Sports academies do not formally complete
+                            programs (students continue or renew), so the queue is not offered there, like the profile's Review button */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                            <button
+                            {category !== 'sports' && <button
                                 type="button"
                                 className="btn-secondary"
                                 onClick={() => setShowCompletionQueue(true)}
@@ -1960,7 +2036,7 @@ export default function StudentsPage() {
                             >
                                 <Award size={15} />
                                 Completion Queue
-                            </button>
+                            </button>}
 
                             {can(session, 'students.write') && (
                                 <button
@@ -2237,7 +2313,7 @@ export default function StudentsPage() {
                                         data.students.map(s => {
                                             const name = `${s.firstName} ${s.lastName}`;
                                             return (
-                                                <tr key={s.studentId} style={{ borderBottom: '1px solid var(--cs-border)', transition: 'background 0.15s ease' }}>
+                                                <tr key={s.studentId} data-focus-id={s.studentId} style={{ borderBottom: '1px solid var(--cs-border)', transition: 'background 0.15s ease' }}>
                                                     {/* Student Identity */}
                                                     <td style={{ padding: '12px 6px 12px 14px', verticalAlign: 'middle' }}>
                                                         <div
@@ -2816,6 +2892,7 @@ export default function StudentsPage() {
                                         <input
                                             className="cs-input"
                                             placeholder="First name"
+                                            maxLength={100}
                                             value={form.firstName}
                                             onChange={handleFieldChange('firstName')}
                                             onBlur={handleBlur('firstName')}
@@ -2832,6 +2909,7 @@ export default function StudentsPage() {
                                         <input
                                             className="cs-input"
                                             placeholder="Last name"
+                                            maxLength={100}
                                             value={form.lastName}
                                             onChange={handleFieldChange('lastName')}
                                             onBlur={handleBlur('lastName')}
@@ -2871,6 +2949,7 @@ export default function StudentsPage() {
                                             className="cs-input"
                                             type="email"
                                             placeholder={`${L.studentLower}@example.com`}
+                                            maxLength={254}
                                             value={form.email}
                                             onChange={handleFieldChange('email')}
                                             onBlur={handleBlur('email')}
@@ -2902,6 +2981,7 @@ export default function StudentsPage() {
                                         <input
                                             className="cs-input"
                                             type="date"
+                                            min={oldestBirthDate()}
                                             max={dateInDays()}
                                             value={form.dateOfBirth}
                                             onChange={handleFieldChange('dateOfBirth')}
@@ -3115,6 +3195,63 @@ export default function StudentsPage() {
 
                                 {guardianForm.mode === 'new' ? (
                                     <>
+                                        {/* Guardian Photo Upload */}
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                                            <div style={{ position: 'relative', width: 44, height: 44, borderRadius: '50%', overflow: 'hidden', background: '#FFFFFF', border: '2px dashed #CBD5E1', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                                {guardianPhotoPreview ? (
+                                                    // eslint-disable-next-line @next/next/no-img-element
+                                                    <img src={guardianPhotoPreview} alt="Guardian preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                ) : (
+                                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#94A3B8' }}>
+                                                        <Camera size={18} />
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1 }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                    <label
+                                                        className="btn-secondary"
+                                                        style={{
+                                                            height: '28px',
+                                                            padding: '0 10px',
+                                                            fontSize: '12px',
+                                                            cursor: 'pointer',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '6px',
+                                                        }}
+                                                    >
+                                                        <Upload size={12} /> {guardianPhotoPreview ? 'Change Photo' : 'Upload Photo'}
+                                                        <input
+                                                            ref={guardianFileInputRef}
+                                                            type="file"
+                                                            accept="image/png,image/jpeg,image/webp"
+                                                            style={{ display: 'none' }}
+                                                            onChange={handleGuardianPhotoSelect}
+                                                        />
+                                                    </label>
+                                                    {guardianPhotoPreview && (
+                                                        <button
+                                                            type="button"
+                                                            className="btn-ghost"
+                                                            onClick={handleRemoveGuardianPhoto}
+                                                            style={{ height: '28px', padding: '0 6px', fontSize: '11px', color: '#EF4444' }}
+                                                        >
+                                                            Remove
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                {guardianPhotoError ? (
+                                                    <span style={{ fontSize: '11px', color: '#EF4444', fontWeight: 500 }}>{guardianPhotoError}</span>
+                                                ) : (
+                                                    <span style={{ fontSize: '11px', color: '#64748B' }}>
+                                                        Guardian photo (PNG, JPG, WebP up to 2 MB)
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+
                                         <div>
                                             <label className="cs-label">Relationship to {L.student}</label>
                                             <select
@@ -3135,6 +3272,7 @@ export default function StudentsPage() {
                                                 <input
                                                     className="cs-input"
                                                     placeholder="First name"
+                                                    maxLength={100}
                                                     value={guardianForm.firstName}
                                                     onChange={handleGuardianFieldChange('firstName')}
                                                     onBlur={handleGuardianBlur('firstName')}
@@ -3151,6 +3289,7 @@ export default function StudentsPage() {
                                                 <input
                                                     className="cs-input"
                                                     placeholder="Last name"
+                                                    maxLength={100}
                                                     value={guardianForm.lastName}
                                                     onChange={handleGuardianFieldChange('lastName')}
                                                     onBlur={handleGuardianBlur('lastName')}
@@ -3170,6 +3309,7 @@ export default function StudentsPage() {
                                                 className="cs-input"
                                                 type="email"
                                                 placeholder="parent@example.com"
+                                                maxLength={254}
                                                 value={guardianForm.email}
                                                 onChange={handleGuardianFieldChange('email')}
                                                 onBlur={handleGuardianBlur('email')}
@@ -3604,8 +3744,10 @@ export default function StudentsPage() {
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max={feePlanForm.courseFee}
                                             placeholder="0"
                                             value={feePlanForm.discountAmount || ''}
+                                            style={feePlanForm.discountAmount > feePlanForm.courseFee ? { borderColor: '#EF4444', background: '#FEF2F2' } : undefined}
                                             onChange={e => {
                                                 const disc = Number(e.target.value) || 0;
                                                 setFeePlanForm(prev => {
@@ -3615,6 +3757,11 @@ export default function StudentsPage() {
                                                 });
                                             }}
                                         />
+                                        {feePlanForm.discountAmount > feePlanForm.courseFee && (
+                                            <p style={{ color: '#EF4444', fontSize: '11px', marginTop: '3px', fontWeight: 500 }}>
+                                                Discount cannot exceed the {L.courseLower} fee.
+                                            </p>
+                                        )}
                                     </div>
                                     <div>
                                         <label className="cs-label">Final Payable Fee (₹)</label>
@@ -3947,6 +4094,7 @@ export default function StudentsPage() {
                                                 <input
                                                     className="cs-input"
                                                     placeholder="e.g. TXN-12345 / Cheque #004"
+                                                    maxLength={100}
                                                     value={feePlanForm.initialPaymentReference}
                                                     onChange={e => setFeePlanForm(prev => ({ ...prev, initialPaymentReference: e.target.value }))}
                                                 />
@@ -4395,6 +4543,8 @@ export default function StudentsPage() {
                                             <input
                                                 type="date"
                                                 className="cs-input"
+                                                min={enrollmentDateLimits(addCourseForm.batchId).min}
+                                                max={enrollmentDateLimits(addCourseForm.batchId).max}
                                                 value={addCourseForm.enrollmentDate}
                                                 onChange={e => setAddCourseForm(f => ({ ...f, enrollmentDate: e.target.value }))}
                                                 required
@@ -5499,6 +5649,7 @@ export default function StudentsPage() {
                                     <input
                                         className="cs-input"
                                         placeholder="First name"
+                                        maxLength={100}
                                         value={editForm.firstName}
                                         onChange={handleEditFieldChange('firstName')}
                                         onBlur={handleEditBlur('firstName')}
@@ -5515,6 +5666,7 @@ export default function StudentsPage() {
                                     <input
                                         className="cs-input"
                                         placeholder="Last name"
+                                        maxLength={100}
                                         value={editForm.lastName}
                                         onChange={handleEditFieldChange('lastName')}
                                         onBlur={handleEditBlur('lastName')}
@@ -5535,6 +5687,7 @@ export default function StudentsPage() {
                                         className="cs-input"
                                         type="email"
                                         placeholder={`${L.studentLower}@example.com`}
+                                        maxLength={254}
                                         value={editForm.email}
                                         onChange={handleEditFieldChange('email')}
                                         onBlur={handleEditBlur('email')}

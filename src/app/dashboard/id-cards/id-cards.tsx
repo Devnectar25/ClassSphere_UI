@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import Topbar from '@/components/Topbar';
 import Modal from '@/components/Modal';
+import SelectMenu from '@/components/SelectMenu';
 import StudentIdCard, {
     CARD_STATUS_META,
     downloadBulkIdCardsPdf,
@@ -21,6 +22,7 @@ import { api, useApi } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { useLabels } from '@/academy-categories/labels';
+import FieldError from '@/components/FieldError';
 
 interface StudentOption {
     studentId: string;
@@ -30,6 +32,28 @@ interface StudentOption {
     status: string;
     batches?: string | null;
 }
+
+/** Mirrors parseAcademicSession in the API: "2026-27", "2026-2027" or "2026", up to 40 characters. Blank is allowed (auto-detected). */
+function sessionError(value: string): string | undefined {
+    const s = value.trim();
+    if (!s) return undefined;
+    const bad = 'Use a session like 2026-27, 2026-2027 or 2026.';
+    if (s.length > 40) return 'Academic session must be 40 characters or fewer.';
+    const m = /^(\d{4})(?:-(\d{2}|\d{4}))?$/.exec(s);
+    if (!m) return bad;
+    const start = Number(m[1]);
+    if (start < 2000 || start > 2100) return bad;
+    if (m[2]) {
+        let end = Number(m[2]);
+        if (m[2].length === 2) {
+            end += start - (start % 100);
+            if (end <= start) end += 100;
+        }
+        if (end <= start || end - start > 5) return bad;
+    }
+    return undefined;
+}
+const REASON_MAX = 250;
 
 export default function IdCardsPage() {
     const L = useLabels();
@@ -156,7 +180,7 @@ export default function IdCardsPage() {
 
     const handleGenerateSingle = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!genStudentId) return;
+        if (!genStudentId || sessionError(genSession)) return;
         setGenBusy(true);
         setBanner(null);
         try {
@@ -182,7 +206,7 @@ export default function IdCardsPage() {
 
     const handleReplace = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!replaceTarget) return;
+        if (!replaceTarget || !replaceReason.trim()) return;
         setGenBusy(true);
         setBanner(null);
         try {
@@ -233,6 +257,7 @@ export default function IdCardsPage() {
 
     const handleBulkGenerate = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (sessionError(bulkSession)) return;
         setBulkBusy(true);
         setBulkResult(null);
         try {
@@ -677,9 +702,12 @@ export default function IdCardsPage() {
                             <input
                                 className="cs-input"
                                 placeholder="e.g. 2026-27 (auto-detected if blank)"
+                                maxLength={40}
                                 value={genSession}
                                 onChange={e => setGenSession(e.target.value)}
+                                aria-invalid={Boolean(sessionError(genSession))}
                             />
+                            <FieldError message={sessionError(genSession)} />
                         </div>
                         <div className="flex justify-end gap-2 pt-2">
                             <button type="button" className="btn-secondary" onClick={() => setShowGenerateModal(false)}>Cancel</button>
@@ -698,30 +726,42 @@ export default function IdCardsPage() {
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                                 <label className="cs-label">Branch</label>
-                                <select className="cs-input" value={bulkBranch} onChange={e => setBulkBranch(e.target.value)}>
-                                    <option value="all">All Branches</option>
-                                    {branches.map(b => <option key={b.branchId} value={b.branchId}>{b.name}</option>)}
-                                </select>
+                                <SelectMenu
+                                    label="Branch"
+                                    placeholder="All Branches"
+                                    value={bulkBranch === 'all' ? '' : bulkBranch}
+                                    options={branches.map(b => ({ value: b.branchId, label: b.name }))}
+                                    onChange={v => setBulkBranch(v || 'all')}
+                                />
                             </div>
                             <div>
                                 <label className="cs-label">{L.course}</label>
-                                <select className="cs-input" value={bulkCourse} onChange={e => setBulkCourse(e.target.value)}>
-                                    <option value="all">All {L.courses}</option>
-                                    {(courses ?? []).map(c => <option key={c.courseId} value={c.courseId}>{c.title}</option>)}
-                                </select>
+                                <SelectMenu
+                                    label={L.course}
+                                    placeholder={`All ${L.courses}`}
+                                    value={bulkCourse === 'all' ? '' : bulkCourse}
+                                    options={(courses ?? []).map(c => ({ value: c.courseId, label: c.title }))}
+                                    onChange={v => { setBulkCourse(v || 'all'); setBulkBatch('all'); }}
+                                />
                             </div>
                             <div>
                                 <label className="cs-label">{L.batch}</label>
-                                <select className="cs-input" value={bulkBatch} onChange={e => setBulkBatch(e.target.value)}>
-                                    <option value="all">All {L.batches}</option>
-                                    {(batches ?? [])
+                                <SelectMenu
+                                    label={L.batch}
+                                    placeholder={`All ${L.batches}`}
+                                    placement="top"
+                                    value={bulkBatch === 'all' ? '' : bulkBatch}
+                                    options={(batches ?? [])
                                         .filter(b => bulkCourse === 'all' || b.courseId === bulkCourse)
-                                        .map(b => <option key={b.batchId} value={b.batchId}>{b.name}</option>)}
-                                </select>
+                                        .map(b => ({ value: b.batchId, label: b.name }))}
+                                    onChange={v => setBulkBatch(v || 'all')}
+                                />
                             </div>
                             <div>
                                 <label className="cs-label">Academic Session (Optional)</label>
-                                <input className="cs-input" placeholder="e.g. 2026-27" value={bulkSession} onChange={e => setBulkSession(e.target.value)} />
+                                <input className="cs-input" placeholder="e.g. 2026-27" maxLength={40} value={bulkSession} onChange={e => setBulkSession(e.target.value)}
+                                    aria-invalid={Boolean(sessionError(bulkSession))} />
+                                <FieldError message={sessionError(bulkSession)} />
                             </div>
                         </div>
 
@@ -781,9 +821,12 @@ export default function IdCardsPage() {
                             <input
                                 className="cs-input"
                                 required
+                                maxLength={REASON_MAX}
                                 value={replaceReason}
                                 onChange={e => setReplaceReason(e.target.value)}
+                                aria-invalid={!replaceReason.trim()}
                             />
+                            <FieldError message={replaceReason.trim() ? undefined : 'Enter a reason for the replacement.'} />
                         </div>
                         <div className="flex justify-end gap-2">
                             <button type="button" className="btn-secondary" onClick={() => setReplaceTarget(null)}>Cancel</button>
@@ -812,6 +855,7 @@ export default function IdCardsPage() {
                             <input
                                 className="cs-input"
                                 placeholder="Enter reason…"
+                                maxLength={REASON_MAX}
                                 value={statusReason}
                                 onChange={e => setStatusReason(e.target.value)}
                             />

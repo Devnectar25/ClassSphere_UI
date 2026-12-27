@@ -21,6 +21,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<{ prefix: string; permission: stri
     { prefix: '/dashboard/courses', permission: 'academics.read' },
     { prefix: '/dashboard/batches', permission: 'academics.read' },
     { prefix: '/dashboard/attendance', permission: 'academics.read' },
+    { prefix: '/dashboard/my-attendance', permission: 'academics.read' },
     { prefix: '/dashboard/tests', permission: 'academics.read' },
     { prefix: '/dashboard/notices', permission: 'academics.read' },
     { prefix: '/dashboard/advisory-requests', permission: 'academics.read' },
@@ -38,4 +39,23 @@ export function routePermission(pathname: string): string | null {
     const path = pathname.replace(/\/+$/, '') || '/';
     const match = ROUTE_PERMISSIONS.find(r => (r.exact ? path === r.prefix : path === r.prefix || path.startsWith(`${r.prefix}/`)));
     return match?.permission ?? null;
+}
+
+/**
+ * Pages hidden from a role even though it holds the read permission, because the role cannot do that page's work
+ * (Staff panel audit, QA 2026-12-24): Finance does not grade tests, answer parent requests, record achievements or issue
+ * ID cards; teachers do not issue welcome kits or ID cards; the front desk does not grade tests. The API still enforces
+ * every action; this keeps the menu to what each role uses, and the page is refused by direct URL too.
+ */
+const ROLE_HIDDEN_ROUTES: Record<string, string[]> = {
+    Finance: ['/dashboard/tests', '/dashboard/advisory-requests', '/dashboard/achievements', '/dashboard/id-cards'],
+    Instructor: ['/dashboard/welcome-kits', '/dashboard/id-cards'],
+    Staff: ['/dashboard/tests'],
+};
+
+/** Whether the page is hidden from this role (see ROLE_HIDDEN_ROUTES). */
+export function routeHiddenForRole(pathname: string, role: string | null | undefined): boolean {
+    if (!role) return false;
+    const path = pathname.replace(/\/+$/, '') || '/';
+    return (ROLE_HIDDEN_ROUTES[role] ?? []).some(p => path === p || path.startsWith(`${p}/`));
 }

@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
+import FieldError from '@/components/FieldError';
 import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus, CheckCircle2, Lock, RotateCcw, Pencil } from 'lucide-react';
-import { localToday } from '@/lib/installments';
+import { addMonths, localToday } from '@/lib/installments';
 import { api, useApi, formatDate } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
@@ -320,6 +321,8 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
         : category === 'tuition'
         ? TEST_TYPES
         : ['Assessment', 'Practical', 'Mid Term', 'Final', 'Showcase'];
+    // An edit keeps a type saved before the list changed, so the select does not silently switch it
+    if (initialTest?.testType && !typeOptions.includes(initialTest.testType)) typeOptions.unshift(initialTest.testType);
     const namePlaceholder = category === 'sports'
         ? 'e.g. Fitness Trial 2'
         : category === 'tuition'
@@ -339,6 +342,12 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
     const [maxMarks, setMaxMarks] = useState<Record<string, string>>({});
     const [initializedEdit, setInitializedEdit] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [fieldErrors, setFieldErrors] = useState<{ title?: string; testDate?: string; subjects?: string }>({});
+    // Same window as the API: one year back (to record a test already held) to one year ahead; a saved date stays allowed
+    const today = localToday();
+    const savedDate = initialTest?.testDate ? initialTest.testDate.slice(0, 10) : '';
+    const minDate = savedDate && savedDate < addMonths(today, -12) ? savedDate : addMonths(today, -12);
+    const maxDate = savedDate && savedDate > addMonths(today, 12) ? savedDate : addMonths(today, 12);
 
     useEffect(() => {
         if (!initialTest || initializedEdit || !courses || !batches) return;
@@ -396,16 +405,26 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
             setError('End time must be after the start time.');
             return;
         }
-        const chosen = Object.entries(maxMarks).filter(([, v]) => Number(v) > 0).map(([subjectId, v]) => ({ subjectId, maxMarks: Number(v) }));
-        if (chosen.length === 0) {
-            setError(`Please select at least one ${L.subjectLower} with maximum ${L.marks.toLowerCase()}.`);
-            return;
+        const title = form.title.trim();
+        const errs: typeof fieldErrors = {};
+        if (title.length < 2) errs.title = 'Title must be at least 2 characters.';
+        else if (title.length > 200) errs.title = 'Title must be 200 characters or fewer.';
+        if (form.testDate !== savedDate) {
+            if (!form.testDate) errs.testDate = 'Date is required.';
+            else if (form.testDate < addMonths(today, -12)) errs.testDate = 'Test date can be at most one year in the past.';
+            else if (form.testDate > addMonths(today, 12)) errs.testDate = 'Test date can be at most one year ahead.';
         }
+        const chosen = Object.entries(maxMarks).map(([subjectId, v]) => ({ subjectId, maxMarks: Number(v) }));
+        if (chosen.length === 0) errs.subjects = `Please select at least one ${L.subjectLower} with maximum ${L.marks.toLowerCase()}.`;
+        else if (chosen.some(c => !Number.isFinite(c.maxMarks) || c.maxMarks < 1 || c.maxMarks > 1000)) errs.subjects = `Maximum ${L.marks.toLowerCase()} must be between 1 and 1000.`;
+        else if (chosen.some(c => Math.round(c.maxMarks * 100) !== c.maxMarks * 100)) errs.subjects = `Maximum ${L.marks.toLowerCase()} can have at most 2 decimal places.`;
+        setFieldErrors(errs);
+        if (Object.keys(errs).length > 0) return;
         try {
             if (initialTest) {
-                await api('/tests', { method: 'PUT', body: JSON.stringify({ testId: initialTest.testId, ...form, subjects: chosen }) });
+                await api('/tests', { method: 'PUT', body: JSON.stringify({ testId: initialTest.testId, ...form, title, subjects: chosen }) });
             } else {
-                await api('/tests', { method: 'POST', body: JSON.stringify({ ...form, subjects: chosen }) });
+                await api('/tests', { method: 'POST', body: JSON.stringify({ ...form, title, subjects: chosen }) });
             }
             onScheduled();
         } catch (err) {
@@ -469,7 +488,9 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
                     <div>
                         <label className="cs-label">{L.exam} Name</label>
-                        <input className="cs-input" required placeholder={namePlaceholder} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                        <input className="cs-input" required maxLength={200} placeholder={namePlaceholder} value={form.title} aria-invalid={!!fieldErrors.title}
+                            onChange={e => { setForm({ ...form, title: e.target.value }); setFieldErrors(f => ({ ...f, title: undefined })); }} />
+                        <FieldError message={fieldErrors.title} />
                     </div>
                     <div>
                         <label className="cs-label">Type</label>
@@ -479,7 +500,9 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
                     </div>
                     <div>
                         <label className="cs-label">Date</label>
-                        <input className="cs-input" type="date" required value={form.testDate} onChange={e => setForm({ ...form, testDate: e.target.value })} />
+                        <input className="cs-input" type="date" required min={minDate} max={maxDate} value={form.testDate} aria-invalid={!!fieldErrors.testDate}
+                            onChange={e => { setForm({ ...form, testDate: e.target.value }); setFieldErrors(f => ({ ...f, testDate: undefined })); }} />
+                        <FieldError message={fieldErrors.testDate} />
                     </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
@@ -514,12 +537,13 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
                                         })} />
                                     <span style={{ flex: 1 }}>{s.name}</span>
                                     {s.subjectId in maxMarks && (
-                                        <input className="cs-input" type="number" min="1" style={{ width: '72px', padding: '4px 8px' }} aria-label={`Max ${L.marks.toLowerCase()} for ${s.name}`}
-                                            value={maxMarks[s.subjectId]} onChange={e => setMaxMarks(m => ({ ...m, [s.subjectId]: e.target.value }))} />
+                                        <input className="cs-input" type="number" min="1" max="1000" step="0.01" style={{ width: '72px', padding: '4px 8px' }} aria-label={`Max ${L.marks.toLowerCase()} for ${s.name}`}
+                                            value={maxMarks[s.subjectId]} onChange={e => { setMaxMarks(m => ({ ...m, [s.subjectId]: e.target.value })); setFieldErrors(f => ({ ...f, subjects: undefined })); }} />
                                     )}
                                 </label>
                             ))}
                         </div>
+                        <FieldError message={fieldErrors.subjects} />
                     </div>
                 )}
                 {error && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{error}</div>}

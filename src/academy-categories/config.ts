@@ -5,6 +5,8 @@ export interface SidebarItemConfig {
     icon: string;
     route: string;
     section: string;
+    /** Part of another page (e.g. Teams & Matches inside Tournaments): known to the app, not listed in the sidebar */
+    hidden?: boolean;
 }
 
 export interface SidebarGroupConfig {
@@ -135,11 +137,12 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                 label: 'SPORTS',
                 items: [
                     { label: 'Memberships', icon: 'ShieldCheck', route: '/dashboard/memberships', section: 'memberships' },
-                    { label: 'Teams & Matches', icon: 'Trophy', route: '/dashboard/teams-matches', section: 'teams-matches' },
+                    // Tournaments, teams and matches are one module (tabs on the Tournaments page)
+                    { label: 'Tournaments & Matches', icon: 'Award', route: '/dashboard/tournaments', section: 'tournaments' },
+                    { label: 'Teams & Matches', icon: 'Trophy', route: '/dashboard/teams-matches', section: 'teams-matches', hidden: true },
                     { label: 'Facility Booking', icon: 'MapPin', route: '/dashboard/facility-booking', section: 'facility-booking' },
                     { label: 'Attendance (QR)', icon: 'QrCode', route: '/dashboard/attendance', section: 'attendance' },
                     { label: 'Skill Assessments', icon: 'Star', route: '/dashboard/skill-assessments', section: 'skill-assessments' },
-                    { label: 'Tournaments', icon: 'Award', route: '/dashboard/tournaments', section: 'tournaments' },
                     { label: 'Equipment', icon: 'Package', route: '/dashboard/equipment', section: 'equipment' },
                 ],
             },
@@ -161,7 +164,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             chart2Title: 'Members by Sport',
             chart2Type: 'pie',
             list1Title: "Today's Training Sessions",
-            list2Title: 'Upcoming Matches & Fixtures',
+            list2Title: 'Upcoming Matches',
         },
         programFields: [
             { name: 'sport', label: 'Sport / Activity', type: 'select', options: ['Cricket', 'Football', 'Badminton', 'Tennis', 'Swimming', 'Yoga', 'Gym / CrossFit'], required: true },

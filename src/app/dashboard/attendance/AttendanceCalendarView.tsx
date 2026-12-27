@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Download, Search, Clock, History, CheckCircle2 } from 'lucide-react';
 import Modal from '@/components/Modal';
+import FieldError from '@/components/FieldError';
 import { localToday } from '@/lib/installments';
 import { api } from '@/lib/api';
 import {
@@ -78,6 +79,7 @@ export default function AttendanceCalendarView({
     const [editCheckOut, setEditCheckOut] = useState('');
     const [savingEdit, setSavingEdit] = useState(false);
     const [editError, setEditError] = useState<string | null>(null);
+    const [checkOutError, setCheckOutError] = useState<string | undefined>();
     const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
     const isIndividual = tab === 'student' ? Boolean(selectedStudentId) : Boolean(selectedStaffId);
@@ -123,6 +125,7 @@ export default function AttendanceCalendarView({
     useEffect(() => {
         if (!detailDate) return;
         setEditError(null);
+        setCheckOutError(undefined);
         if (tab === 'student' && individualStudent?.student) {
             const day = individualStudent.days.find(d => d.date === detailDate);
             const rec = day?.records?.[0];
@@ -146,6 +149,12 @@ export default function AttendanceCalendarView({
 
     const handleSaveDetail = async () => {
         if (!detailDate) return;
+        // Same rule as the server: a check-out must come after the check-in ("HH:MM" strings compare in time order)
+        if (tab === 'staff' && editCheckIn && editCheckOut && editCheckOut.slice(0, 5) <= editCheckIn.slice(0, 5)) {
+            setCheckOutError('Check-out time must be after check-in time.');
+            return;
+        }
+        setCheckOutError(undefined);
         setSavingEdit(true);
         setEditError(null);
         try {
@@ -158,7 +167,7 @@ export default function AttendanceCalendarView({
                         batchId,
                         sessionDate: detailDate,
                         subjectId: selectedSubjectId && selectedSubjectId !== 'all' ? selectedSubjectId : undefined,
-                        records: [{ studentId: individualStudent.student.studentId, status: editStatus, remarks: editRemarks || null }],
+                        records: [{ studentId: individualStudent.student.studentId, status: editStatus, remarks: editRemarks.trim() || null }],
                     }),
                 });
             } else if (tab === 'staff' && individualStaff?.staffMember) {
@@ -172,7 +181,7 @@ export default function AttendanceCalendarView({
                             status: editStatus,
                             checkInTime: editCheckIn || null,
                             checkOutTime: editCheckOut || null,
-                            remarks: editRemarks || null,
+                            remarks: editRemarks.trim() || null,
                         }],
                     }),
                 });
@@ -441,10 +450,10 @@ export default function AttendanceCalendarView({
                         alignItems: 'center',
                         flexWrap: 'wrap',
                         gap: '10px',
-                        padding: '8px',
-                        marginBottom: '12px',
+                        padding: '10px 14px',
+                        marginBottom: '14px',
                         borderRadius: '10px',
-                        background: 'var(--cs-surface-2)',
+                        background: '#F8FAFC',
                         border: '1px solid var(--cs-border)',
                         fontSize: '11.5px',
                     }}
@@ -470,233 +479,57 @@ export default function AttendanceCalendarView({
                 {loading ? (
                     <div style={{ padding: '48px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>Loading monthly calendar…</div>
                 ) : (
+                    // Same calendar as My Attendance: a card per day, tinted by its status, with a gap between days
                     <div style={{ overflowX: 'auto' }}>
-                        <div
-                            style={{
-                                minWidth: '600px',
-                                border: 'none',
-                                borderRadius: '12px',
-                                overflow: 'visible',
-                                background: 'transparent',
-                            }}
-                        >
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px', background: 'transparent', marginBottom: '6px' }}>
+                        <div style={{ minWidth: '620px' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: '6px', marginBottom: '6px' }}>
                                 {WEEKDAYS.map((day, idx) => (
-                                    <div
-                                        key={day}
-                                        style={{
-                                            textAlign: 'center',
-                                            fontSize: '11px',
-                                            fontWeight: 700,
-                                            letterSpacing: '0.06em',
-                                            color: idx >= 5 ? 'var(--cs-text-muted)' : 'var(--cs-text-secondary)',
-                                            background: 'var(--cs-surface-2)',
-                                            border: '1px solid var(--cs-border-subtle)',
-                                            borderRadius: '9px',
-                                            padding: '8px 4px',
-                                            textTransform: 'uppercase',
-                                        }}
-                                    >
+                                    <div key={day} style={{ textAlign: 'center', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', padding: '4px 0', color: idx >= 5 ? '#94A3B8' : 'var(--cs-text-muted)' }}>
                                         {day.slice(0, 3)}
                                     </div>
                                 ))}
                             </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px', background: 'transparent' }}>
-                                {Array.from({ length: leadingBlanks }).map((_, i) => (
-                                    <div key={`blank-${i}`} aria-hidden="true" />
-                                ))}
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: '6px' }}>
+                                {Array.from({ length: leadingBlanks }).map((_, i) => <div key={`blank-${i}`} aria-hidden="true" />)}
 
                                 {!isIndividual &&
                                     groupDays.map(d => {
-                                        const isToday = d.date === today;
+                                        const marked = d.present + d.absent + d.late + d.halfDay + d.onLeave;
                                         return (
-                                            <button
-                                                key={d.date}
-                                                type="button"
-                                                onClick={() => onOpenDate(d.date)}
-                                                style={{
-                                                    minHeight: '68px',
-                                                    padding: '7px 8px',
-                                                    textAlign: 'left',
-                                                    cursor: 'pointer',
-                                                    display: 'flex',
-                                                    flexDirection: 'column',
-                                                    justifyContent: 'space-between',
-                                                    border: `1px solid ${isToday ? 'var(--cs-primary)' : 'var(--cs-border-subtle)'}`,
-                                                    borderRadius: '11px',
-                                                    boxShadow: isToday ? '0 0 0 2px color-mix(in srgb, var(--cs-primary) 14%, transparent)' : '0 1px 2px rgba(15, 23, 42, 0.03)',
-                                                    background: d.isScheduled ? 'var(--cs-surface)' : 'var(--cs-surface-2)',
-                                                }}
-                                            >
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                                                    <span
-                                                        style={{
-                                                            fontSize: '12px',
-                                                            fontWeight: 700,
-                                                            width: '22px',
-                                                            height: '22px',
-                                                            borderRadius: '50%',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'center',
-                                                            background: isToday ? 'var(--cs-primary)' : 'transparent',
-                                                            color: isToday ? '#FFFFFF' : d.isScheduled ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)',
-                                                        }}
-                                                    >
-                                                        {Number(d.date.slice(8))}
-                                                    </span>
-                                                    {!d.isScheduled && (
-                                                        <span style={{ fontSize: '9.5px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', padding: '2px 7px', borderRadius: '999px', fontWeight: 600 }}>
-                                                            Off
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '6px' }}>
-                                                    {d.present > 0 && <CountChip text={`${d.present}P`} status="present" />}
-                                                    {d.absent > 0 && <CountChip text={`${d.absent}A`} status="absent" />}
-                                                    {d.late > 0 && <CountChip text={`${d.late}L`} status="late" />}
-                                                    {d.onLeave > 0 && <CountChip text={`${d.onLeave}E`} status="excused" />}
-                                                    {d.present === 0 && d.absent === 0 && d.late === 0 && d.onLeave === 0 && d.isScheduled && d.date <= today && d.totalEligible > 0 && (
-                                                        <span style={{ fontSize: '10px', color: 'var(--cs-text-muted)', fontWeight: 600 }}>{d.notMarked} not marked</span>
-                                                    )}
-                                                </div>
-                                            </button>
+                                            <DayCell key={d.date} date={d.date} today={today} scheduled={d.isScheduled} onClick={() => onOpenDate(d.date)}
+                                                status={marked > 0 ? { label: `${d.present + d.late}/${d.totalEligible || marked} present`, color: '#334155', bg: '#FFFFFF', border: '#CBD5E1' } : null}
+                                                note={!d.isScheduled ? 'Off' : d.date > today ? '' : d.totalEligible > 0 && marked === 0 ? `${d.notMarked} not marked` : ''}>
+                                                {marked > 0 && (
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '4px' }}>
+                                                        {d.present > 0 && <CountChip text={`${d.present}P`} status="present" />}
+                                                        {d.late > 0 && <CountChip text={`${d.late}L`} status="late" />}
+                                                        {d.absent > 0 && <CountChip text={`${d.absent}A`} status="absent" />}
+                                                        {d.onLeave > 0 && <CountChip text={`${d.onLeave}E`} status="excused" />}
+                                                    </div>
+                                                )}
+                                            </DayCell>
                                         );
                                     })}
 
                                 {tab === 'student' && isIndividual &&
                                     (individualStudent?.days ?? []).map(d => {
-                                        const isToday = d.date === today;
                                         const rec = d.records[0];
-                                        const meta = rec ? STATUS_META[rec.status] : null;
                                         return (
-                                            <button
-                                                key={d.date}
-                                                type="button"
-                                                onClick={() => setDetailDate(d.date)}
-                                                style={{
-                                                    minHeight: '68px',
-                                                    padding: '7px 8px',
-                                                    textAlign: 'left',
-                                                    cursor: 'pointer',
-                                                    display: 'flex',
-                                                    flexDirection: 'column',
-                                                    justifyContent: 'space-between',
-                                                    border: `1px solid ${isToday ? 'var(--cs-primary)' : meta ? meta.border : 'var(--cs-border-subtle)'}`,
-                                                    borderRadius: '11px',
-                                                    boxShadow: isToday ? '0 0 0 2px color-mix(in srgb, var(--cs-primary) 14%, transparent)' : '0 1px 2px rgba(15, 23, 42, 0.03)',
-                                                    background: meta ? meta.bg : d.isScheduled ? 'var(--cs-surface)' : 'var(--cs-surface-2)',
-                                                }}
-                                            >
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                                                    <span
-                                                        style={{
-                                                            fontSize: '12px',
-                                                            fontWeight: 700,
-                                                            width: '22px',
-                                                            height: '22px',
-                                                            borderRadius: '50%',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'center',
-                                                            background: isToday ? 'var(--cs-primary)' : 'transparent',
-                                                            color: isToday ? '#FFFFFF' : d.isScheduled ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)',
-                                                        }}
-                                                    >
-                                                        {Number(d.date.slice(8))}
-                                                    </span>
-                                                    {meta ? (
-                                                        <span
-                                                            style={{
-                                                                fontSize: '10px',
-                                                                fontWeight: 700,
-                                                                color: meta.color,
-                                                                background: 'var(--cs-surface)',
-                                                                border: `1px solid ${meta.border}`,
-                                                                borderRadius: '999px',
-                                                                padding: '0 6px',
-                                                            }}
-                                                        >
-                                                            {meta.short}
-                                                        </span>
-                                                    ) : !d.isScheduled ? (
-                                                        <span style={{ fontSize: '9.5px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', padding: '2px 7px', borderRadius: '999px', fontWeight: 600 }}>
-                                                            Off
-                                                        </span>
-                                                    ) : null}
-                                                </div>
-                                                <div style={{ fontSize: '10.5px', fontWeight: 600, color: meta ? meta.color : 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                                    {meta ? meta.label : d.isScheduled ? (d.date <= today ? 'Not Marked' : 'Upcoming') : 'Non-working'}
-                                                </div>
-                                            </button>
+                                            <DayCell key={d.date} date={d.date} today={today} scheduled={d.isScheduled} onClick={() => setDetailDate(d.date)}
+                                                status={rec ? statusStyle(rec.status) : null}
+                                                note={!d.isScheduled ? 'Off' : d.date > today ? '' : 'Not marked'}
+                                                sub={rec && d.records.length > 1 ? `${d.records.length} sessions` : null} />
                                         );
                                     })}
 
                                 {tab === 'staff' && isIndividual &&
                                     (individualStaff?.days ?? []).map(d => {
-                                        const isToday = d.date === today;
                                         const rec = d.record;
-                                        const meta = rec ? STATUS_META[rec.status] : null;
                                         return (
-                                            <button
-                                                key={d.date}
-                                                type="button"
-                                                onClick={() => setDetailDate(d.date)}
-                                                style={{
-                                                    minHeight: '68px',
-                                                    padding: '7px 8px',
-                                                    textAlign: 'left',
-                                                    cursor: 'pointer',
-                                                    display: 'flex',
-                                                    flexDirection: 'column',
-                                                    justifyContent: 'space-between',
-                                                    border: `1px solid ${isToday ? 'var(--cs-primary)' : meta ? meta.border : 'var(--cs-border-subtle)'}`,
-                                                    borderRadius: '11px',
-                                                    boxShadow: isToday ? '0 0 0 2px color-mix(in srgb, var(--cs-primary) 14%, transparent)' : '0 1px 2px rgba(15, 23, 42, 0.03)',
-                                                    background: meta ? meta.bg : d.isScheduled ? 'var(--cs-surface)' : 'var(--cs-surface-2)',
-                                                }}
-                                            >
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                                                    <span
-                                                        style={{
-                                                            fontSize: '12px',
-                                                            fontWeight: 700,
-                                                            width: '22px',
-                                                            height: '22px',
-                                                            borderRadius: '50%',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            justifyContent: 'center',
-                                                            background: isToday ? 'var(--cs-primary)' : 'transparent',
-                                                            color: isToday ? '#FFFFFF' : d.isScheduled ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)',
-                                                        }}
-                                                    >
-                                                        {Number(d.date.slice(8))}
-                                                    </span>
-                                                    {meta ? (
-                                                        <span
-                                                            style={{
-                                                                fontSize: '10px',
-                                                                fontWeight: 700,
-                                                                color: meta.color,
-                                                                background: 'var(--cs-surface)',
-                                                                border: `1px solid ${meta.border}`,
-                                                                borderRadius: '999px',
-                                                                padding: '0 6px',
-                                                            }}
-                                                        >
-                                                            {meta.short}
-                                                        </span>
-                                                    ) : !d.isScheduled ? (
-                                                        <span style={{ fontSize: '9.5px', color: 'var(--cs-text-muted)', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', padding: '2px 7px', borderRadius: '999px', fontWeight: 600 }}>
-                                                            Off
-                                                        </span>
-                                                    ) : null}
-                                                </div>
-                                                <div style={{ fontSize: '10.5px', fontWeight: 600, color: meta ? meta.color : 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                                    {meta ? meta.label : d.isScheduled ? (d.date <= today ? 'Not Marked' : 'Upcoming') : 'Non-working'}
-                                                </div>
-                                            </button>
+                                            <DayCell key={d.date} date={d.date} today={today} scheduled={d.isScheduled} onClick={() => setDetailDate(d.date)}
+                                                status={rec ? statusStyle(rec.status) : null}
+                                                note={!d.isScheduled ? 'Off' : d.date > today ? '' : 'Not marked'}
+                                                sub={rec?.checkInTime ? clock12(rec.checkInTime) : null} />
                                         );
                                     })}
                             </div>
@@ -786,7 +619,7 @@ export default function AttendanceCalendarView({
                                         className="cs-input"
                                         disabled={!canMark}
                                         value={editCheckIn}
-                                        onChange={e => setEditCheckIn(e.target.value)}
+                                        onChange={e => { setEditCheckIn(e.target.value); setCheckOutError(undefined); }}
                                     />
                                 </div>
                                 <div>
@@ -796,8 +629,11 @@ export default function AttendanceCalendarView({
                                         className="cs-input"
                                         disabled={!canMark}
                                         value={editCheckOut}
-                                        onChange={e => setEditCheckOut(e.target.value)}
+                                        min={editCheckIn || undefined}
+                                        aria-invalid={!!checkOutError}
+                                        onChange={e => { setEditCheckOut(e.target.value); setCheckOutError(undefined); }}
                                     />
+                                    <FieldError message={checkOutError} />
                                 </div>
                             </div>
                         )}
@@ -808,6 +644,7 @@ export default function AttendanceCalendarView({
                                 className="cs-input"
                                 disabled={!canMark}
                                 placeholder="Optional remarks..."
+                                maxLength={250}
                                 value={editRemarks}
                                 onChange={e => setEditRemarks(e.target.value)}
                             />
@@ -880,5 +717,44 @@ function CountChip({ text, status }: { text: string; status: AttendanceStatus })
         <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 5px', borderRadius: '5px', background: meta.bg, color: meta.color, border: `1px solid ${meta.border}` }}>
             {text}
         </span>
+    );
+}
+
+/** Colours for a status, including staff statuses (half day, on leave) that the student palette does not have */
+const EXTRA_STATUS: Record<string, { label: string; color: string; bg: string; border: string }> = {
+    half_day: { label: 'Half day', color: '#7C3AED', bg: '#F5F3FF', border: '#DDD6FE' },
+    on_leave: { label: 'On leave', color: '#0369A1', bg: '#F0F9FF', border: '#BAE6FD' },
+};
+function statusStyle(status: string) {
+    const meta = (STATUS_META as Record<string, { label: string; color: string; bg: string; border: string } | undefined>)[status] ?? EXTRA_STATUS[status];
+    return meta ? { label: meta.label, color: meta.color, bg: meta.bg, border: meta.border } : { label: status, color: '#475569', bg: '#F1F5F9', border: '#E2E8F0' };
+}
+function clock12(t: string) {
+    const [h, m] = t.split(':').map(Number);
+    return Number.isFinite(h) ? `${((h + 11) % 12) + 1}:${String(m || 0).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}` : t;
+}
+
+/** One day of the monthly calendar (the My Attendance style): marked days are tinted, others dashed; today is outlined */
+function DayCell({ date, today, scheduled, status, note, sub, onClick, children }: {
+    date: string; today: string; scheduled: boolean;
+    status: { label: string; color: string; bg: string; border: string } | null;
+    note?: string; sub?: string | null; onClick: () => void; children?: React.ReactNode;
+}) {
+    const faded = date > today || !scheduled;
+    return (
+        <button type="button" onClick={onClick}
+            style={{
+                minHeight: '74px', padding: '8px', textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'stretch',
+                borderRadius: '10px', border: `1px ${status ? 'solid' : 'dashed'} ${status ? status.border : 'var(--cs-border)'}`,
+                background: status ? status.bg : '#FFFFFF', opacity: faded && !status ? 0.55 : 1,
+                outline: date === today ? '2px solid var(--cs-primary)' : 'none', outlineOffset: '1px',
+            }}>
+            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{Number(date.slice(8))}</span>
+            {status
+                ? <span style={{ marginTop: '4px', fontSize: '11px', fontWeight: 700, color: status.color }}>{status.label}</span>
+                : note ? <span style={{ marginTop: '4px', fontSize: '10.5px', fontWeight: 600, color: '#94A3B8' }}>{note}</span> : null}
+            {sub && <span style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)' }}>{sub}</span>}
+            {children}
+        </button>
     );
 }

@@ -7,6 +7,7 @@ import { useAcademyCategory } from '../CategoryContext';
 import { useWorkspace } from '@/lib/workspace';
 import { useSession } from '@/lib/session';
 import Memberships from '../modules/Memberships';
+import TournamentsHub from '../modules/tournaments/TournamentsHub';
 import TeamsMatches from '../modules/TeamsMatches';
 import Facilities from '../modules/Facilities';
 import Events, { type EventKind } from '../modules/Events';
@@ -100,6 +101,8 @@ const INVENTORY_SECTIONS: Record<string, InventoryKind> = {
 };
 
 function SectionBody({ section, label }: { section: string; label: string }) {
+    // Tournament Management: list → details page with matches, entries, teams, schedule, results, expenses and reports
+    if (section === 'tournaments') return <TournamentsHub />;
     if (section === 'memberships') return <Memberships />;
     if (section === 'teams-matches') return <TeamsMatches />;
     if (section === 'facility-booking') return <Facilities />;

@@ -116,16 +116,21 @@ export function StaffAccessFields({
         );
     }, [branchCourses, courseSearch]);
 
-    const displayedBatches = useMemo(() => {
-        const q = batchSearch.trim().toLowerCase();
-        if (!q) return branchBatches;
-        return branchBatches.filter(b =>
-            b.name.toLowerCase().includes(q) || (b.courseTitle && b.courseTitle.toLowerCase().includes(q))
-        );
-    }, [branchBatches, batchSearch]);
-
     const selectedCourseIds = value?.courseIds || [];
     const selectedBatchIds = value?.batchIds || [];
+
+    const eligibleBatches = useMemo(() => {
+        if (selectedCourseIds.length === 0) return branchBatches;
+        return branchBatches.filter(b => b.courseId && selectedCourseIds.includes(b.courseId));
+    }, [branchBatches, selectedCourseIds]);
+
+    const displayedBatches = useMemo(() => {
+        const q = batchSearch.trim().toLowerCase();
+        if (!q) return eligibleBatches;
+        return eligibleBatches.filter(b =>
+            b.name.toLowerCase().includes(q) || (b.courseTitle && b.courseTitle.toLowerCase().includes(q))
+        );
+    }, [eligibleBatches, batchSearch]);
 
     // Course actions
     const toggleCourse = (courseId: string) => {
@@ -377,7 +382,7 @@ export function StaffAccessFields({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>{L.batches}</span>
                         <span style={{ fontSize: '11px', color: selectedBatchIds.length > 0 ? '#10B981' : 'var(--cs-text-muted)', fontWeight: 600 }}>
-                            ({selectedBatchIds.length} of {branchBatches.length} selected)
+                            ({selectedBatchIds.length} of {eligibleBatches.length} selected)
                         </span>
                     </div>
 
@@ -406,7 +411,7 @@ export function StaffAccessFields({
                 </div>
 
                 {/* Batch search input if batches > 4 */}
-                {branchBatches.length > 4 && (
+                {eligibleBatches.length > 4 && (
                     <div style={{ position: 'relative' }}>
                         <Search size={13} style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)', color: 'var(--cs-text-muted)' }} />
                         <input
@@ -429,7 +434,7 @@ export function StaffAccessFields({
                 )}
 
                 {/* Batches multi-select list or empty notice */}
-                {branchBatches.length === 0 ? (
+                {eligibleBatches.length === 0 ? (
                     <div style={{
                         padding: '12px 14px',
                         borderRadius: '8px',
@@ -440,7 +445,9 @@ export function StaffAccessFields({
                         color: 'var(--cs-text-muted)'
                     }}>
                         <Layers size={16} style={{ margin: '0 auto 4px', color: '#6C63FF', opacity: 0.8 }} />
-                        <div style={{ fontWeight: 600, color: 'var(--cs-text-secondary)' }}>No {L.batchesLower} created under this branch yet.</div>
+                        <div style={{ fontWeight: 600, color: 'var(--cs-text-secondary)' }}>
+                            {selectedCourseIds.length > 0 ? `No ${L.batchesLower} found for the selected ${L.coursesLower}.` : `No ${L.batchesLower} created under this branch yet.`}
+                        </div>
                         <div style={{ fontSize: '11px', marginTop: '2px', color: 'var(--cs-text-muted)' }}>
                             Selected {L.coursesLower} will be saved for this user. When new {L.batchesLower} are scheduled, they will be assignable directly.
                         </div>
@@ -450,60 +457,140 @@ export function StaffAccessFields({
                         role="group"
                         aria-label={L.batches}
                         style={{
-                            maxHeight: '160px',
+                            maxHeight: '220px',
                             overflowY: 'auto',
                             border: '1px solid var(--cs-border)',
                             borderRadius: '8px',
                             padding: '8px',
                             background: 'var(--cs-surface)',
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-                            gap: '6px'
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '10px'
                         }}
                     >
                         {displayedBatches.length === 0 ? (
-                            <div style={{ gridColumn: '1 / -1', padding: '12px', textAlign: 'center', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
+                            <div style={{ padding: '12px', textAlign: 'center', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
                                 No batches match &quot;{batchSearch}&quot;.
                             </div>
-                        ) : (
-                            displayedBatches.map(b => {
-                                const isChecked = selectedBatchIds.includes(b.batchId);
-                                return (
-                                    <div
-                                        key={b.batchId}
-                                        onClick={() => toggleBatch(b.batchId)}
-                                        style={{
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '8px',
-                                            padding: '7px 10px',
-                                            borderRadius: '6px',
-                                            cursor: 'pointer',
-                                            border: `1px solid ${isChecked ? '#10B981' : 'var(--cs-border)'}`,
-                                            background: isChecked ? 'rgba(16, 185, 129, 0.08)' : 'var(--cs-surface-2)',
-                                            transition: 'all 0.15s ease'
-                                        }}
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            checked={isChecked}
-                                            onChange={() => {}}
-                                            style={{ cursor: 'pointer', accentColor: '#10B981' }}
-                                        />
-                                        <div style={{ flex: 1, minWidth: 0 }}>
-                                            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                {b.name}
-                                            </div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px', fontSize: '10.5px', color: 'var(--cs-text-muted)' }}>
-                                                {b.courseTitle && <span style={{ color: '#6C63FF' }}>{b.courseTitle}</span>}
-                                                {!branchId && b.branchName && <span>· {b.branchName}</span>}
-                                                {b.room && <span>· {L.classroom}: {b.room}</span>}
-                                            </div>
+                        ) : (() => {
+                            const groups: Array<{ courseId: string; code?: string | null; title: string; items: typeof displayedBatches }> = [];
+                            if (selectedCourseIds.length > 0) {
+                                for (const cid of selectedCourseIds) {
+                                    const c = branchCourses.find(x => x.courseId === cid) ?? allCourses?.find(x => x.courseId === cid);
+                                    const items = displayedBatches.filter(b => b.courseId === cid);
+                                    if (batchSearch.trim() && items.length === 0) continue;
+                                    groups.push({
+                                        courseId: cid,
+                                        code: c?.code,
+                                        title: c?.title ?? items[0]?.courseTitle ?? L.course,
+                                        items,
+                                    });
+                                }
+                            } else {
+                                const byCourse = new Map<string, typeof displayedBatches>();
+                                for (const b of displayedBatches) {
+                                    const key = b.courseId || '__other__';
+                                    const list = byCourse.get(key) ?? [];
+                                    list.push(b);
+                                    byCourse.set(key, list);
+                                }
+                                for (const [cid, items] of byCourse.entries()) {
+                                    const c = branchCourses.find(x => x.courseId === cid) ?? allCourses?.find(x => x.courseId === cid);
+                                    groups.push({
+                                        courseId: cid,
+                                        code: c?.code,
+                                        title: c?.title ?? items[0]?.courseTitle ?? `Other ${L.batches}`,
+                                        items,
+                                    });
+                                }
+                            }
+
+                            return groups.map(group => (
+                                <div key={group.courseId} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '8px',
+                                        padding: '4px 8px',
+                                        borderRadius: '6px',
+                                        background: 'rgba(108, 99, 255, 0.06)',
+                                        border: '1px solid rgba(108, 99, 255, 0.16)',
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                                            {group.code && (
+                                                <span style={{
+                                                    fontSize: '10px',
+                                                    fontWeight: 700,
+                                                    background: '#6C63FF',
+                                                    color: '#FFFFFF',
+                                                    padding: '1px 5px',
+                                                    borderRadius: '4px',
+                                                    flexShrink: 0,
+                                                }}>
+                                                    {group.code}
+                                                </span>
+                                            )}
+                                            <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                {group.title}
+                                            </span>
                                         </div>
+                                        <span style={{ fontSize: '10.5px', fontWeight: 600, color: 'var(--cs-text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                                            {group.items.length} {group.items.length === 1 ? L.batchLower : L.batchesLower}
+                                        </span>
                                     </div>
-                                );
-                            })
-                        )}
+
+                                    {group.items.length === 0 ? (
+                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', fontStyle: 'italic', padding: '2px 8px' }}>
+                                            No {L.batchesLower} scheduled for this {L.courseLower} yet.
+                                        </div>
+                                    ) : (
+                                        <div style={{
+                                            display: 'grid',
+                                            gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                                            gap: '6px',
+                                        }}>
+                                            {group.items.map(b => {
+                                                const isChecked = selectedBatchIds.includes(b.batchId);
+                                                return (
+                                                    <div
+                                                        key={b.batchId}
+                                                        onClick={() => toggleBatch(b.batchId)}
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            gap: '8px',
+                                                            padding: '7px 10px',
+                                                            borderRadius: '6px',
+                                                            cursor: 'pointer',
+                                                            border: `1px solid ${isChecked ? '#10B981' : 'var(--cs-border)'}`,
+                                                            background: isChecked ? 'rgba(16, 185, 129, 0.08)' : 'var(--cs-surface-2)',
+                                                            transition: 'all 0.15s ease'
+                                                        }}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={isChecked}
+                                                            onChange={() => {}}
+                                                            style={{ cursor: 'pointer', accentColor: '#10B981' }}
+                                                        />
+                                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                                            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                                {b.name}
+                                                            </div>
+                                                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px 8px', marginTop: '2px', fontSize: '10.5px', color: 'var(--cs-text-muted)' }}>
+                                                                {!branchId && b.branchName && <span style={{ whiteSpace: 'nowrap' }}>{b.branchName}</span>}
+                                                                {b.room && <span style={{ whiteSpace: 'nowrap' }}>· {L.classroom}: {b.room}</span>}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            ));
+                        })()}
                     </div>
                 )}
             </div>

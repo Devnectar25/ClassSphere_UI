@@ -313,7 +313,7 @@ interface CoreTermSpec {
     boardOptions: string[];
 }
 
-const AGE_GROUPS = ['Under 6', '6–8', '9–12', '13–16', '17+', 'Adults'];
+const AGE_GROUPS = ['Under 6', '6–8', '9–12', '13–16', '17–18', 'Adults (19+)', 'All Ages'];
 
 function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
     const courseLower = spec.course.toLowerCase();

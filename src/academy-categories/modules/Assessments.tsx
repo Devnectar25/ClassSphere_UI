@@ -1,14 +1,17 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus, Pencil, Trash2, Search, X } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, X, History } from 'lucide-react';
 import Modal from '@/components/Modal';
+import SelectMenu from '@/components/SelectMenu';
 import { useApi, formatDate } from '@/lib/api';
+import { useSession } from '@/lib/session';
+import { useWorkspace } from '@/lib/workspace';
 import { confirmDialog, successDialog } from '@/lib/dialogs';
 import { useAcademyCategory } from '../CategoryContext';
 import {
     Empty, Field, FormError, LoadError, Loading, ModalActions, Pill, PrimaryButton, Tabs,
-    check, firstError, localDate, studentName, useActiveStudents, useCan, useSubmit,
+    StudentPicker, check, firstError, localDate, useCan, useSubmit, useOpenBatches,
 } from './shared';
 
 export type AssessmentKind = 'skill' | 'belt-grading' | 'grade-exam' | 'practice' | 'video' | 'portfolio';
@@ -17,6 +20,8 @@ interface Assessment {
     assessmentId: string; kind: AssessmentKind; studentId: string; studentName: string; enrollmentNumber: string; title: string;
     assessedOn: string; assessorName: string | null; scores: Array<{ skill: string; score: number }>; overallScore: number | null;
     currentLevel: string | null; targetLevel: string | null; result: Result; remarks: string | null;
+    /** For the filters: home branch, current batches, and every branch the student trains in */
+    branchId?: string | null; batchIds?: string[]; branchIds?: string[];
 }
 
 const LABEL: Record<AssessmentKind, string> = {
@@ -29,6 +34,7 @@ const SUGGESTED: Partial<Record<AssessmentKind, string[]>> = {
     'grade-exam': ['Theory', 'Practical', 'Expression'],
 };
 const RESULT_TONE: Record<Result, 'green' | 'red' | 'blue' | 'slate'> = { pass: 'green', fail: 'red', reviewed: 'blue', pending: 'slate' };
+const PAGE_SIZE = 5;
 
 export default function Assessments({ kind }: { kind: AssessmentKind }) {
     const { t } = useAcademyCategory();
@@ -37,14 +43,34 @@ export default function Assessments({ kind }: { kind: AssessmentKind }) {
     const { data, error, reload } = useApi<Assessment[]>(`/assessments?kind=${kind}`);
     const [filter, setFilter] = useState<'all' | Result>('all');
     const [search, setSearch] = useState('');
+    const [where, setWhere] = useState({ branchId: '', batchId: '', studentId: '' });
+    const session = useSession();
+    const { workspace } = useWorkspace();
+    const branches = (workspace?.branches ?? []).filter(b => b.isActive !== false);
+    const showBranch = !session?.session?.branchId && branches.length > 1;
+    const batches = useOpenBatches(where.branchId || null);
+    const [page, setPage] = useState(1);
     const [editing, setEditing] = useState<Assessment | 'new' | null>(null);
+    const [historyOf, setHistoryOf] = useState<Assessment | null>(null);
     const action = useSubmit();
 
     if (error) return <LoadError error={`Could not load ${label.toLowerCase()}s: ${error}`} />;
     if (!data) return <Loading />;
 
-    const rows = data.filter(a => filter === 'all' || a.result === filter)
-        .filter(a => !search.trim() || `${a.studentName} ${a.title}`.toLowerCase().includes(search.trim().toLowerCase()));
+    const inPlace = (a: Assessment) => (!where.branchId || (a.branchIds ?? [a.branchId]).includes(where.branchId))
+        && (!where.batchId || (a.batchIds ?? []).includes(where.batchId));
+    const placed = data.filter(inPlace);
+    const studentOptions = [...new Map(placed.map(a => [a.studentId, `${a.studentName} (${a.enrollmentNumber})`])).entries()]
+        .sort((x, y) => x[1].localeCompare(y[1])).map(([value, label]) => ({ value, label }));
+    const narrowed = placed.filter(a => !where.studentId || a.studentId === where.studentId);
+    const filtered = where.branchId || where.batchId || where.studentId;
+    const setPlace = (next: Partial<typeof where>) => { setWhere(w => ({ ...w, ...next })); setPage(1); };
+    const rows = narrowed.filter(a => filter === 'all' || a.result === filter)
+        .filter(a => !search.trim() || `${a.studentName} ${a.enrollmentNumber} ${a.title}`.toLowerCase().includes(search.trim().toLowerCase()));
+    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    const currentPage = Math.min(page, totalPages);
+    const startIdx = (currentPage - 1) * PAGE_SIZE;
+    const pagedRows = rows.slice(startIdx, startIdx + PAGE_SIZE);
     const remove = async (a: Assessment) => {
         if (!(await confirmDialog(`Delete "${a.title}" for ${a.studentName}?`, 'This cannot be undone.', 'Delete', { icon: 'warning' }))) return;
         if (await action.run(`/assessments?assessmentId=${a.assessmentId}`, 'DELETE')) {
@@ -55,21 +81,50 @@ export default function Assessments({ kind }: { kind: AssessmentKind }) {
 
     return (
         <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <Tabs value={filter} onChange={setFilter} options={[
-                    { id: 'all', label: 'All', count: data.length },
-                    { id: 'pending', label: 'Pending', count: data.filter(a => a.result === 'pending').length },
-                    { id: 'pass', label: 'Passed', count: data.filter(a => a.result === 'pass').length },
-                    { id: 'fail', label: 'Needs work', count: data.filter(a => a.result === 'fail').length },
-                    { id: 'reviewed', label: 'Reviewed', count: data.filter(a => a.result === 'reviewed').length },
-                ]} />
-                <div className="flex items-center gap-2">
-                    <div className="relative w-52">
-                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                        <input className="cs-input pl-8 text-xs" placeholder={`Search ${t('studentPlural').toLowerCase()}…`} value={search} onChange={e => setSearch(e.target.value)} />
+            {data.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        {showBranch && (
+                            <div className="w-48">
+                                <SelectMenu label="Branch" placeholder="All branches" value={where.branchId} options={branches.map(b => ({ value: b.branchId, label: b.name }))}
+                                    onChange={branchId => setPlace({ branchId, batchId: '', studentId: '' })} />
+                            </div>
+                        )}
+                        <div className="w-56">
+                            <SelectMenu label="Batch" placeholder={batches && batches.length === 0 ? 'No open batches' : 'All batches'} value={where.batchId}
+                                options={(batches ?? []).map(b => ({ value: b.batchId, label: b.courseTitle ? `${b.name} · ${b.courseTitle.trim()}` : b.name }))}
+                                onChange={batchId => setPlace({ batchId, studentId: '' })} />
+                        </div>
+                        <div className="w-60">
+                            <SelectMenu label={t('student')} placeholder={`All ${t('studentPlural').toLowerCase()}`} value={where.studentId} options={studentOptions}
+                                onChange={studentId => setPlace({ studentId })} />
+                        </div>
+                        {filtered && (
+                            <button type="button" className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer" onClick={() => setPlace({ branchId: '', batchId: '', studentId: '' })}>
+                                Clear filters
+                            </button>
+                        )}
                     </div>
-                    {canWrite && <PrimaryButton onClick={() => setEditing('new')}><Plus size={14} /> New {label}</PrimaryButton>}
+                    <div className="flex flex-1 items-center justify-end gap-2.5 min-w-[240px]">
+                        <div className="relative flex-1 min-w-[180px]">
+                            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input className="cs-input pl-8 text-xs w-full" placeholder={`Search ${t('studentPlural').toLowerCase()}…`} value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} />
+                        </div>
+                        {canWrite && <PrimaryButton onClick={() => setEditing('new')}><Plus size={14} /> New {label}</PrimaryButton>}
+                    </div>
                 </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <Tabs value={filter} onChange={v => { setFilter(v); setPage(1); }} options={[
+                    { id: 'all', label: 'All', count: narrowed.length },
+                    { id: 'pending', label: 'Pending', count: narrowed.filter(a => a.result === 'pending').length },
+                    { id: 'pass', label: 'Passed', count: narrowed.filter(a => a.result === 'pass').length },
+                    { id: 'fail', label: 'Needs work', count: narrowed.filter(a => a.result === 'fail').length },
+                    { id: 'reviewed', label: 'Reviewed', count: narrowed.filter(a => a.result === 'reviewed').length },
+                ]} />
+                {data.length === 0 && canWrite && (
+                    <PrimaryButton onClick={() => setEditing('new')}><Plus size={14} /> New {label}</PrimaryButton>
+                )}
             </div>
             <FormError error={action.error} />
 
@@ -79,11 +134,13 @@ export default function Assessments({ kind }: { kind: AssessmentKind }) {
                 <div className="cs-card px-4 py-10 text-center text-sm text-slate-500">Nothing matches this filter.</div>
             ) : (
                 <div className="space-y-3">
-                    {rows.map(a => (
-                        <div key={a.assessmentId} className="cs-card p-4 flex flex-wrap items-start justify-between gap-4">
+                    {pagedRows.map(a => (
+                        <div key={a.assessmentId} data-focus-id={a.assessmentId} className="cs-card p-4 flex flex-wrap items-start justify-between gap-4">
                             <div className="min-w-0 space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-bold text-slate-900">{a.studentName}</span>
+                                    <button type="button" className="inline-flex items-center gap-1 font-bold text-slate-900 hover:text-indigo-600" onClick={() => setHistoryOf(a)} title={`All ${label.toLowerCase()}s of ${a.studentName}`}>
+                                        {a.studentName} <History size={12} className="text-slate-400" />
+                                    </button>
                                     <span className="text-xs text-slate-500">{a.title} · {formatDate(a.assessedOn)}{a.assessorName ? ` · by ${a.assessorName}` : ''}</span>
                                 </div>
                                 {(a.currentLevel || a.targetLevel) && (
@@ -110,17 +167,85 @@ export default function Assessments({ kind }: { kind: AssessmentKind }) {
                             </div>
                         </div>
                     ))}
+                    <div className="cs-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs text-slate-600">
+                        <span>
+                            Showing <strong className="text-slate-900">{startIdx + 1}</strong>–<strong className="text-slate-900">{Math.min(startIdx + PAGE_SIZE, rows.length)}</strong> of <strong className="text-slate-900">{rows.length}</strong> records
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                disabled={currentPage <= 1}
+                                onClick={() => setPage(p => Math.max(1, p - 1))}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                Previous
+                            </button>
+                            {Array.from({ length: totalPages }, (_, i) => i + 1).map(n => (
+                                <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() => setPage(n)}
+                                    className={`min-w-[30px] rounded-lg px-2 py-1.5 font-semibold transition-colors ${n === currentPage ? 'bg-indigo-600 text-white' : 'border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                                >
+                                    {n}
+                                </button>
+                            ))}
+                            <button
+                                type="button"
+                                disabled={currentPage >= totalPages}
+                                onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                Next
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
+            {historyOf && <HistoryModal student={historyOf} rows={data.filter(a => a.studentId === historyOf.studentId)} label={label} onClose={() => setHistoryOf(null)} />}
             {editing && <AssessmentModal kind={kind} assessment={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
         </div>
+    );
+}
+
+/** One student's assessments, newest first, with the change in overall score since the one before. */
+function HistoryModal({ student, rows, label, onClose }: { student: Assessment; rows: Assessment[]; label: string; onClose: () => void }) {
+    const list = [...rows].sort((x, y) => y.assessedOn.localeCompare(x.assessedOn));
+    return (
+        <Modal title={`${label} history`} onClose={onClose} maxWidth="560px">
+            <p className="text-xs text-slate-600 mb-3">{student.studentName} ({student.enrollmentNumber}) · {list.length} {label.toLowerCase()}{list.length === 1 ? '' : 's'}</p>
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                {list.map((a, i) => {
+                    const previous = list.slice(i + 1).find(x => x.overallScore !== null);
+                    const change = a.overallScore !== null && previous ? Math.round((Number(a.overallScore) - Number(previous.overallScore)) * 10) / 10 : 0;
+                    return (
+                        <div key={a.assessmentId} className="flex items-start justify-between gap-3 px-3 py-2.5 text-xs">
+                            <div className="min-w-0">
+                                <div className="font-bold text-slate-900 break-words">{a.title}</div>
+                                <div className="text-slate-500">{formatDate(a.assessedOn)}{a.assessorName ? ` · by ${a.assessorName}` : ''}</div>
+                                {a.scores.length > 0 && <div className="mt-0.5 text-slate-500">{a.scores.map(s => `${s.skill} ${Number(s.score)}`).join(' · ')}</div>}
+                                {a.remarks && <div className="mt-0.5 text-slate-500 break-words">{a.remarks}</div>}
+                            </div>
+                            <div className="shrink-0 text-right space-y-1">
+                                {a.overallScore !== null && (
+                                    <div className="text-sm font-extrabold text-slate-900">
+                                        {Number(a.overallScore)}/10
+                                        {change !== 0 && <span className={`ml-1 text-[11px] ${change > 0 ? 'text-emerald-600' : 'text-red-600'}`}>{change > 0 ? '+' : ''}{change}</span>}
+                                    </div>
+                                )}
+                                <Pill tone={RESULT_TONE[a.result]}>{a.result === 'fail' ? 'Needs work' : a.result}</Pill>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+        </Modal>
     );
 }
 
 function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: AssessmentKind; assessment: Assessment | null; onClose: () => void; onSaved: () => void }) {
     const { t } = useAcademyCategory();
     const label = LABEL[kind];
-    const { students, loading } = useActiveStudents(!assessment);
     const submit = useSubmit();
     const [f, setF] = useState({
         studentId: assessment?.studentId ?? '', title: assessment?.title ?? '', assessedOn: assessment?.assessedOn ?? localDate(),
@@ -159,17 +284,9 @@ function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: Assessm
     return (
         <Modal title={assessment ? `Edit ${label}` : `New ${label}`} onClose={onClose} maxWidth="580px">
             <form className="space-y-3" onSubmit={save} noValidate>
-                <div className="grid grid-cols-2 gap-3">
-                    <Field label={t('student')} required>
-                        {assessment ? (
-                            <input className="cs-input" value={assessment.studentName} disabled />
-                        ) : (
-                            <select className="cs-input" value={f.studentId} onChange={set('studentId')} disabled={loading}>
-                                <option value="">{loading ? 'Loading…' : `Select ${t('student').toLowerCase()}`}</option>
-                                {students.map(s => <option key={s.studentId} value={s.studentId}>{studentName(s)} ({s.enrollmentNumber})</option>)}
-                            </select>
-                        )}
-                    </Field>
+                {!assessment && <StudentPicker value={f.studentId} onChange={studentId => setF(v => ({ ...v, studentId }))} />}
+                <div className={assessment ? 'grid grid-cols-2 gap-3' : undefined}>
+                    {assessment && <Field label={t('student')} required><input className="cs-input" value={assessment.studentName} disabled /></Field>}
                     <Field label="Date" required><input type="date" className="cs-input" max={localDate()} value={f.assessedOn} onChange={set('assessedOn')} /></Field>
                 </div>
                 <Field label="Title" required>
@@ -200,9 +317,19 @@ function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: Assessm
                 </Field>
                 <div className="grid grid-cols-3 gap-3">
                     <Field label="Result">
-                        <select className="cs-input" value={f.result} onChange={set('result')}>
-                            <option value="pending">Pending</option><option value="pass">Pass</option><option value="fail">Needs work</option><option value="reviewed">Reviewed</option>
-                        </select>
+                        <SelectMenu
+                            label="Result"
+                            placeholder="Select result"
+                            required
+                            value={f.result}
+                            options={[
+                                { value: 'pending', label: 'Pending' },
+                                { value: 'pass', label: 'Pass' },
+                                { value: 'fail', label: 'Needs work' },
+                                { value: 'reviewed', label: 'Reviewed' },
+                            ]}
+                            onChange={result => setF(v => ({ ...v, result: result as Result }))}
+                        />
                     </Field>
                     <div className="col-span-2">
                         <Field label="Remarks"><input className="cs-input" maxLength={500} value={f.remarks} onChange={set('remarks')} /></Field>

@@ -1,6 +1,5 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import {
     Wallet, CalendarDays, TrendingUp, TrendingDown, Receipt, Plus, Search, Download, Pencil, Trash2, Loader2, Filter,
 } from 'lucide-react';
@@ -9,6 +8,7 @@ import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import Pagination from '@/components/Pagination';
+import SelectMenu from '@/components/SelectMenu';
 import FieldError from '@/components/FieldError';
 import { api, useApi, formatMoney, formatDate } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
@@ -121,7 +121,7 @@ function validateExpense(f: ExpenseForm, categories: string[], methods: string[]
     if (!categories.includes(f.category)) e.category = 'Choose a category.';
     const title = f.title.trim();
     if (title.length < 2 || title.length > 160) e.title = 'Description must be 2–160 characters.';
-    const amountText = f.amount.trim();
+    const amountText = f.amount.replace(/,/g, '').trim();
     const amount = Number(amountText);
     if (!amountText || !Number.isFinite(amount)) e.amount = 'Enter the amount.';
     else if (amount < 0.01 || amount > 99_999_999) e.amount = 'Amount must be between 0.01 and 99,999,999.';
@@ -172,7 +172,6 @@ export default function ExpensesPage() {
     const session = useSession();
     const { workspace, currency } = useWorkspace();
     const canWrite = can(session, 'expenses.write');
-    const canSeePayroll = can(session, 'payroll.read');
     const branchRestricted = Boolean(session?.session?.branchId);
     const branches = workspace?.branches ?? [];
 
@@ -251,7 +250,7 @@ export default function ExpensesPage() {
         setSaving(true);
         setFormError(null);
         const payload = {
-            category: form.category, title: form.title.trim(), amount: Number(form.amount), expenseDate: form.expenseDate,
+            category: form.category, title: form.title.trim(), amount: Number(form.amount.replace(/,/g, '').trim()), expenseDate: form.expenseDate,
             paymentMethod: form.paymentMethod, vendor: form.vendor.trim() || null, reference: form.reference.trim() || null,
             notes: form.notes.trim() || null, ...(branchRestricted ? {} : { branchId: form.branchId || null }),
         };
@@ -372,17 +371,20 @@ export default function ExpensesPage() {
                                     <input type="date" className="cs-input" aria-label="To" style={{ ...inputStyle, width: 150 }} value={customTo} onChange={e => { setCustomTo(e.target.value); setPage(1); }} />
                                 </>
                             )}
-                            <select className="cs-input" aria-label="Category" style={{ ...inputStyle, width: 170 }} value={category} onChange={e => { setCategory(e.target.value); setPage(1); }}>
-                                <option value="all">All categories</option>
-                                {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
+                            {/* Styled menus: they always open below the field (a native select may open upwards) */}
+                            <div style={{ width: 180 }}>
+                                <SelectMenu label="Category" placeholder="All categories" value={category === 'all' ? '' : category}
+                                    options={categories.map(c => ({ value: c, label: c }))}
+                                    onChange={v => { setCategory(v || 'all'); setPage(1); }} />
+                            </div>
                             {!branchRestricted && branches.length > 0 && (
-                                <select className="cs-input" aria-label="Branch" style={{ ...inputStyle, width: 180 }} value={branchId} onChange={e => { setBranchId(e.target.value); setPage(1); }}>
-                                    <option value="all">All branches</option>
-                                    {branches.map(b => <option key={b.branchId} value={b.branchId}>{b.name}</option>)}
-                                </select>
+                                <div style={{ width: 190 }}>
+                                    <SelectMenu label="Branch" placeholder="All branches" value={branchId === 'all' ? '' : branchId}
+                                        options={branches.map(b => ({ value: b.branchId, label: b.name }))}
+                                        onChange={v => { setBranchId(v || 'all'); setPage(1); }} />
+                                </div>
                             )}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '0 10px', height: 38, width: 230 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '0 10px', height: 38, flex: '1 1 280px', minWidth: 230 }}>
                                 <Search size={14} color="var(--cs-text-muted)" />
                                 <input className="cs-input" placeholder="Search description, paid to, reference" maxLength={80}
                                     style={{ background: 'none', border: 'none', padding: 0, boxShadow: 'none', fontSize: '13px', width: '100%' }}
@@ -460,7 +462,7 @@ export default function ExpensesPage() {
                                             </td></tr>
                                         )}
                                         {pageRows.map(e => (
-                                            <tr key={e.expenseId} style={e.isVoid ? { opacity: 0.55 } : undefined}>
+                                            <tr key={e.expenseId} data-focus-id={e.expenseId} style={e.isVoid ? { opacity: 0.55 } : undefined}>
                                                 <td style={{ whiteSpace: 'nowrap' }}>{formatDate(e.expenseDate)}</td>
                                                 <td>
                                                     <div style={{ fontWeight: 600, textDecoration: e.isVoid ? 'line-through' : undefined }}>{e.title}</div>
@@ -476,19 +478,17 @@ export default function ExpensesPage() {
                                                 {!branchRestricted && <td>{e.branchName ?? 'Academy-wide'}</td>}
                                                 <td style={{ textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{money(e.amount)}</td>
                                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                                    {e.source === 'payroll' ? (e.isVoid ? <span className="badge badge-danger">Void</span> : !canSeePayroll ? '—' :
-                                                            <Link href="/dashboard/salaries" style={{ fontSize: '12.5px', color: 'var(--cs-primary)', fontWeight: 600 }}>View in Staff Salaries</Link>
-                                                        ) : canWrite ? (
+                                                    {e.source === 'payroll' ? (e.isVoid ? <span className="badge badge-danger">Void</span> : '—') : canWrite ? (
                                                             <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
                                                                 {e.isVoid ? <span className="badge badge-danger">Void</span> : (
-                                                                    <button type="button" className="btn-ghost" title="Edit expense" onClick={() => openEdit(e)} disabled={voiding !== null}
-                                                                        style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                                                                        <Pencil size={13} /> Edit
+                                                                    <button type="button" className="btn-ghost" title="Edit expense" aria-label="Edit expense" onClick={() => openEdit(e)} disabled={voiding !== null}
+                                                                        style={{ width: 32, height: 32, padding: 0, color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                                        <Pencil size={15} />
                                                                     </button>
                                                                 )}
-                                                                <button type="button" className="btn-ghost" title="Delete expense" onClick={() => void deleteExpense(e)} disabled={voiding !== null}
-                                                                    style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                                                                    {voiding === e.expenseId ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />} Delete
+                                                                <button type="button" className="btn-ghost" title="Delete expense" aria-label="Delete expense" onClick={() => void deleteExpense(e)} disabled={voiding !== null}
+                                                                    style={{ width: 32, height: 32, padding: 0, color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                                    {voiding === e.expenseId ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
                                                                 </button>
                                                             </div>
                                                         ) : (e.isVoid ? <span className="badge badge-danger">Void</span> : '—')}
@@ -510,10 +510,10 @@ export default function ExpensesPage() {
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
                         <div>
                             <label className="cs-label">Category *</label>
-                            <select className="cs-input" value={form.category} style={invalidStyle(formErrors.category)} onChange={e => setField('category', e.target.value)}>
-                                <option value="">Choose…</option>
-                                {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
+                            <div style={invalidStyle(formErrors.category) ? { borderRadius: 10, boxShadow: '0 0 0 1px var(--cs-danger)' } : undefined}>
+                                <SelectMenu label="Category" placeholder="Choose…" required value={form.category}
+                                    options={categories.map(c => ({ value: c, label: c }))} onChange={v => setField('category', v)} />
+                            </div>
                             <FieldError message={formErrors.category} />
                         </div>
                         <div>

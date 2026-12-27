@@ -22,7 +22,7 @@ import {
     Search,
 } from 'lucide-react';
 import { api, useApi, initials } from '@/lib/api';
-import { confirmDialog, errorDialog } from '@/lib/dialogs';
+import { confirmDialog, errorDialog, successDialog } from '@/lib/dialogs';
 import { can, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 
@@ -34,9 +34,9 @@ import {
 } from './components/types';
 import DataTable from './components/DataTable';
 import EditGuardianModal from './components/EditGuardianModal';
+import GuardianPhotoField from './components/GuardianPhotoField';
+import { RELATIONSHIPS, emailProblem, fieldErrorStyle, mobileProblem, nameProblem, passwordProblem } from './components/guardianValidation';
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
-const NAME_REGEX = /^[a-zA-Z\s'-]+$/;
 
 const emptyParent = {
     firstName: '',
@@ -46,6 +46,7 @@ const emptyParent = {
     email: '',
     studentIds: [] as string[],
     createLogin: true,
+    photo: null as string | null,
 };
 
 export default function GuardiansPage() {
@@ -289,11 +290,18 @@ function GuardiansContent() {
         }
     };
 
-    // The API has no endpoint for these two yet: say so instead of reporting a change that did not happen
     const handleDisableLogin = async (g: UIGuardian) => {
         if (!(await confirmDialog('Disable portal login?', `${g.fullName} will no longer be able to sign in to the parent portal.`, 'Disable login', { icon: 'warning', cancelText: 'Keep it' }))) return;
-        await errorDialog(`Disabling a login isn't available yet, so nothing was changed. ${g.fullName} can still sign in.`, 'Login not disabled');
+        try {
+            await api('/guardians/portal-access', { method: 'POST', body: JSON.stringify({ guardianId: g.guardianId, action: 'disable' }) });
+            await successDialog('Portal login disabled', `${g.fullName} can no longer sign in to the parent portal. Use Send invite to switch it back on.`);
+            reload();
+        } catch (err) {
+            await errorDialog((err as Error).message, 'Login not disabled');
+        }
     };
+
+    // The API has no endpoint for removing a parent yet: say so instead of reporting a change that did not happen
 
     const handleRemoveParent = async (g: UIGuardian) => {
         if (!(await confirmDialog('Remove this parent?', `${g.fullName} will be removed from your academy.`, 'Remove parent', { icon: 'warning', cancelText: 'Keep it' }))) return;
@@ -453,9 +461,8 @@ function GuardiansContent() {
                                 padding: '0 12px',
                                 height: '38px',
                                 boxSizing: 'border-box',
-                                flex: '1 1 220px',
-                                maxWidth: '300px',
-                                minWidth: 0
+                                flex: '1 1 360px',
+                                minWidth: '240px'
                             }}>
                                 <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                                 <input
@@ -709,7 +716,7 @@ function GuardiansContent() {
                             onChange={e => setImportCsv(e.target.value)}
                             style={{ fontFamily: 'monospace', fontSize: '12px' }}
                         />
-                        {importError && <div style={{ fontSize: '12.5px', color: 'var(--cs-danger)' }}>{importError}</div>}
+                        {importError && <div style={{ fontSize: '12.5px', color: 'var(--cs-danger)', whiteSpace: 'pre-line', maxHeight: '160px', overflowY: 'auto' }}>{importError}</div>}
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                             <button type="button" className="btn-secondary" onClick={() => setImporting(false)} disabled={importBusy}>Cancel</button>
                             <button
@@ -719,29 +726,54 @@ function GuardiansContent() {
                                 onClick={async () => {
                                     setImportBusy(true);
                                     setImportError(null);
+                                    let createdCount = 0;
                                     try {
                                         const lines = importCsv.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
                                         const startIdx = lines[0]?.toLowerCase().includes('firstname') ? 1 : 0;
                                         const studentRes = await api<{ students: Array<{ studentId: string; enrollmentNumber: string }> }>('/students?limit=200');
                                         const byCode = new Map(studentRes.students.map(s => [String(s.enrollmentNumber || '').toUpperCase(), s.studentId]));
-                                        let createdCount = 0;
+                                        const knownEmails = new Set((rawGuardians ?? []).map(g => String(g.email || '').toLowerCase()));
+                                        const seenEmails = new Set<string>();
+                                        const rows: Array<{ firstName: string; lastName: string; relationship: string; phone: string; email: string; studentIds: string[] }> = [];
+                                        const problems: string[] = [];
+                                        if (lines.length <= startIdx) problems.push('Add at least one parent row.');
+                                        // Every row is checked before anything is saved, so a bad file never leaves half an import
                                         for (let i = startIdx; i < lines.length; i++) {
-                                            const [firstName, lastName, relationship, phone, email, studentCode] = lines[i].split(',').map(c => c.trim());
-                                            const sid = byCode.get(String(studentCode || '').toUpperCase());
-                                            if (!firstName || !lastName || !phone || !email || !sid) {
-                                                throw new Error(`Row ${i + 1}: missing required field or unknown student code "${studentCode || ''}".`);
-                                            }
-                                            await api('/guardians', {
-                                                method: 'POST',
-                                                body: JSON.stringify({ firstName, lastName, relationship: relationship || 'Parent', phone, email, studentIds: [sid], createLogin: false }),
-                                            });
+                                            const [firstName = '', lastName = '', relationship = '', phone = '', email = '', studentCode = ''] = lines[i].split(',').map(c => c.trim());
+                                            const sid = byCode.get(studentCode.toUpperCase());
+                                            const relation = relationship ? [...RELATIONSHIPS, 'Parent'].find(r => r.toLowerCase() === relationship.toLowerCase()) : 'Parent';
+                                            const lowerEmail = email.toLowerCase();
+                                            const rowProblems = [
+                                                nameProblem(firstName, 'First name'),
+                                                nameProblem(lastName, 'Last name'),
+                                                relation ? '' : `Relationship must be one of: ${RELATIONSHIPS.join(', ')}.`,
+                                                phone ? mobileProblem(phone) : 'Phone is required.',
+                                                emailProblem(email),
+                                                !emailProblem(email) && knownEmails.has(lowerEmail) ? 'A parent with this email already exists. Link the student to them instead.' : '',
+                                                !emailProblem(email) && seenEmails.has(lowerEmail) ? 'This email appears on an earlier row.' : '',
+                                                !studentCode ? 'Student code is required.' : !sid ? `Unknown student code "${studentCode}".` : '',
+                                            ].filter(Boolean);
+                                            seenEmails.add(lowerEmail);
+                                            if (rowProblems.length > 0) problems.push(`Row ${i + 1}: ${rowProblems.join(' ')}`);
+                                            else rows.push({ firstName, lastName, relationship: relation as string, phone, email: lowerEmail, studentIds: [sid as string] });
+                                        }
+                                        if (problems.length > 0) {
+                                            setImportError(`Nothing was imported. Fix these rows and try again:\n${problems.join('\n')}`);
+                                            return;
+                                        }
+                                        for (const row of rows) {
+                                            await api('/guardians', { method: 'POST', body: JSON.stringify({ ...row, createLogin: false }) });
                                             createdCount++;
                                         }
                                         setImporting(false);
                                         reload();
                                         setActionBanner({ type: 'success', text: `Imported ${createdCount} parent${createdCount === 1 ? '' : 's'} successfully.` });
                                     } catch (err) {
-                                        setImportError((err as Error).message);
+                                        // Rows already saved stay; say how far the import got
+                                        setImportError(createdCount > 0
+                                            ? `${createdCount} parent${createdCount === 1 ? ' was' : 's were'} imported, then the import stopped: ${(err as Error).message} Remove the imported rows before retrying.`
+                                            : (err as Error).message);
+                                        if (createdCount > 0) reload();
                                     } finally {
                                         setImportBusy(false);
                                     }
@@ -774,6 +806,7 @@ function AddParent({
     );
     const [filter, setFilter] = useState('');
     const [error, setError] = useState<string | null>(null);
+    const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
     const toggleStudent = (id: string) =>
         setForm(f => ({
@@ -785,23 +818,15 @@ function AddParent({
         e.preventDefault();
         setError(null);
 
-        if (form.firstName.trim().length < 2 || !NAME_REGEX.test(form.firstName.trim())) {
-            setError('First name must be at least 2 characters and contain only letters.');
-            return;
-        }
-        if (form.lastName.trim().length < 2 || !NAME_REGEX.test(form.lastName.trim())) {
-            setError('Last name must be at least 2 characters and contain only letters.');
-            return;
-        }
-        if (!EMAIL_REGEX.test(form.email.trim())) {
-            setError('Please enter a valid email address.');
-            return;
-        }
-        const phoneErr = validatePhoneNumber(form.phone, phoneCountry);
-        if (phoneErr) {
-            setError(phoneErr);
-            return;
-        }
+        const errors = Object.fromEntries(Object.entries({
+            firstName: nameProblem(form.firstName, 'First name'),
+            lastName: nameProblem(form.lastName, 'Last name'),
+            email: emailProblem(form.email),
+            phone: validatePhoneNumber(form.phone, phoneCountry, true),
+            studentIds: form.studentIds.length === 0 ? `Select at least one ${L.studentLower}.` : '',
+        }).filter(([, message]) => message));
+        setFieldErrors(errors);
+        if (Object.keys(errors).length > 0) return;
 
         const phoneDigits = form.phone.replace(/\D/g, '');
         const finalPhone = `${phoneCountry.dialCode} ${phoneDigits}`.trim();
@@ -817,6 +842,7 @@ function AddParent({
                     email: form.email.trim(),
                     studentIds: form.studentIds,
                     createLogin: form.createLogin,
+                    ...(form.photo ? { photo: form.photo } : {}),
                 }),
             });
             onCreated(res.credentials ? { name: `${form.firstName} ${form.lastName}`, ...res.credentials } : null);
@@ -833,6 +859,7 @@ function AddParent({
     return (
         <Modal title="Add Parent / Guardian" onClose={onClose} maxWidth="660px">
             <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <GuardianPhotoField value={form.photo} onChange={photo => setForm(f => ({ ...f, photo }))} name={`${form.firstName} ${form.lastName}`.trim()} />
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                     <div>
                         <label className="cs-label">First Name <span style={{ color: '#EF4444' }}>*</span></label>
@@ -840,9 +867,12 @@ function AddParent({
                             className="cs-input"
                             required
                             placeholder="First name"
+                            maxLength={100}
                             value={form.firstName}
                             onChange={e => setForm({ ...form, firstName: e.target.value })}
+                            style={fieldErrors.firstName ? { borderColor: '#EF4444' } : undefined}
                         />
+                        {fieldErrors.firstName && <div style={fieldErrorStyle}>{fieldErrors.firstName}</div>}
                     </div>
                     <div>
                         <label className="cs-label">Last Name <span style={{ color: '#EF4444' }}>*</span></label>
@@ -850,9 +880,12 @@ function AddParent({
                             className="cs-input"
                             required
                             placeholder="Last name"
+                            maxLength={100}
                             value={form.lastName}
                             onChange={e => setForm({ ...form, lastName: e.target.value })}
+                            style={fieldErrors.lastName ? { borderColor: '#EF4444' } : undefined}
                         />
+                        {fieldErrors.lastName && <div style={fieldErrorStyle}>{fieldErrors.lastName}</div>}
                     </div>
                     <div>
                         <label className="cs-label">Relationship <span style={{ color: '#EF4444' }}>*</span></label>
@@ -861,7 +894,7 @@ function AddParent({
                             value={form.relationship}
                             onChange={e => setForm({ ...form, relationship: e.target.value })}
                         >
-                            {['Mother', 'Father', 'Guardian', 'Grandparent', 'Other'].map(r => (
+                            {RELATIONSHIPS.map(r => (
                                 <option key={r} value={r}>
                                     {r}
                                 </option>
@@ -876,6 +909,8 @@ function AddParent({
                             onCountryChange={setPhoneCountry}
                             onChange={(val: string) => setForm({ ...form, phone: val })}
                             required={true}
+                            error={fieldErrors.phone}
+                            touched={Boolean(fieldErrors.phone)}
                         />
                     </div>
                 </div>
@@ -886,9 +921,12 @@ function AddParent({
                         type="email"
                         required
                         placeholder="parent@example.com"
+                        maxLength={254}
                         value={form.email}
                         onChange={e => setForm({ ...form, email: e.target.value })}
+                        style={fieldErrors.email ? { borderColor: '#EF4444' } : undefined}
                     />
+                    {fieldErrors.email && <div style={fieldErrorStyle}>{fieldErrors.email}</div>}
                 </div>
                 <div>
                     <label className="cs-label">Linked Children ({form.studentIds.length} selected) <span style={{ color: '#EF4444' }}>*</span></label>
@@ -940,6 +978,7 @@ function AddParent({
                             ))
                         )}
                     </div>
+                    {fieldErrors.studentIds && <div style={fieldErrorStyle}>{fieldErrors.studentIds}</div>}
                 </div>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
                     <input
@@ -982,14 +1021,14 @@ function ResetPasswordModal({
     const [useCustom, setUseCustom] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [passwordTouched, setPasswordTouched] = useState(false);
+    const customPasswordError = useCustom && (passwordTouched || customPassword) ? passwordProblem(customPassword) : '';
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setError(null);
-        if (useCustom && customPassword.length < 8) {
-            setError('Custom password must be at least 8 characters long.');
-            return;
-        }
+        setPasswordTouched(true);
+        if (useCustom && passwordProblem(customPassword)) return;
 
         setSaving(true);
         try {
@@ -997,9 +1036,7 @@ function ResetPasswordModal({
                 guardianId: guardian.guardianId,
                 reset: isReset,
             };
-            if (useCustom && customPassword.trim()) {
-                body.password = customPassword.trim();
-            }
+            if (useCustom) body.password = customPassword;
 
             const res = await api<{ credentials: { email: string; password: string | null; existingAccount?: boolean } }>('/guardians/portal-access', {
                 method: 'POST',
@@ -1098,17 +1135,20 @@ function ResetPasswordModal({
                     {useCustom && (
                         <div style={{ marginTop: '10px' }}>
                             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: 'var(--cs-text-secondary)' }}>
-                                New Password (min 8 characters)
+                                New Password (8–64 characters, with upper and lower case, a number and a symbol)
                             </label>
                             <input
                                 type="text"
                                 className="input-field"
                                 placeholder="Enter custom password (e.g. Parent@1234)"
+                                maxLength={64}
                                 value={customPassword}
                                 onChange={(e) => setCustomPassword(e.target.value)}
-                                style={{ width: '100%', boxSizing: 'border-box' }}
+                                onBlur={() => setPasswordTouched(true)}
+                                style={{ width: '100%', boxSizing: 'border-box', ...(customPasswordError ? { borderColor: '#EF4444' } : {}) }}
                                 autoFocus
                             />
+                            {customPasswordError && <div style={fieldErrorStyle}>{customPasswordError}</div>}
                         </div>
                     )}
                 </div>
