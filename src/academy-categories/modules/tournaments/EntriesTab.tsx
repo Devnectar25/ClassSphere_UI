@@ -77,8 +77,8 @@ export function EntriesTab({ t, onChanged }: { t: TournamentDetail; onChanged: (
                                 {canManage && open && <th className="w-8"><input type="checkbox" aria-label="Select all" checked={rows.length > 0 && rows.every(r => selected.has(r.studentId))} onChange={e => setSelected(e.target.checked ? new Set(rows.map(r => r.studentId)) : new Set())} /></th>}
                                 <th className="text-left">Entry ID</th><th className="text-left">Student</th><th className="text-left">Student ID</th><th className="text-left">Branch</th><th className="text-left">Sport</th>
                                 {t.tournamentType === 'team' && <th className="text-left">Team</th>}
-                                <th className="text-left">Registered</th><th className="text-center">Payment</th><th className="text-center">Status</th>
-                                {canManage && open && <th className="text-right">Actions</th>}
+                                <th className="text-left">Registered</th><th><div className="text-center">Payment</div></th><th><div className="text-center">Status</div></th>
+                                {canManage && open && <th><div className="text-right">Actions</div></th>}
                             </tr>
                         </thead>
                         <tbody>
