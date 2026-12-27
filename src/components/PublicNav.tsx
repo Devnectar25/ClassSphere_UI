@@ -8,7 +8,6 @@ export interface PublicNavLink { label: string; href: string }
 const DEFAULT_LINKS: PublicNavLink[] = [
     { label: 'Categories', href: '/#categories' },
     { label: 'Features', href: '/#features' },
-    { label: 'Pricing', href: '/pricing' },
 ];
 
 /**
@@ -49,7 +48,7 @@ export default function PublicNav({ links = DEFAULT_LINKS, activeHref }: { links
                         <button className="btn-ghost" style={{ fontSize: '13px', fontWeight: 600, color: '#4F46E5', cursor: 'pointer', padding: '6px 12px' }}>Sign In</button>
                     </Link>
                     <Link href="/register" className="cs-pubnav-trial" style={{ textDecoration: 'none' }}>
-                        <button className="btn-primary" style={{ fontSize: '13px', padding: '8px 16px', cursor: 'pointer', whiteSpace: 'nowrap' }}>Start Free Trial</button>
+                        <button className="btn-primary" style={{ fontSize: '13px', padding: '8px 16px', cursor: 'pointer', whiteSpace: 'nowrap' }}>Get Started</button>
                     </Link>
                     <button
                         type="button"
@@ -74,7 +73,7 @@ export default function PublicNav({ links = DEFAULT_LINKS, activeHref }: { links
                             <button className="btn-secondary" style={{ width: '100%', justifyContent: 'center', height: '44px' }}>Sign In</button>
                         </Link>
                         <Link href="/register" onClick={() => setOpen(false)} style={{ textDecoration: 'none', flex: 1 }}>
-                            <button className="btn-primary" style={{ width: '100%', justifyContent: 'center', height: '44px' }}>Start Free Trial</button>
+                            <button className="btn-primary" style={{ width: '100%', justifyContent: 'center', height: '44px' }}>Get Started</button>
                         </Link>
                     </div>
                 </div>

@@ -1,22 +1,29 @@
 'use client';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import {
     Percent, Tag, Pencil, Users, Check, ChevronLeft, ChevronRight, Plus, Layers,
     Calendar, DollarSign, AlertCircle, Search, RefreshCw, Shield, Download, Printer,
-    CreditCard, CheckCircle, User, ArrowRight, Loader2, FileText, Trash2, Power
+    CreditCard, CheckCircle, User, ArrowRight, Loader2, FileText, Trash2, Power, HelpCircle
 } from 'lucide-react';
 import { api, useApi, formatMoney, formatDate, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import { can, useSession } from '@/lib/session';
-import { promptDialog } from '@/lib/dialogs';
-import { dateInDays } from '@/lib/installments';
-import { courseInvoiceHtml, installmentInvoiceHtml, printDocument, receiptHtml, type DocContext } from '@/lib/fee-documents';
+import { confirmDialog, errorDialog, promptDialog } from '@/lib/dialogs';
+import { dateInDays, localToday } from '@/lib/installments';
+import { useLabels, formatFeeDesignation } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+import { courseInvoiceHtml, docDesignation, installmentInvoiceHtml, printDocument, receiptHtml, type DocContext } from '@/lib/fee-documents';
 import { CourseInvoicePreview, InstallmentInvoicePreview } from '@/components/InvoicePreview';
+import FieldError from '@/components/FieldError';
 import ScheduleDialog, { CreatePlanDialog } from './schedule-dialog';
 import TransfersTab, { StudentCreditPanel } from './transfers-tab';
+import RazorpayTestCheckout, { RAZORPAY_TEST_ENABLED, type TestGatewayResult } from './razorpay-test-checkout';
+
+/** Methods paid through the Razorpay checkout (test mode outside production). */
+const ONLINE_METHODS = ['Razorpay', 'Razorpay AutoPay'];
 
 interface FeeHead {
     feeHeadId: string;
@@ -98,14 +105,91 @@ interface OverdueData {
     };
 }
 
+/** "How this page works" can be hidden; the choice is kept in this browser. */
+const GUIDE_KEY = 'cs.duesGuideHidden';
+const GUIDE_EVENT = 'cs:dues-guide';
+const subscribeGuide = (cb: () => void) => { window.addEventListener(GUIDE_EVENT, cb); return () => window.removeEventListener(GUIDE_EVENT, cb); };
+const readGuideHidden = () => localStorage.getItem(GUIDE_KEY) === '1';
+
+/** Whole days from a YYYY-MM-DD due date to today (0 when not past due). */
+function daysSince(due: string): number {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(due)) return 0;
+    const diff = (Date.parse(`${localToday()}T00:00:00Z`) - Date.parse(`${due.slice(0, 10)}T00:00:00Z`)) / 86_400_000;
+    return Number.isFinite(diff) ? Math.max(0, Math.round(diff)) : 0;
+}
+
+// Form rules mirrored from the API (fees and payments routes); the server checks them again.
+const FEE_HEAD_CODE = /^[A-Z0-9-]{2,20}$/;
+const MAX_MONEY = 99_999_999.99;
+/** Whole number of paise: rejects 10.005 and the like, which the NUMERIC(…,2) columns would round silently. */
+const hasTwoDecimals = (n: number) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
+const blank = (s: string) => s.trim() === '';
+
+type HeadForm = { name: string; code: string; description: string };
+function headFormErrors(f: HeadForm, originalCode?: string) {
+    const e: Partial<Record<keyof HeadForm, string>> = {};
+    const name = f.name.trim();
+    if (!name) e.name = 'Fee head name is required.';
+    else if (name.length < 2 || name.length > 150) e.name = 'Fee head name must be 2 to 150 characters.';
+    const code = f.code.trim().toUpperCase();
+    // A code saved before the format rule may be kept as it is
+    if (!code) e.code = 'Code is required.';
+    else if (code !== originalCode && !FEE_HEAD_CODE.test(code)) e.code = '2–20 letters, numbers or hyphens.';
+    if (f.description.trim().length > 500) e.description = 'Description must be 500 characters or fewer.';
+    return e;
+}
+
+type PlanFormFields = {
+    name: string; discountType: 'percent' | 'flat'; discountPercent: string; discountAmount: string; items: Record<string, string>;
+    paymentMode?: 'one_time' | 'installment'; installmentCount?: string; effectiveStartDate?: string; effectiveEndDate?: string;
+};
+/** Errors by field; fee head amount errors are keyed `item:<feeHeadId>`. */
+function planFormErrors(f: PlanFormFields) {
+    const e: Record<string, string> = {};
+    const name = f.name.trim();
+    if (!name) e.name = 'Plan name is required.';
+    else if (name.length < 2 || name.length > 150) e.name = 'Plan name must be 2 to 150 characters.';
+    let subtotal = 0;
+    const entries = Object.entries(f.items);
+    if (entries.length === 0) e.items = 'Add at least one fee head with an amount greater than zero.';
+    for (const [id, raw] of entries) {
+        const n = Number(raw);
+        if (blank(raw) || !Number.isFinite(n) || n < 0.01) e[`item:${id}`] = 'Enter an amount above 0.';
+        else if (n > MAX_MONEY) e[`item:${id}`] = 'Amount is too large.';
+        else if (!hasTwoDecimals(n)) e[`item:${id}`] = 'Up to 2 decimals.';
+        else subtotal += Math.round(n * 100);
+    }
+    if (f.discountType === 'percent' && !blank(f.discountPercent)) {
+        const p = Number(f.discountPercent);
+        if (!Number.isFinite(p) || p < 0 || p > 100) e.discount = 'Discount must be between 0 and 100%.';
+        else if (!hasTwoDecimals(p)) e.discount = 'Discount can have at most 2 decimals.';
+    }
+    if (f.discountType === 'flat' && !blank(f.discountAmount)) {
+        const a = Number(f.discountAmount);
+        if (!Number.isFinite(a) || a < 0) e.discount = 'Discount cannot be negative.';
+        else if (!hasTwoDecimals(a)) e.discount = 'Discount can have at most 2 decimals.';
+        else if (Math.round(a * 100) > subtotal) e.discount = 'Discount cannot be more than the plan total.';
+    }
+    if (f.paymentMode === 'installment') {
+        const c = Number(f.installmentCount);
+        if (blank(f.installmentCount ?? '') || !Number.isInteger(c) || c < 2 || c > 36) e.installmentCount = 'Enter a whole number from 2 to 36.';
+    }
+    if (f.effectiveStartDate && f.effectiveEndDate && f.effectiveEndDate < f.effectiveStartDate) e.effectiveEndDate = 'End date must be on or after the start date.';
+    return e;
+}
+
 export default function FeesPage() {
+    const L = useLabels();
+    const { category } = useAcademyCategory();
     const session = useSession();
     const canEdit = can(session, 'billing.write');
     const { currency } = useWorkspace();
     const { data, error, reload } = useApi<FeeStructure>('/fees');
     const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string }>>('/courses');
 
-    const [activeTab, setActiveTab] = useState<'collection' | 'transfers' | 'plans' | 'overdue'>('collection');
+    const [activeTab, setActiveTab] = useState<'overdue' | 'collection' | 'transfers' | 'plans'>('overdue');
+    const guideHidden = useSyncExternalStore(subscribeGuide, readGuideHidden, () => false);
+    const setGuideHidden = (hidden: boolean) => { localStorage.setItem(GUIDE_KEY, hidden ? '1' : '0'); window.dispatchEvent(new Event(GUIDE_EVENT)); };
     const [creditVersion, setCreditVersion] = useState(0);
     const [scheduleFor, setScheduleFor] = useState<string | null>(null);
     const [planFor, setPlanFor] = useState<string | null>(null);
@@ -139,10 +223,29 @@ export default function FeesPage() {
     } | null>(null);
     const [offlineAmount, setOfflineAmount] = useState('');
     const [offlineMethod, setOfflineMethod] = useState('Cash');
+    const [checkoutOpen, setCheckoutOpen] = useState(false);
     const [offlineReference, setOfflineReference] = useState('');
     const [offlineDate, setOfflineDate] = useState(() => dateInDays());
     const [recordingBusy, setRecordingBusy] = useState(false);
     const [recordError, setRecordError] = useState<string | null>(null);
+    // Inline field errors show once Record is pressed
+    const [payTried, setPayTried] = useState(false);
+    /** Same rules as POST /payments: 2 decimals, a date from a year ago up to today, a reference of up to 100 characters. */
+    const offlineErrors = (() => {
+        const e: { amount?: string; date?: string; reference?: string } = {};
+        const n = Number(offlineAmount);
+        if (blank(offlineAmount) || !Number.isFinite(n) || n <= 0) e.amount = 'Enter an amount greater than zero.';
+        else if (!hasTwoDecimals(n)) e.amount = 'The amount can have at most 2 decimal places.';
+        else if (n > MAX_MONEY) e.amount = 'Payment amount is too large.';
+        if (!ONLINE_METHODS.includes(offlineMethod)) {
+            if (!offlineDate) e.date = 'Payment date is required.';
+            else if (offlineDate > localToday()) e.date = 'Payment date cannot be in the future.';
+            else if (offlineDate < dateInDays(-365)) e.date = 'Payment date cannot be more than a year ago.';
+            if (offlineReference.trim().length > 100) e.reference = 'Reference must be 100 characters or fewer.';
+        }
+        return e;
+    })();
+    const shownPayErrors = payTried ? offlineErrors : {};
 
     // View Receipt Modal state
     const [viewReceipt, setViewReceipt] = useState<any | null>(null);
@@ -187,6 +290,8 @@ export default function FeesPage() {
             const res = await api<any>(`/payments?studentId=${encodeURIComponent(studId)}`);
             setStudentBreakdown(res);
             setSelectedStudent(res.student);
+            // Bring the chosen student's fees into view (e.g. after Collect on the Overdue list)
+            setTimeout(() => document.getElementById('fee-student-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
             setCreditVersion(v => v + 1);
         } catch (err) {
             setCollectionNotice((err as Error).message);
@@ -204,12 +309,38 @@ export default function FeesPage() {
     const handleRecordPaymentSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!recordingModal || !selectedStudent) return;
+        setPayTried(true);
+        if (Object.keys(offlineErrors).length > 0) return;
         const numAmt = Number(offlineAmount);
         if (isNaN(numAmt) || numAmt <= 0) {
             setRecordError('Please enter a positive payment amount.');
             return;
         }
+        // Paying more than is due is allowed (the excess becomes advance credit), but a typo must not slip through silently
+        if (numAmt > recordingModal.balanceAmount) {
+            const excess = numAmt - recordingModal.balanceAmount;
+            const ok = await confirmDialog(
+                'Record more than is due?',
+                `${formatMoney(numAmt, currency)} is ${formatMoney(excess, currency)} more than the ${formatMoney(recordingModal.balanceAmount, currency)} due. The excess will be kept as advance credit for this student.`,
+                'Yes, record it',
+                { icon: 'warning', cancelText: 'Check amount' },
+            );
+            if (!ok) return;
+        }
+        // Razorpay: take the payment in the checkout first; it records the payment on success
+        if (ONLINE_METHODS.includes(offlineMethod)) {
+            setRecordError(null);
+            setCheckoutOpen(true);
+            return;
+        }
+        await recordPayment(null);
+    };
 
+    /** Posts the payment; `gw` carries the Razorpay (test) ids when paid online. */
+    const recordPayment = async (gw: TestGatewayResult | null) => {
+        if (!recordingModal || !selectedStudent) return;
+        const numAmt = Number(offlineAmount);
+        setCheckoutOpen(false);
         setRecordingBusy(true);
         setRecordError(null);
         try {
@@ -235,8 +366,9 @@ export default function FeesPage() {
                     invoiceId: recordingModal.invoiceId,
                     amount: numAmt,
                     paymentMethod: offlineMethod,
-                    paymentReference: offlineReference || `OFFLINE-${Date.now()}`,
-                    paymentDate: offlineDate
+                    paymentReference: gw ? (gw.mandateId ? `${gw.mandateId} / ${gw.paymentId}` : gw.paymentId) : (offlineReference.trim() || `OFFLINE-${Date.now()}`),
+                    paymentDate: gw ? localToday() : offlineDate,
+                    ...(gw ? { gatewayOrderId: gw.orderId, gatewayPaymentId: gw.paymentId } : {})
                 })
             });
 
@@ -305,12 +437,12 @@ export default function FeesPage() {
         currency,
     });
     const printHtml = (html: string) => {
-        if (!printDocument(html)) alert('Please allow pop-ups for this site to print documents.');
+        if (!printDocument(html)) void errorDialog('Allow pop-ups for this site, then try again.', 'The print window was blocked');
     };
     const printReceiptByNumber = (receiptNumber: string) => {
         const courseOf = studentBreakdown?.courses?.find((c: any) => (c.payments || []).some((p: any) => p.receiptNumber === receiptNumber));
         const payment = courseOf?.payments.find((p: any) => p.receiptNumber === receiptNumber);
-        if (payment) printHtml(receiptHtml({ ...payment, createdAt: payment.paidAt, courseTitle: courseOf.courseTitle }, documentContext()));
+        if (payment) printHtml(receiptHtml({ ...payment, createdAt: payment.paidAt, courseTitle: courseOf.courseTitle }, documentContext(), L));
     };
 
     // Overdue tab state & API hooks
@@ -430,6 +562,10 @@ export default function FeesPage() {
 
     const [saving, setSaving] = useState(false);
     const [modalError, setModalError] = useState<string | null>(null);
+    // Inline errors of the fee head and fee plan forms show once Save is pressed
+    const [headTried, setHeadTried] = useState(false);
+    const [headOriginalCode, setHeadOriginalCode] = useState<string | undefined>(undefined);
+    const [planTried, setPlanTried] = useState(false);
     const sliderRef = useRef<HTMLDivElement>(null);
 
     const scrollNext = () => {
@@ -469,6 +605,8 @@ export default function FeesPage() {
             isActive: true
         });
         setModalError(null);
+        setHeadTried(false);
+        setHeadOriginalCode(undefined);
         setHeadModalMode('create');
     };
 
@@ -484,11 +622,15 @@ export default function FeesPage() {
             isActive: head.isActive
         });
         setModalError(null);
+        setHeadTried(false);
+        setHeadOriginalCode(head.code);
         setHeadModalMode('edit');
     };
 
     const submitHeadForm = async (e: React.FormEvent) => {
         e.preventDefault();
+        setHeadTried(true);
+        if (Object.keys(headFormErrors(headForm, headOriginalCode)).length > 0) return;
         setSaving(true);
         setModalError(null);
         try {
@@ -524,17 +666,17 @@ export default function FeesPage() {
             });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message);
         }
     };
 
     const deleteFeeHead = async (head: FeeHead) => {
-        if (!confirm(`Delete fee head "${head.name}"?`)) return;
+        if (!(await confirmDialog('Delete this fee head?', `"${head.name}" will be deleted. This can't be undone.`, 'Delete', { icon: 'warning', cancelText: 'Keep it' }))) return;
         try {
             await api(`/fees?feeHeadId=${encodeURIComponent(head.feeHeadId)}`, { method: 'DELETE' });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message);
         }
     };
 
@@ -546,7 +688,7 @@ export default function FeesPage() {
             });
             reload();
         } catch (err) {
-            alert((err as Error).message);
+            void errorDialog((err as Error).message);
         }
     };
 
@@ -577,16 +719,19 @@ export default function FeesPage() {
             items: defaultItems
         });
         setModalError(null);
+        setPlanTried(false);
         setShowAddPlan(true);
     };
 
     const submitAddPlan = async (e: React.FormEvent) => {
         e.preventDefault();
+        setPlanTried(true);
+        if (Object.keys(planFormErrors(addPlanForm)).length > 0) return;
         setSaving(true);
         setModalError(null);
         try {
+            // Every ticked fee head is sent: an amount of 0 is flagged on the form instead of being dropped silently
             const chosenItems = Object.entries(addPlanForm.items)
-                .filter(([, amt]) => Number(amt) > 0)
                 .map(([feeHeadId, amt]) => ({ feeHeadId, amount: Number(amt) }));
 
             await api('/fees', {
@@ -600,7 +745,7 @@ export default function FeesPage() {
                     subjectApplicability: addPlanForm.subjectApplicability,
                     paymentMode: addPlanForm.paymentMode,
                     installmentFrequency: addPlanForm.paymentMode === 'installment' ? addPlanForm.installmentFrequency : null,
-                    installmentCount: addPlanForm.paymentMode === 'installment' ? Number(addPlanForm.installmentCount || 3) : 1,
+                    installmentCount: addPlanForm.paymentMode === 'installment' ? Number(addPlanForm.installmentCount) : 1,
                     discountType: addPlanForm.discountType,
                     discountPercent: addPlanForm.discountType === 'percent' ? Number(addPlanForm.discountPercent || 0) : 0,
                     discountAmount: addPlanForm.discountType === 'flat' ? Number(addPlanForm.discountAmount || 0) : 0,
@@ -636,15 +781,17 @@ export default function FeesPage() {
             items: itemMap
         });
         setModalError(null);
+        setPlanTried(false);
     };
 
     const submitEditPlan = async (e: React.FormEvent) => {
         e.preventDefault();
+        setPlanTried(true);
+        if (Object.keys(planFormErrors(editPlanForm)).length > 0) return;
         setSaving(true);
         setModalError(null);
         try {
             const chosenItems = Object.entries(editPlanForm.items)
-                .filter(([, amt]) => Number(amt) > 0)
                 .map(([feeHeadId, amt]) => ({ feeHeadId, amount: Number(amt) }));
 
             await api('/fees', {
@@ -653,6 +800,9 @@ export default function FeesPage() {
                     type: 'fee_plan',
                     planId: editPlanForm.planId,
                     name: editPlanForm.name.trim(),
+                    courseId: editingPlan?.courseId ?? null,
+                    branchId: editingPlan?.branchId ?? null,
+                    batchId: editingPlan?.batchId ?? null,
                     discountType: editPlanForm.discountType,
                     discountPercent: editPlanForm.discountType === 'percent' ? Number(editPlanForm.discountPercent || 0) : 0,
                     discountAmount: editPlanForm.discountType === 'flat' ? Number(editPlanForm.discountAmount || 0) : 0,
@@ -668,6 +818,10 @@ export default function FeesPage() {
             setSaving(false);
         }
     };
+
+    const headErrors = headTried ? headFormErrors(headForm, headOriginalCode) : {};
+    const addPlanErrors = planTried ? planFormErrors(addPlanForm) : {};
+    const editPlanErrors = planTried ? planFormErrors(editPlanForm) : {};
 
     // Live preview calculations for Add Plan
     const addPlanSubtotal = Object.values(addPlanForm.items).reduce((acc, val) => acc + (Number(val) || 0), 0);
@@ -689,7 +843,7 @@ export default function FeesPage() {
 
     return (
         <>
-            <Topbar title="Fee Management" subtitle="Configure fee structures, rules, and manage overdue collections" />
+            <Topbar title={L.feesPageTitle} subtitle={L.feesPageSubtitle} />
             <div className="page-body">
                 {overdueNotice && (
                     <div className="cs-card" style={{ padding: '12px 16px', fontSize: '13px', display: 'flex', justifyContent: 'space-between', marginBottom: '16px' }}>
@@ -698,45 +852,27 @@ export default function FeesPage() {
                     </div>
                 )}
 
-                {/* Top Tabs */}
-                <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'collection' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('collection')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <DollarSign size={14} /> Fee Collection & Receipts
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'transfers' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('transfers')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <ArrowRight size={14} /> Course Transfers & Credit
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'plans' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('plans')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <Layers size={14} /> Fee Heads & Plans
-                    </button>
-                    <button
-                        type="button"
-                        className={`tab-trigger${activeTab === 'overdue' ? ' active' : ''}`}
-                        onClick={() => setActiveTab('overdue')}
-                        style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                    >
-                        <AlertCircle size={14} color="#EF4444" /> Overdue Fees
-                        {overdueData?.items && overdueData.items.length > 0 && (
-                            <span className="badge badge-danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>
-                                {overdueData.items.length}
-                            </span>
-                        )}
-                    </button>
+                {/* Tabs: who owes money first, then collect, then set up */}
+                <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {([
+                        { key: 'overdue', label: 'Overdue', icon: <AlertCircle size={14} color="#EF4444" />, count: overdueData?.items?.length ?? 0 },
+                        { key: 'collection', label: 'Collect Payment', icon: <DollarSign size={14} /> },
+                        // { key: 'plans', label: 'Fee Setup', icon: <Layers size={14} /> },
+                        { key: 'transfers', label: `${L.course} Changes`, icon: <ArrowRight size={14} /> },
+                    ] as const).map(t => (
+                        <button
+                            key={t.key}
+                            type="button"
+                            className={`tab-trigger${activeTab === t.key ? ' active' : ''}`}
+                            onClick={() => setActiveTab(t.key)}
+                            style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        >
+                            {t.icon} {t.label}
+                            {'count' in t && t.count > 0 && (
+                                <span className="badge badge-danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>{t.count}</span>
+                            )}
+                        </button>
+                    ))}
                 </div>
 
                 {collectionNotice && (
@@ -755,10 +891,10 @@ export default function FeesPage() {
                         {/* Student Search & Quick Select */}
                         <div className="cs-card" style={{ padding: '20px' }}>
                             <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text)', marginBottom: '4px' }}>
-                                Student Fee Search & Counter Collection
+                                Collect a payment
                             </div>
                             <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', marginBottom: '14px' }}>
-                                Search student by name, student code (e.g. STUD-01), phone, or guardian to view course enrollments, separate installment schedules, and record offline fee collections.
+                                Search the {L.studentLower} by name, {L.studentLower} code, phone or guardian. Then click <b>Record payment</b> on the installment they are paying; the receipt is ready to print straight after.
                             </div>
 
                             <div style={{ position: 'relative', maxWidth: '600px' }}>
@@ -766,7 +902,7 @@ export default function FeesPage() {
                                     <Search size={16} color="var(--cs-text-secondary)" />
                                     <input
                                         type="text"
-                                        placeholder="Type student name, code, phone or email..."
+                                        placeholder={`Type ${L.studentLower} name, code, phone or email...`}
                                         value={studentSearch}
                                         onChange={(e) => setStudentSearch(e.target.value)}
                                         style={{ border: 'none', outline: 'none', width: '100%', height: '38px', fontSize: '13px' }}
@@ -823,17 +959,56 @@ export default function FeesPage() {
                             </div>
                         </div>
 
+                        {/* Before a student is chosen: the steps, and students who owe money, one click away */}
+                        {!selectedStudent && !loadingBreakdown && (() => {
+                            const owing = new Map<string, { id: string; name: string; amount: number; count: number; days: number }>();
+                            for (const raw of overdueData?.items ?? []) {
+                                const r = raw as unknown as Record<string, unknown>;
+                                const id = String(r.student_id ?? r.studentId ?? '');
+                                if (!id) continue;
+                                const due = String(r.due_date ?? r.dueDate ?? '');
+                                const days = Math.max(Number(r.days_overdue ?? r.daysOverdue ?? 0), daysSince(due));
+                                const cur = owing.get(id) ?? { id, name: String(r.student_name ?? r.studentName ?? ''), amount: 0, count: 0, days: 0 };
+                                cur.amount += Number(r.balance_amount ?? r.balanceAmount ?? 0);
+                                cur.count += 1;
+                                cur.days = Math.max(cur.days, days);
+                                owing.set(id, cur);
+                            }
+                            const list = [...owing.values()].sort((a, b) => b.days - a.days || b.amount - a.amount).slice(0, 8);
+                            if (list.length === 0) return null;
+                            return (
+                                <div className="cs-card" style={{ padding: '20px' }}>
+                                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text)', marginBottom: '10px' }}>
+                                        {L.students} with overdue fees <span style={{ fontWeight: 500, color: 'var(--cs-text-muted)' }}>· click to collect</span>
+                                    </div>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '10px' }}>
+                                        {list.map(s => (
+                                            <button key={s.id} type="button" onClick={() => loadBreakdownForStudent(s.id)}
+                                                style={{ textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--cs-border)', background: '#fff', cursor: 'pointer' }}>
+                                                <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: '12px', flexShrink: 0 }}>{initials(s.name)}</div>
+                                                <div style={{ minWidth: 0, flex: 1 }}>
+                                                    <div style={{ fontSize: '13px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</div>
+                                                    <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>{s.count} installment{s.count === 1 ? '' : 's'} · {s.days > 0 ? `${s.days} day${s.days === 1 ? '' : 's'} late` : 'due today'}</div>
+                                                </div>
+                                                <div style={{ fontSize: '13px', fontWeight: 800, color: '#DC2626', whiteSpace: 'nowrap' }}>{formatMoney(s.amount, currency)}</div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            );
+                        })()}
+
                         {loadingBreakdown && (
                             <div className="cs-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--cs-text-secondary)' }}>
                                 <Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 8px auto' }} />
-                                Loading student fee structure and installment schedules...
+                                Loading {L.studentLower} fee structure and installment schedules...
                             </div>
                         )}
 
                         {/* Selected Student Details Card */}
                         {selectedStudent && studentBreakdown && !loadingBreakdown && (
                             <>
-                                <div className="cs-card" style={{ padding: '20px' }}>
+                                <div id="fee-student-card" className="cs-card" style={{ padding: '20px', scrollMarginTop: '16px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', borderBottom: '1px solid var(--cs-border)', paddingBottom: '16px', marginBottom: '16px' }}>
                                         <div>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -876,7 +1051,7 @@ export default function FeesPage() {
                                     {/* Overall Fee Metrics */}
                                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '14px' }}>
                                         <div style={{ padding: '14px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                                            <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Total Course Fees</div>
+                                            <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Total {L.course} Fees</div>
                                             <div style={{ fontSize: '20px', fontWeight: 800, color: '#0F172A', marginTop: '2px' }}>
                                                 {formatMoney(studentBreakdown.totalFee, currency)}
                                             </div>
@@ -899,7 +1074,7 @@ export default function FeesPage() {
                                 {/* Course Enrollments and Separate Installment Schedules */}
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                                     <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--cs-text)' }}>
-                                        Course Enrollments & Installment Schedules
+                                        {L.course} Enrollments &amp; Installment Schedules
                                     </div>
 
                                     {(studentBreakdown.courses || []).map((c: any) => {
@@ -932,9 +1107,9 @@ export default function FeesPage() {
                                                                 className="btn-secondary"
                                                                 style={{ padding: '6px 12px', fontSize: '12px', height: 'auto', display: 'inline-flex', alignItems: 'center', gap: '5px', borderColor: '#059669', color: '#047857', background: '#ECFDF5', cursor: 'pointer' }}
                                                                 onClick={() => setViewingFinalCourseInvoice({ course: c, student: selectedStudent })}
-                                                                title="View & Download Final Course Invoice (All Installments Included)"
+                                                                title={`View & Download Final ${L.course} Invoice (All Installments Included)`}
                                                             >
-                                                                <FileText size={13} /> Final Course Invoice
+                                                                <FileText size={13} /> Final {L.course} Invoice
                                                             </button>
                                                         )}
                                                         {c.enrollmentId && (c.installments || []).length > 0 && (
@@ -962,7 +1137,8 @@ export default function FeesPage() {
                                                                     });
                                                                     setOfflineAmount(String(c.balanceAmount));
                                                                     setOfflineMethod('Cash');
-                                                                    setOfflineReference('');
+                                                                    setCheckoutOpen(false);
+                                                                    setOfflineReference(''); setPayTried(false);
                                                                     setRecordError(null);
                                                                 }}
                                                             >
@@ -980,7 +1156,7 @@ export default function FeesPage() {
                                                     )}
                                                     {c.feePlanPending && (
                                                         <div style={{ fontSize: '12.5px', color: '#92400E', marginBottom: '10px' }}>
-                                                            This course was transferred in. Create its fee plan under <button type="button" className="btn-ghost" style={{ padding: 0, color: 'var(--cs-primary)', fontSize: '12.5px' }} onClick={() => setActiveTab('transfers')}>Course Transfers & Credit</button>.
+                                                            This {L.courseLower} was transferred in. Create its fee plan under <button type="button" className="btn-ghost" style={{ padding: 0, color: 'var(--cs-primary)', fontSize: '12.5px' }} onClick={() => setActiveTab('transfers')}>{L.course} Changes</button>.
                                                         </div>
                                                     )}
                                                     <table className="cs-table" style={{ width: '100%', fontSize: '12.5px' }}>
@@ -1007,11 +1183,11 @@ export default function FeesPage() {
                                                                     <tr key={inst.invoiceId || idx}>
                                                                         <td style={{ fontFamily: 'monospace', color: '#64748B' }}>{inst.installmentNumber || idx + 1}</td>
                                                                         <td>
-                                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{inst.designation}</div>
+                                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{formatFeeDesignation(inst.designation, category, L.tuitionFee)}</div>
                                                                             <div style={{ fontSize: '11px', color: '#64748B', fontFamily: 'monospace' }}>{inst.invoiceNumber}</div>
                                                                             {!c.enrollmentId && canEdit && (studentBreakdown.courses || []).some((x: any) => x.enrollmentId) && (
-                                                                                <select className="cs-input" aria-label={`Link ${inst.invoiceNumber} to a course`} style={{ height: '28px', padding: '0 8px', fontSize: '11.5px', marginTop: '4px', width: 'auto' }} value="" onChange={e => handleLinkInvoice(inst.invoiceId, e.target.value)}>
-                                                                                    <option value="">Link to course…</option>
+                                                                                <select className="cs-input" aria-label={`Link ${inst.invoiceNumber} to a ${L.courseLower}`} style={{ height: '28px', padding: '0 8px', fontSize: '11.5px', marginTop: '4px', width: 'auto' }} value="" onChange={e => handleLinkInvoice(inst.invoiceId, e.target.value)}>
+                                                                                    <option value="">Link to {L.courseLower}…</option>
                                                                                     {studentBreakdown.courses.filter((x: any) => x.enrollmentId).map((x: any) => <option key={x.enrollmentId} value={x.enrollmentId}>{x.courseTitle} ({x.batchName})</option>)}
                                                                                 </select>
                                                                             )}
@@ -1064,7 +1240,8 @@ export default function FeesPage() {
                                                                                             });
                                                                                             setOfflineAmount(String(payable));
                                                                                             setOfflineMethod('Cash');
-                                                                                            setOfflineReference('');
+                                                                                            setCheckoutOpen(false);
+                                                                                            setOfflineReference(''); setPayTried(false);
                                                                                             setRecordError(null);
                                                                                         }}
                                                                                     >
@@ -1112,7 +1289,7 @@ export default function FeesPage() {
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
                                         <div>
                                             <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--cs-text)' }}>Payment Receipts & Verification History</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>All recorded payments for this student with verification status</div>
+                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>All recorded payments for this {L.studentLower} with verification status</div>
                                         </div>
                                     </div>
 
@@ -1132,7 +1309,7 @@ export default function FeesPage() {
                                             {(!studentBreakdown.courses || studentBreakdown.courses.flatMap((c: any) => c.payments || []).length === 0) ? (
                                                 <tr>
                                                     <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--cs-text-secondary)', fontSize: '12.5px' }}>
-                                                        No payment records found for this student.
+                                                        No payment records found for this {L.studentLower}.
                                                     </td>
                                                 </tr>
                                             ) : (
@@ -1199,827 +1376,837 @@ export default function FeesPage() {
                         {activeTab === 'plans' && (
                             <>
                                 {/* 1. Fee Heads Section */}
-                        <div className="cs-card" style={{ marginBottom: '24px' }}>
-                            <div style={{
-                                padding: '16px 20px',
-                                borderBottom: '1px solid var(--cs-border)',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                flexWrap: 'wrap',
-                                gap: '12px'
-                            }}>
-                                <div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        <div className="section-title" style={{ fontSize: '15px', margin: 0 }}>Fee Heads</div>
-                                        <span className="badge badge-primary" style={{ fontSize: '11px' }}>
-                                            {data.feeHeads.length} categories
-                                        </span>
-                                    </div>
-                                    <div className="section-subtitle" style={{ marginTop: '2px' }}>
-                                        Charge categories like tuition, admission, equipment, and costumes
-                                    </div>
-                                </div>
-                                {canEdit && (
-                                    <button
-                                        type="button"
-                                        className="btn-primary"
-                                        onClick={openAddHead}
-                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '6px 14px' }}
-                                    >
-                                        <Plus size={14} /> Add Fee Head
-                                    </button>
-                                )}
-                            </div>
-
-                            <div style={{ overflowX: 'auto' }}>
-                                <table className="cs-table">
-                                    <thead>
-                                        <tr style={{ background: 'var(--cs-surface-2)' }}>
-                                            <th style={{ padding: '12px 18px' }}>Fee Head</th>
-                                            <th style={{ padding: '12px 18px' }}>Code</th>
-                                            <th style={{ padding: '12px 18px' }}>Type</th>
-                                            <th style={{ padding: '12px 18px' }}>Frequency</th>
-                                            <th style={{ padding: '12px 18px' }}>Status</th>
-                                            {canEdit && <th style={{ padding: '12px 18px', textAlign: 'right' }}>Action</th>}
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {data.feeHeads.length === 0 ? (
-                                            <tr>
-                                                <td colSpan={canEdit ? 6 : 5} style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--cs-text-muted)' }}>
-                                                    <Tag size={28} style={{ opacity: 0.5, marginBottom: '6px' }} />
-                                                    <p style={{ margin: 0, fontSize: '13px' }}>No fee heads configured yet.</p>
-                                                    {canEdit && (
-                                                        <button type="button" className="btn-secondary" onClick={openAddHead} style={{ marginTop: '10px', fontSize: '12px' }}>
-                                                            <Plus size={13} /> Add First Fee Head
-                                                        </button>
-                                                    )}
-                                                </td>
-                                            </tr>
-                                        ) : (
-                                            data.feeHeads.map(fh => {
-                                                const typeLabel = fh.feeType === 'one-time' ? 'One-Time' : fh.feeType === 'recurring' ? 'Recurring' : fh.frequency !== 'one-time' && fh.frequency !== 'once' ? 'Recurring' : 'Fixed';
-                                                return (
-                                                    <tr key={fh.feeHeadId}>
-                                                        <td style={{ padding: '12px 18px' }}>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                                <div style={{
-                                                                    width: '28px', height: '28px', borderRadius: '6px',
-                                                                    background: 'rgba(108,99,255,0.12)', color: 'var(--cs-primary)',
-                                                                    display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
-                                                                }}>
-                                                                    <Tag size={13} />
-                                                                </div>
-                                                                <div>
-                                                                    <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{fh.name}</div>
-                                                                    {fh.description && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{fh.description}</div>}
-                                                                </div>
-                                                            </div>
-                                                        </td>
-                                                        <td style={{ padding: '12px 18px' }}>
-                                                            <code style={{ fontSize: '12px', background: 'var(--cs-surface-2)', padding: '2px 8px', borderRadius: '6px', color: 'var(--cs-text-muted)' }}>
-                                                                {fh.code}
-                                                            </code>
-                                                        </td>
-                                                        <td style={{ padding: '12px 18px' }}>
-                                                            <span className={`badge ${typeLabel === 'Recurring' ? 'badge-primary' : 'badge-info'}`}>
-                                                                {typeLabel}
-                                                            </span>
-                                                        </td>
-                                                        <td style={{ padding: '12px 18px', color: 'var(--cs-text-secondary)', fontSize: '13px', textTransform: 'capitalize' }}>
-                                                            {fh.frequency}
-                                                        </td>
-                                                        <td style={{ padding: '12px 18px' }}>
-                                                            <span className={`badge ${fh.isActive ? 'badge-success' : 'badge-secondary'}`}>
-                                                                {fh.isActive ? 'Active' : 'Inactive'}
-                                                            </span>
-                                                        </td>
-                                                        {canEdit && (
-                                                            <td style={{ padding: '12px 18px', textAlign: 'right' }}>
-                                                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                                                    <button
-                                                                        type="button"
-                                                                        className="btn-ghost"
-                                                                        onClick={() => openEditHead(fh)}
-                                                                        title="Edit Fee Head"
-                                                                        style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '5px' }}
-                                                                    >
-                                                                        <Pencil size={11} /> Edit
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        className="btn-ghost"
-                                                                        onClick={() => toggleFeeHeadActive(fh)}
-                                                                        title={fh.isActive ? 'Deactivate Fee Head' : 'Activate Fee Head'}
-                                                                        style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: fh.isActive ? '#D97706' : '#059669', background: fh.isActive ? 'rgba(245,158,11,0.1)' : 'rgba(16,185,129,0.1)', borderRadius: '5px' }}
-                                                                    >
-                                                                        <Power size={11} /> {fh.isActive ? 'Deactivate' : 'Activate'}
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        className="btn-ghost"
-                                                                        disabled={Boolean(fh.inUse)}
-                                                                        onClick={() => deleteFeeHead(fh)}
-                                                                        title={fh.inUse ? 'Used in fee plans or invoices — deactivate instead' : 'Delete Fee Head'}
-                                                                        style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: fh.inUse ? 'var(--cs-text-muted)' : '#DC2626', background: fh.inUse ? 'var(--cs-surface-2)' : 'rgba(239,68,68,0.08)', borderRadius: '5px', opacity: fh.inUse ? 0.5 : 1, cursor: fh.inUse ? 'not-allowed' : 'pointer' }}
-                                                                    >
-                                                                        <Trash2 size={11} />
-                                                                    </button>
-                                                                </div>
-                                                            </td>
-                                                        )}
-                                                    </tr>
-                                                );
-                                            })
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-
-                        {/* 2. Fee Plans Section */}
-                        <div className="cs-card">
-                            <div style={{
-                                padding: '16px 20px',
-                                borderBottom: '1px solid var(--cs-border)',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                flexWrap: 'wrap',
-                                gap: '12px'
-                            }}>
-                                <div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        <div className="section-title" style={{ fontSize: '15px', margin: 0 }}>Fee Plans</div>
-                                        <span className="badge badge-primary" style={{ fontSize: '11px' }}>{data.feePlans.length} plans</span>
-                                    </div>
-                                    <div className="section-subtitle" style={{ marginTop: '2px' }}>
-                                        Fee structures assigned to batches, courses, or individual students
-                                    </div>
-                                </div>
-
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                    {/* Navigation Arrow Buttons */}
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <button
-                                            type="button"
-                                            className="btn-ghost"
-                                            onClick={scrollPrev}
-                                            title="Previous card"
-                                            aria-label="Previous fee plan card"
-                                            style={{
-                                                width: '32px',
-                                                height: '32px',
-                                                padding: 0,
-                                                borderRadius: '6px',
-                                                border: '1px solid var(--cs-border)',
-                                                background: 'var(--cs-surface-2)',
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                cursor: 'pointer',
-                                                color: '#6C63FF',
-                                                transition: 'all 0.15s ease'
-                                            }}
-                                            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(108, 99, 255, 0.12)')}
-                                            onMouseLeave={e => (e.currentTarget.style.background = 'var(--cs-surface-2)')}
-                                        >
-                                            <ChevronLeft size={16} />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="btn-ghost"
-                                            onClick={scrollNext}
-                                            title="Next card"
-                                            aria-label="Next fee plan card"
-                                            style={{
-                                                width: '32px',
-                                                height: '32px',
-                                                padding: 0,
-                                                borderRadius: '6px',
-                                                border: '1px solid var(--cs-border)',
-                                                background: 'var(--cs-surface-2)',
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                cursor: 'pointer',
-                                                color: '#6C63FF',
-                                                transition: 'all 0.15s ease'
-                                            }}
-                                            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(108, 99, 255, 0.12)')}
-                                            onMouseLeave={e => (e.currentTarget.style.background = 'var(--cs-surface-2)')}
-                                        >
-                                            <ChevronRight size={16} />
-                                        </button>
-                                    </div>
-
-                                    {canEdit && (
-                                        <button
-                                            type="button"
-                                            className="btn-primary"
-                                            onClick={openAddPlan}
-                                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '6px 14px' }}
-                                        >
-                                            <Plus size={14} /> Create Fee Plan
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-
-                            {/* Plan Cards Carousel Slider */}
-                            <div style={{ position: 'relative', padding: '16px 12px' }}>
-                                {data.feePlans.length === 0 ? (
-                                    <div style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--cs-text-muted)' }}>
-                                        <Layers size={32} style={{ opacity: 0.5, marginBottom: '8px' }} />
-                                        <p style={{ margin: '0 0 12px 0', fontSize: '13px' }}>No fee plans configured yet.</p>
+                                <div className="cs-card" style={{ marginBottom: '24px' }}>
+                                    <div style={{
+                                        padding: '16px 20px',
+                                        borderBottom: '1px solid var(--cs-border)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        flexWrap: 'wrap',
+                                        gap: '12px'
+                                    }}>
+                                        <div>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <div className="section-title" style={{ fontSize: '15px', margin: 0 }}>Fee Heads</div>
+                                                <span className="badge badge-primary" style={{ fontSize: '11px' }}>
+                                                    {data.feeHeads.length} categories
+                                                </span>
+                                            </div>
+                                            <div className="section-subtitle" style={{ marginTop: '2px' }}>
+                                                Charge categories like tuition, admission, equipment, and costumes
+                                            </div>
+                                        </div>
                                         {canEdit && (
-                                            <button type="button" className="btn-primary" onClick={openAddPlan} style={{ fontSize: '13px', padding: '6px 14px' }}>
-                                                <Plus size={14} /> Create First Fee Plan
+                                            <button
+                                                type="button"
+                                                className="btn-primary"
+                                                onClick={openAddHead}
+                                                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '6px 14px' }}
+                                            >
+                                                <Plus size={14} /> Add Fee Head
                                             </button>
                                         )}
                                     </div>
-                                ) : (
-                                    <>
-                                        {/* Floating Left Arrow */}
-                                        <button
-                                            type="button"
-                                            onClick={scrollPrev}
-                                            title="Previous card"
-                                            aria-label="Previous fee plan card"
-                                            style={{
-                                                position: 'absolute',
-                                                left: '4px',
-                                                top: '50%',
-                                                transform: 'translateY(-50%)',
-                                                zIndex: 10,
-                                                width: '34px',
-                                                height: '34px',
-                                                borderRadius: '50%',
-                                                background: 'var(--cs-surface, #ffffff)',
-                                                border: '1px solid var(--cs-border)',
-                                                boxShadow: '0 3px 10px rgba(0, 0, 0, 0.12)',
-                                                color: '#6C63FF',
-                                                cursor: 'pointer',
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                transition: 'all 0.2s ease'
-                                            }}
-                                            onMouseEnter={e => {
-                                                e.currentTarget.style.transform = 'translateY(-50%) scale(1.08)';
-                                                e.currentTarget.style.background = 'rgba(108, 99, 255, 0.08)';
-                                            }}
-                                            onMouseLeave={e => {
-                                                e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
-                                                e.currentTarget.style.background = 'var(--cs-surface, #ffffff)';
-                                            }}
-                                        >
-                                            <ChevronLeft size={18} />
-                                        </button>
 
-                                        {/* Slider Track */}
-                                        <div
-                                            ref={sliderRef}
-                                            style={{
-                                                display: 'flex',
-                                                gap: '16px',
-                                                overflowX: 'auto',
-                                                scrollBehavior: 'smooth',
-                                                scrollbarWidth: 'none',
-                                                msOverflowStyle: 'none',
-                                                padding: '4px 28px',
-                                                scrollSnapType: 'x mandatory'
-                                            }}
-                                        >
-                                            {data.feePlans.map(fp => {
-                                                const subtotal = fp.items.reduce((sum, it) => sum + Number(it.amount || 0), 0);
-                                                const isFlatDisc = fp.discountType === 'flat' && Number(fp.discountAmount || 0) > 0;
-                                                const hasDisc = isFlatDisc || fp.discountPercent > 0;
-                                                const finalTotal = isFlatDisc
-                                                    ? Math.max(0, subtotal - Number(fp.discountAmount || 0))
-                                                    : (fp.discountPercent > 0 ? Math.round(subtotal * (1 - fp.discountPercent / 100)) : subtotal);
-
-                                                return (
-                                                    <div
-                                                        key={fp.planId}
-                                                        style={{
-                                                            flex: '0 0 calc(33.333% - 12px)',
-                                                            minWidth: '280px',
-                                                            maxWidth: '380px',
-                                                            scrollSnapAlign: 'start',
-                                                            background: 'var(--cs-surface)',
-                                                            border: '1px solid var(--cs-border)',
-                                                            borderRadius: '12px',
-                                                            padding: '16px 18px',
-                                                            display: 'flex',
-                                                            flexDirection: 'column',
-                                                            justifyContent: 'space-between',
-                                                            boxShadow: '0 1px 4px rgba(0,0,0,0.03)',
-                                                            position: 'relative'
-                                                        }}
-                                                    >
-                                                        {/* Card Header */}
-                                                        <div>
-                                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
-                                                                <div style={{ flex: 1, minWidth: 0 }}>
-                                                                    <div style={{
-                                                                        fontWeight: 700,
-                                                                        fontSize: '14px',
-                                                                        color: 'var(--cs-text-primary)',
-                                                                        fontFamily: "'Plus Jakarta Sans', sans-serif",
-                                                                        lineHeight: 1.3
-                                                                    }}>
-                                                                        {fp.name}
+                                    <div style={{ overflowX: 'auto' }}>
+                                        <table className="cs-table">
+                                            <thead>
+                                                <tr style={{ background: 'var(--cs-surface-2)' }}>
+                                                    <th style={{ padding: '12px 18px' }}>Fee Head</th>
+                                                    <th style={{ padding: '12px 18px' }}>Code</th>
+                                                    <th style={{ padding: '12px 18px' }}>Type</th>
+                                                    <th style={{ padding: '12px 18px' }}>Frequency</th>
+                                                    <th style={{ padding: '12px 18px' }}>Status</th>
+                                                    {canEdit && <th style={{ padding: '12px 18px', textAlign: 'right' }}>Action</th>}
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {data.feeHeads.length === 0 ? (
+                                                    <tr>
+                                                        <td colSpan={canEdit ? 6 : 5} style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--cs-text-muted)' }}>
+                                                            <Tag size={28} style={{ opacity: 0.5, marginBottom: '6px' }} />
+                                                            <p style={{ margin: 0, fontSize: '13px' }}>No fee heads configured yet.</p>
+                                                            {canEdit && (
+                                                                <button type="button" className="btn-secondary" onClick={openAddHead} style={{ marginTop: '10px', fontSize: '12px' }}>
+                                                                    <Plus size={13} /> Add First Fee Head
+                                                                </button>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                ) : (
+                                                    data.feeHeads.map(fh => {
+                                                        const typeLabel = fh.feeType === 'one-time' ? 'One-Time' : fh.feeType === 'recurring' ? 'Recurring' : fh.frequency !== 'one-time' && fh.frequency !== 'once' ? 'Recurring' : 'Fixed';
+                                                        return (
+                                                            <tr key={fh.feeHeadId}>
+                                                                <td style={{ padding: '12px 18px' }}>
+                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                                        <div style={{
+                                                                            width: '28px', height: '28px', borderRadius: '6px',
+                                                                            background: 'rgba(108,99,255,0.12)', color: 'var(--cs-primary)',
+                                                                            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
+                                                                        }}>
+                                                                            <Tag size={13} />
+                                                                        </div>
+                                                                        <div>
+                                                                            <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--cs-text-primary)' }}>{fh.name}</div>
+                                                                            {fh.description && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{fh.description}</div>}
+                                                                        </div>
                                                                     </div>
-                                                                    <div style={{
-                                                                        fontSize: '11px',
-                                                                        color: 'var(--cs-text-muted)',
-                                                                        marginTop: '3px',
-                                                                        display: 'flex',
-                                                                        alignItems: 'center',
-                                                                        gap: '4px'
-                                                                    }}>
-                                                                        <Users size={11} color="var(--cs-text-muted)" />
-                                                                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                                            {fp.appliedTo}
-                                                                        </span>
-                                                                    </div>
-                                                                </div>
-
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-                                                                    {isFlatDisc ? (
-                                                                        <span className="badge badge-warning" style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px' }}>
-                                                                            {formatMoney(Number(fp.discountAmount || 0), currency)} off
-                                                                        </span>
-                                                                    ) : fp.discountPercent > 0 && (
-                                                                        <span className="badge badge-warning" style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px' }}>
-                                                                            <Percent size={9} /> {fp.discountPercent}%
-                                                                        </span>
-                                                                    )}
-                                                                    <span className={`badge ${fp.isActive ? 'badge-success' : 'badge-secondary'}`} style={{ fontSize: '10px', padding: '2px 6px' }}>
-                                                                        {fp.isActive ? 'Active' : 'Inactive'}
+                                                                </td>
+                                                                <td style={{ padding: '12px 18px' }}>
+                                                                    <code style={{ fontSize: '12px', background: 'var(--cs-surface-2)', padding: '2px 8px', borderRadius: '6px', color: 'var(--cs-text-muted)' }}>
+                                                                        {fh.code}
+                                                                    </code>
+                                                                </td>
+                                                                <td style={{ padding: '12px 18px' }}>
+                                                                    <span className={`badge ${typeLabel === 'Recurring' ? 'badge-primary' : 'badge-info'}`}>
+                                                                        {typeLabel}
                                                                     </span>
-                                                                    {canEdit && (
-                                                                        <>
+                                                                </td>
+                                                                <td style={{ padding: '12px 18px', color: 'var(--cs-text-secondary)', fontSize: '13px', textTransform: 'capitalize' }}>
+                                                                    {fh.frequency}
+                                                                </td>
+                                                                <td style={{ padding: '12px 18px' }}>
+                                                                    <span className={`badge ${fh.isActive ? 'badge-success' : 'badge-secondary'}`}>
+                                                                        {fh.isActive ? 'Active' : 'Inactive'}
+                                                                    </span>
+                                                                </td>
+                                                                {canEdit && (
+                                                                    <td style={{ padding: '12px 18px', textAlign: 'right' }}>
+                                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                                                             <button
                                                                                 type="button"
                                                                                 className="btn-ghost"
-                                                                                onClick={(e) => { e.stopPropagation(); toggleFeePlanActive(fp); }}
-                                                                                title={fp.isActive ? `Deactivate ${fp.name}` : `Activate ${fp.name}`}
-                                                                                style={{
-                                                                                    width: '26px', height: '26px', padding: 0, borderRadius: '6px', cursor: 'pointer',
-                                                                                    color: fp.isActive ? '#D97706' : '#059669',
-                                                                                    background: fp.isActive ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)',
-                                                                                    border: fp.isActive ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(16, 185, 129, 0.25)',
-                                                                                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
-                                                                                }}
+                                                                                onClick={() => openEditHead(fh)}
+                                                                                title="Edit Fee Head"
+                                                                                style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '5px' }}
                                                                             >
-                                                                                <Power size={11} />
+                                                                                <Pencil size={11} /> Edit
                                                                             </button>
                                                                             <button
                                                                                 type="button"
                                                                                 className="btn-ghost"
-                                                                                onClick={(e) => { e.stopPropagation(); startEditPlan(fp); }}
-                                                                                title={`Edit ${fp.name}`}
-                                                                                style={{
-                                                                                    width: '26px',
-                                                                                    height: '26px',
-                                                                                    padding: 0,
-                                                                                    borderRadius: '6px',
-                                                                                    cursor: 'pointer',
-                                                                                    color: '#6C63FF',
-                                                                                    background: 'rgba(108, 99, 255, 0.08)',
-                                                                                    border: '1px solid rgba(108, 99, 255, 0.25)',
-                                                                                    display: 'inline-flex',
-                                                                                    alignItems: 'center',
-                                                                                    justifyContent: 'center'
-                                                                                }}
-                                                                                aria-label={`Edit ${fp.name}`}
+                                                                                onClick={() => toggleFeeHeadActive(fh)}
+                                                                                title={fh.isActive ? 'Deactivate Fee Head' : 'Activate Fee Head'}
+                                                                                style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: fh.isActive ? '#D97706' : '#059669', background: fh.isActive ? 'rgba(245,158,11,0.1)' : 'rgba(16,185,129,0.1)', borderRadius: '5px' }}
                                                                             >
-                                                                                <Pencil size={11} />
+                                                                                <Power size={11} /> {fh.isActive ? 'Deactivate' : 'Activate'}
                                                                             </button>
-                                                                        </>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-
-                                                            {/* Fee Heads Breakdown */}
-                                                            <div style={{
-                                                                background: 'var(--cs-surface-2)',
-                                                                border: '1px solid var(--cs-border)',
-                                                                borderRadius: '8px',
-                                                                padding: '10px 12px',
-                                                                marginTop: '12px',
-                                                                marginBottom: '12px',
-                                                                display: 'flex',
-                                                                flexDirection: 'column',
-                                                                gap: '6px'
-                                                            }}>
-                                                                {fp.items.length === 0 ? (
-                                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textAlign: 'center', padding: '2px 0' }}>
-                                                                        No fee heads configured
-                                                                    </div>
-                                                                ) : (
-                                                                    fp.items.map(item => (
-                                                                        <div key={item.feeHeadId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
-                                                                            <span style={{ color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
-                                                                                <Tag size={11} color="var(--cs-primary)" />
-                                                                                {item.name}
-                                                                            </span>
-                                                                            <span style={{ fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12px' }}>
-                                                                                {formatMoney(item.amount, currency)}
-                                                                            </span>
+                                                                            <button
+                                                                                type="button"
+                                                                                className="btn-ghost"
+                                                                                disabled={Boolean(fh.inUse)}
+                                                                                onClick={() => deleteFeeHead(fh)}
+                                                                                title={fh.inUse ? 'Used in fee plans or invoices — deactivate instead' : 'Delete Fee Head'}
+                                                                                style={{ padding: '4px 8px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px', color: fh.inUse ? 'var(--cs-text-muted)' : '#DC2626', background: fh.inUse ? 'var(--cs-surface-2)' : 'rgba(239,68,68,0.08)', borderRadius: '5px', opacity: fh.inUse ? 0.5 : 1, cursor: fh.inUse ? 'not-allowed' : 'pointer' }}
+                                                                            >
+                                                                                <Trash2 size={11} />
+                                                                            </button>
                                                                         </div>
-                                                                    ))
+                                                                    </td>
                                                                 )}
-                                                            </div>
-                                                        </div>
-
-                                                        {/* Card Footer: Total Cost */}
-                                                        <div>
-                                                            <div style={{
-                                                                borderTop: '1px solid var(--cs-border)',
-                                                                paddingTop: '10px',
-                                                                display: 'flex',
-                                                                justifyContent: 'space-between',
-                                                                alignItems: 'baseline'
-                                                            }}>
-                                                                <div>
-                                                                    <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, color: 'var(--cs-text-muted)' }}>
-                                                                        {hasDisc ? 'Total (Discounted)' : 'Total Fee'}
-                                                                    </div>
-                                                                    {hasDisc && (
-                                                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through' }}>
-                                                                            {formatMoney(subtotal, currency)}
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                                <div style={{
-                                                                    fontSize: '16px',
-                                                                    fontWeight: 800,
-                                                                    color: '#6C63FF',
-                                                                    fontFamily: "'Plus Jakarta Sans', sans-serif"
-                                                                }}>
-                                                                    {formatMoney(finalTotal, currency)}
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-
-                                        {/* Floating Right Arrow */}
-                                        <button
-                                            type="button"
-                                            onClick={scrollNext}
-                                            title="Next card"
-                                            aria-label="Next fee plan card"
-                                            style={{
-                                                position: 'absolute',
-                                                right: '4px',
-                                                top: '50%',
-                                                transform: 'translateY(-50%)',
-                                                zIndex: 10,
-                                                width: '34px',
-                                                height: '34px',
-                                                borderRadius: '50%',
-                                                background: 'var(--cs-surface, #ffffff)',
-                                                border: '1px solid var(--cs-border)',
-                                                boxShadow: '0 3px 10px rgba(0, 0, 0, 0.12)',
-                                                color: '#6C63FF',
-                                                cursor: 'pointer',
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                transition: 'all 0.2s ease'
-                                            }}
-                                            onMouseEnter={e => {
-                                                e.currentTarget.style.transform = 'translateY(-50%) scale(1.08)';
-                                                e.currentTarget.style.background = 'rgba(108, 99, 255, 0.08)';
-                                            }}
-                                            onMouseLeave={e => {
-                                                e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
-                                                e.currentTarget.style.background = 'var(--cs-surface, #ffffff)';
-                                            }}
-                                        >
-                                            <ChevronRight size={18} />
-                                        </button>
-                                    </>
-                                )}
-                            </div>
-                        </div>
-                    </>
-                )}
-                    </>
-                )}
-
-                {activeTab === 'overdue' && (
-                    !overdueData ? <PageState error={overdueError} /> : (
-                    <div>
-                        {/* Overdue KPI Cards */}
-                        {(() => {
-                            const normalizeOverdueItem = (raw: OverdueItem | Record<string, unknown>): OverdueItem => {
-                                const r = raw as Record<string, unknown>;
-                                return {
-                                    invoice_id: String(r.invoice_id ?? r.invoiceId ?? ''),
-                                    invoice_number: String(r.invoice_number ?? r.invoiceNumber ?? ''),
-                                    student_id: String(r.student_id ?? r.studentId ?? ''),
-                                    student_name: String(r.student_name ?? r.studentName ?? ''),
-                                    student_email: (r.student_email ?? r.studentEmail) as string | undefined,
-                                    student_phone: (r.student_phone ?? r.studentPhone) as string | undefined,
-                                    branch_id: (r.branch_id ?? r.branchId) as string | undefined,
-                                    branch_name: (r.branch_name ?? r.branchName) as string | undefined,
-                                    course_id: (r.course_id ?? r.courseId) as string | undefined,
-                                    course_name: (r.course_name ?? r.courseName) as string | undefined,
-                                    batch_id: (r.batch_id ?? r.batchId) as string | undefined,
-                                    batch_name: (r.batch_name ?? r.batchName) as string | undefined,
-                                    billing_period: String(r.billing_period ?? r.billingPeriod ?? ''),
-                                    designation: String(r.designation ?? ''),
-                                    original_amount: Number(r.original_amount ?? r.originalAmount ?? 0),
-                                    late_fee_amount: Number(r.late_fee_amount ?? r.lateFeeAmount ?? 0),
-                                    paid_amount: Number(r.paid_amount ?? r.paidAmount ?? 0),
-                                    balance_amount: Number(r.balance_amount ?? r.balanceAmount ?? 0),
-                                    due_date: String(r.due_date ?? r.dueDate ?? ''),
-                                    days_overdue: Number(r.days_overdue ?? r.daysOverdue ?? 0),
-                                    overdue_status: (r.overdue_status ?? r.overdueStatus ?? 'overdue') as OverdueItem['overdue_status'],
-                                    status: String(r.status ?? ''),
-                                    waived_reason: (r.waived_reason ?? r.waivedReason) as string | null | undefined,
-                                    waived_at: (r.waived_at ?? r.waivedAt) as string | null | undefined,
-                                };
-                            };
-                            const overdueList = (overdueData?.items || []).map(normalizeOverdueItem).filter(item => {
-                                if (selectedBranch && item.branch_id !== selectedBranch) return false;
-                                if (selectedCourse && item.course_id !== selectedCourse) return false;
-                                if (selectedBatch && item.batch_id !== selectedBatch) return false;
-                                if (minDaysFilter && item.days_overdue < Number(minDaysFilter)) return false;
-                                if (overdueSearch.trim()) {
-                                    const q = overdueSearch.toLowerCase();
-                                    return (item.student_name || '').toLowerCase().includes(q) ||
-                                        (item.invoice_number || '').toLowerCase().includes(q) ||
-                                        Boolean(item.student_phone && item.student_phone.includes(q));
-                                }
-                                return true;
-                            });
-
-                            const totalOverdue = overdueList.reduce((acc, i) => acc + (Number(i.balance_amount) || 0), 0);
-                            const totalLateFees = overdueList.reduce((acc, i) => acc + (Number(i.late_fee_amount) || 0), 0);
-                            const inGraceCount = overdueList.filter(i => i.overdue_status === 'in_grace').length;
-                            const waivedCount = overdueList.filter(i => i.overdue_status === 'waived').length;
-
-                            return (
-                                <>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '20px' }}>
-                                        <div className="cs-card" style={{ padding: '20px' }}>
-                                            <div style={{ fontSize: '24px', fontWeight: 800, color: '#EF4444', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
-                                                {formatMoney(totalOverdue, currency)}
-                                            </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Total Overdue Amount</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Across {overdueList.length} overdue invoice(s)</div>
-                                        </div>
-
-                                        <div className="cs-card" style={{ padding: '20px' }}>
-                                            <div style={{ fontSize: '24px', fontWeight: 800, color: '#6C63FF', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
-                                                {overdueList.length}
-                                            </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Overdue Invoices</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Requiring follow-up or collection</div>
-                                        </div>
-
-                                        <div className="cs-card" style={{ padding: '20px' }}>
-                                            <div style={{ fontSize: '24px', fontWeight: 800, color: '#F59E0B', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
-                                                {formatMoney(totalLateFees, currency)}
-                                            </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Assessed Late Fees</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Applied past grace periods</div>
-                                        </div>
-
-                                        <div className="cs-card" style={{ padding: '20px' }}>
-                                            <div style={{ fontSize: '24px', fontWeight: 800, color: '#10B981', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
-                                                {inGraceCount}
-                                            </div>
-                                            <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>In Grace Period</div>
-                                            <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>{waivedCount} late fee(s) waived</div>
-                                        </div>
+                                                            </tr>
+                                                        );
+                                                    })
+                                                )}
+                                            </tbody>
+                                        </table>
                                     </div>
+                                </div>
 
-                                    {/* Filter Bar & Action Card */}
-                                    <div className="cs-card" style={{ marginBottom: '20px' }}>
-                                        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: 1 }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '6px 12px', minWidth: '220px' }}>
-                                                    <Search size={14} color="var(--cs-text-muted)" />
-                                                    <input
-                                                        className="cs-input"
-                                                        placeholder="Search student, invoice, phone..."
-                                                        style={{ background: 'none', border: 'none', padding: 0, boxShadow: 'none', fontSize: '12.5px' }}
-                                                        value={overdueSearch}
-                                                        onChange={e => setOverdueSearch(e.target.value)}
-                                                    />
-                                                </div>
+                                {/* 2. Fee Plans Section */}
+                                <div className="cs-card">
+                                    <div style={{
+                                        padding: '16px 20px',
+                                        borderBottom: '1px solid var(--cs-border)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        flexWrap: 'wrap',
+                                        gap: '12px'
+                                    }}>
+                                        <div>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <div className="section-title" style={{ fontSize: '15px', margin: 0 }}>Fee Plans</div>
+                                                <span className="badge badge-primary" style={{ fontSize: '11px' }}>{data.feePlans.length} plans</span>
+                                            </div>
+                                            <div className="section-subtitle" style={{ marginTop: '2px' }}>
+                                                Fee structures assigned to batches, courses, or individual students
+                                            </div>
+                                        </div>
 
-                                                {!branchScoped && branches && branches.length > 1 && (
-                                                    <select
-                                                        className="cs-input"
-                                                        style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
-                                                        value={selectedBranch}
-                                                        onChange={e => setSelectedBranch(e.target.value)}
-                                                    >
-                                                        <option value="">All Branches</option>
-                                                        {branches.map(b => (
-                                                            <option key={b.branchId} value={b.branchId}>{b.name}</option>
-                                                        ))}
-                                                    </select>
-                                                )}
-
-                                                {courses && courses.length > 0 && (
-                                                    <select
-                                                        className="cs-input"
-                                                        style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
-                                                        value={selectedCourse}
-                                                        onChange={e => setSelectedCourse(e.target.value)}
-                                                    >
-                                                        <option value="">All Courses</option>
-                                                        {courses.map(c => (
-                                                            <option key={c.courseId} value={c.courseId}>{c.title}</option>
-                                                        ))}
-                                                    </select>
-                                                )}
-
-                                                {batches && batches.length > 0 && (
-                                                    <select
-                                                        className="cs-input"
-                                                        style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
-                                                        value={selectedBatch}
-                                                        onChange={e => setSelectedBatch(e.target.value)}
-                                                    >
-                                                        <option value="">All Batches</option>
-                                                        {batches
-                                                            .filter(b => !selectedCourse || b.courseId === selectedCourse)
-                                                            .map(b => (
-                                                                <option key={b.batchId} value={b.batchId}>{b.name}</option>
-                                                            ))}
-                                                    </select>
-                                                )}
-
-                                                <select
-                                                    className="cs-input"
-                                                    style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
-                                                    value={minDaysFilter}
-                                                    onChange={e => setMinDaysFilter(e.target.value)}
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                            {/* Navigation Arrow Buttons */}
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <button
+                                                    type="button"
+                                                    className="btn-ghost"
+                                                    onClick={scrollPrev}
+                                                    title="Previous card"
+                                                    aria-label="Previous fee plan card"
+                                                    style={{
+                                                        width: '32px',
+                                                        height: '32px',
+                                                        padding: 0,
+                                                        borderRadius: '6px',
+                                                        border: '1px solid var(--cs-border)',
+                                                        background: 'var(--cs-surface-2)',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        cursor: 'pointer',
+                                                        color: '#6C63FF',
+                                                        transition: 'all 0.15s ease'
+                                                    }}
+                                                    onMouseEnter={e => (e.currentTarget.style.background = 'rgba(108, 99, 255, 0.12)')}
+                                                    onMouseLeave={e => (e.currentTarget.style.background = 'var(--cs-surface-2)')}
                                                 >
-                                                    <option value="">Any Overdue Days</option>
-                                                    <option value="1">1+ days</option>
-                                                    <option value="7">7+ days</option>
-                                                    <option value="15">15+ days</option>
-                                                    <option value="30">30+ days</option>
-                                                    <option value="60">60+ days</option>
-                                                </select>
+                                                    <ChevronLeft size={16} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="btn-ghost"
+                                                    onClick={scrollNext}
+                                                    title="Next card"
+                                                    aria-label="Next fee plan card"
+                                                    style={{
+                                                        width: '32px',
+                                                        height: '32px',
+                                                        padding: 0,
+                                                        borderRadius: '6px',
+                                                        border: '1px solid var(--cs-border)',
+                                                        background: 'var(--cs-surface-2)',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        cursor: 'pointer',
+                                                        color: '#6C63FF',
+                                                        transition: 'all 0.15s ease'
+                                                    }}
+                                                    onMouseEnter={e => (e.currentTarget.style.background = 'rgba(108, 99, 255, 0.12)')}
+                                                    onMouseLeave={e => (e.currentTarget.style.background = 'var(--cs-surface-2)')}
+                                                >
+                                                    <ChevronRight size={16} />
+                                                </button>
                                             </div>
 
                                             {canEdit && (
                                                 <button
                                                     type="button"
-                                                    className="btn-secondary"
-                                                    onClick={handleRecalculate}
-                                                    disabled={recalculating}
-                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', padding: '6px 14px' }}
+                                                    className="btn-primary"
+                                                    onClick={openAddPlan}
+                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '6px 14px' }}
                                                 >
-                                                    <RefreshCw size={13} className={recalculating ? 'spin' : ''} />
-                                                    {recalculating ? 'Recalculating...' : 'Recalculate Late Fees'}
+                                                    <Plus size={14} /> Create Fee Plan
                                                 </button>
                                             )}
                                         </div>
+                                    </div>
 
-                                        {/* Overdue Invoices Table */}
-                                        <div style={{ width: '100%' }}>
-                                            <table className="cs-table" style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
-                                                <thead>
-                                                    <tr style={{ background: 'var(--cs-surface-2)' }}>
-                                                        <th style={{ width: '122px', padding: '12px 8px 12px 14px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Invoice #</th>
-                                                        <th style={{ width: '17%', padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Student</th>
-                                                        <th style={{ padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Branch / Batch</th>
-                                                        <th style={{ width: '92px', padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Due Date</th>
-                                                        <th style={{ width: '74px', padding: '12px 8px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.25 }}>Days Overdue</th>
-                                                        <th style={{ width: '84px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Tuition Fee</th>
-                                                        <th style={{ width: '72px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Late Fee</th>
-                                                        <th style={{ width: '88px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Balance Due</th>
-                                                        <th style={{ width: '86px', padding: '12px 8px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.25 }}>Status</th>
-                                                        {canEdit && <th style={{ width: '86px', padding: '12px 14px 12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Actions</th>}
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    {overdueList.length === 0 ? (
-                                                        <tr>
-                                                            <td colSpan={canEdit ? 10 : 9} style={{ textAlign: 'center', padding: '40px 16px', color: 'var(--cs-text-muted)' }}>
-                                                                <AlertCircle size={32} style={{ opacity: 0.4, marginBottom: '8px', color: '#10B981' }} />
-                                                                <p style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>No overdue fee invoices</p>
-                                                                <p style={{ margin: '4px 0 0', fontSize: '12px' }}>All active student tuition invoices are settled or within their payment grace periods.</p>
-                                                            </td>
+                                    {/* Plan Cards Carousel Slider */}
+                                    <div style={{ position: 'relative', padding: '16px 12px' }}>
+                                        {data.feePlans.length === 0 ? (
+                                            <div style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--cs-text-muted)' }}>
+                                                <Layers size={32} style={{ opacity: 0.5, marginBottom: '8px' }} />
+                                                <p style={{ margin: '0 0 12px 0', fontSize: '13px' }}>No fee plans configured yet.</p>
+                                                {canEdit && (
+                                                    <button type="button" className="btn-primary" onClick={openAddPlan} style={{ fontSize: '13px', padding: '6px 14px' }}>
+                                                        <Plus size={14} /> Create First Fee Plan
+                                                    </button>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <>
+                                                {/* Floating Left Arrow */}
+                                                <button
+                                                    type="button"
+                                                    onClick={scrollPrev}
+                                                    title="Previous card"
+                                                    aria-label="Previous fee plan card"
+                                                    style={{
+                                                        position: 'absolute',
+                                                        left: '4px',
+                                                        top: '50%',
+                                                        transform: 'translateY(-50%)',
+                                                        zIndex: 10,
+                                                        width: '34px',
+                                                        height: '34px',
+                                                        borderRadius: '50%',
+                                                        background: 'var(--cs-surface, #ffffff)',
+                                                        border: '1px solid var(--cs-border)',
+                                                        boxShadow: '0 3px 10px rgba(0, 0, 0, 0.12)',
+                                                        color: '#6C63FF',
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        transition: 'all 0.2s ease'
+                                                    }}
+                                                    onMouseEnter={e => {
+                                                        e.currentTarget.style.transform = 'translateY(-50%) scale(1.08)';
+                                                        e.currentTarget.style.background = 'rgba(108, 99, 255, 0.08)';
+                                                    }}
+                                                    onMouseLeave={e => {
+                                                        e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
+                                                        e.currentTarget.style.background = 'var(--cs-surface, #ffffff)';
+                                                    }}
+                                                >
+                                                    <ChevronLeft size={18} />
+                                                </button>
+
+                                                {/* Slider Track */}
+                                                <div
+                                                    ref={sliderRef}
+                                                    style={{
+                                                        display: 'flex',
+                                                        gap: '16px',
+                                                        overflowX: 'auto',
+                                                        scrollBehavior: 'smooth',
+                                                        scrollbarWidth: 'none',
+                                                        msOverflowStyle: 'none',
+                                                        padding: '4px 28px',
+                                                        scrollSnapType: 'x mandatory'
+                                                    }}
+                                                >
+                                                    {data.feePlans.map(fp => {
+                                                        const subtotal = fp.items.reduce((sum, it) => sum + Number(it.amount || 0), 0);
+                                                        const isFlatDisc = fp.discountType === 'flat' && Number(fp.discountAmount || 0) > 0;
+                                                        const hasDisc = isFlatDisc || fp.discountPercent > 0;
+                                                        const finalTotal = isFlatDisc
+                                                            ? Math.max(0, subtotal - Number(fp.discountAmount || 0))
+                                                            : (fp.discountPercent > 0 ? Math.round(subtotal * (1 - fp.discountPercent / 100)) : subtotal);
+
+                                                        return (
+                                                            <div
+                                                                key={fp.planId}
+                                                                style={{
+                                                                    flex: '0 0 calc(33.333% - 12px)',
+                                                                    minWidth: '280px',
+                                                                    maxWidth: '380px',
+                                                                    scrollSnapAlign: 'start',
+                                                                    background: 'var(--cs-surface)',
+                                                                    border: '1px solid var(--cs-border)',
+                                                                    borderRadius: '12px',
+                                                                    padding: '16px 18px',
+                                                                    display: 'flex',
+                                                                    flexDirection: 'column',
+                                                                    justifyContent: 'space-between',
+                                                                    boxShadow: '0 1px 4px rgba(0,0,0,0.03)',
+                                                                    position: 'relative'
+                                                                }}
+                                                            >
+                                                                {/* Card Header */}
+                                                                <div>
+                                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                                                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                                                            <div style={{
+                                                                                fontWeight: 700,
+                                                                                fontSize: '14px',
+                                                                                color: 'var(--cs-text-primary)',
+                                                                                fontFamily: "'Plus Jakarta Sans', sans-serif",
+                                                                                lineHeight: 1.3
+                                                                            }}>
+                                                                                {fp.name}
+                                                                            </div>
+                                                                            <div style={{
+                                                                                fontSize: '11px',
+                                                                                color: 'var(--cs-text-muted)',
+                                                                                marginTop: '3px',
+                                                                                display: 'flex',
+                                                                                alignItems: 'center',
+                                                                                gap: '4px'
+                                                                            }}>
+                                                                                <Users size={11} color="var(--cs-text-muted)" />
+                                                                                <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                                                    {fp.appliedTo}
+                                                                                </span>
+                                                                            </div>
+                                                                        </div>
+
+                                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                                                                            {isFlatDisc ? (
+                                                                                <span className="badge badge-warning" style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px' }}>
+                                                                                    {formatMoney(Number(fp.discountAmount || 0), currency)} off
+                                                                                </span>
+                                                                            ) : fp.discountPercent > 0 && (
+                                                                                <span className="badge badge-warning" style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px' }}>
+                                                                                    <Percent size={9} /> {fp.discountPercent}%
+                                                                                </span>
+                                                                            )}
+                                                                            <span className={`badge ${fp.isActive ? 'badge-success' : 'badge-secondary'}`} style={{ fontSize: '10px', padding: '2px 6px' }}>
+                                                                                {fp.isActive ? 'Active' : 'Inactive'}
+                                                                            </span>
+                                                                            {canEdit && (
+                                                                                <>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className="btn-ghost"
+                                                                                        onClick={(e) => { e.stopPropagation(); toggleFeePlanActive(fp); }}
+                                                                                        title={fp.isActive ? `Deactivate ${fp.name}` : `Activate ${fp.name}`}
+                                                                                        style={{
+                                                                                            width: '26px', height: '26px', padding: 0, borderRadius: '6px', cursor: 'pointer',
+                                                                                            color: fp.isActive ? '#D97706' : '#059669',
+                                                                                            background: fp.isActive ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                                                                                            border: fp.isActive ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(16, 185, 129, 0.25)',
+                                                                                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
+                                                                                        }}
+                                                                                    >
+                                                                                        <Power size={11} />
+                                                                                    </button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className="btn-ghost"
+                                                                                        onClick={(e) => { e.stopPropagation(); startEditPlan(fp); }}
+                                                                                        title={`Edit ${fp.name}`}
+                                                                                        style={{
+                                                                                            width: '26px',
+                                                                                            height: '26px',
+                                                                                            padding: 0,
+                                                                                            borderRadius: '6px',
+                                                                                            cursor: 'pointer',
+                                                                                            color: '#6C63FF',
+                                                                                            background: 'rgba(108, 99, 255, 0.08)',
+                                                                                            border: '1px solid rgba(108, 99, 255, 0.25)',
+                                                                                            display: 'inline-flex',
+                                                                                            alignItems: 'center',
+                                                                                            justifyContent: 'center'
+                                                                                        }}
+                                                                                        aria-label={`Edit ${fp.name}`}
+                                                                                    >
+                                                                                        <Pencil size={11} />
+                                                                                    </button>
+                                                                                </>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+
+                                                                    {/* Fee Heads Breakdown */}
+                                                                    <div style={{
+                                                                        background: 'var(--cs-surface-2)',
+                                                                        border: '1px solid var(--cs-border)',
+                                                                        borderRadius: '8px',
+                                                                        padding: '10px 12px',
+                                                                        marginTop: '12px',
+                                                                        marginBottom: '12px',
+                                                                        display: 'flex',
+                                                                        flexDirection: 'column',
+                                                                        gap: '6px'
+                                                                    }}>
+                                                                        {fp.items.length === 0 ? (
+                                                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textAlign: 'center', padding: '2px 0' }}>
+                                                                                No fee heads configured
+                                                                            </div>
+                                                                        ) : (
+                                                                            fp.items.map(item => (
+                                                                                <div key={item.feeHeadId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
+                                                                                    <span style={{ color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+                                                                                        <Tag size={11} color="var(--cs-primary)" />
+                                                                                        {item.name}
+                                                                                    </span>
+                                                                                    <span style={{ fontWeight: 600, color: 'var(--cs-text-primary)', fontSize: '12px' }}>
+                                                                                        {formatMoney(item.amount, currency)}
+                                                                                    </span>
+                                                                                </div>
+                                                                            ))
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+
+                                                                {/* Card Footer: Total Cost */}
+                                                                <div>
+                                                                    <div style={{
+                                                                        borderTop: '1px solid var(--cs-border)',
+                                                                        paddingTop: '10px',
+                                                                        display: 'flex',
+                                                                        justifyContent: 'space-between',
+                                                                        alignItems: 'baseline'
+                                                                    }}>
+                                                                        <div>
+                                                                            <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, color: 'var(--cs-text-muted)' }}>
+                                                                                {hasDisc ? 'Total (Discounted)' : 'Total Fee'}
+                                                                            </div>
+                                                                            {hasDisc && (
+                                                                                <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through' }}>
+                                                                                    {formatMoney(subtotal, currency)}
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
+                                                                        <div style={{
+                                                                            fontSize: '16px',
+                                                                            fontWeight: 800,
+                                                                            color: '#6C63FF',
+                                                                            fontFamily: "'Plus Jakarta Sans', sans-serif"
+                                                                        }}>
+                                                                            {formatMoney(finalTotal, currency)}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+
+                                                {/* Floating Right Arrow */}
+                                                <button
+                                                    type="button"
+                                                    onClick={scrollNext}
+                                                    title="Next card"
+                                                    aria-label="Next fee plan card"
+                                                    style={{
+                                                        position: 'absolute',
+                                                        right: '4px',
+                                                        top: '50%',
+                                                        transform: 'translateY(-50%)',
+                                                        zIndex: 10,
+                                                        width: '34px',
+                                                        height: '34px',
+                                                        borderRadius: '50%',
+                                                        background: 'var(--cs-surface, #ffffff)',
+                                                        border: '1px solid var(--cs-border)',
+                                                        boxShadow: '0 3px 10px rgba(0, 0, 0, 0.12)',
+                                                        color: '#6C63FF',
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        transition: 'all 0.2s ease'
+                                                    }}
+                                                    onMouseEnter={e => {
+                                                        e.currentTarget.style.transform = 'translateY(-50%) scale(1.08)';
+                                                        e.currentTarget.style.background = 'rgba(108, 99, 255, 0.08)';
+                                                    }}
+                                                    onMouseLeave={e => {
+                                                        e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
+                                                        e.currentTarget.style.background = 'var(--cs-surface, #ffffff)';
+                                                    }}
+                                                >
+                                                    <ChevronRight size={18} />
+                                                </button>
+                                            </>
+                                        )}
+                                    </div>
+                                </div>
+                            </>
+                        )}
+                    </>
+                )}
+
+                {activeTab === 'overdue' && (
+                    !overdueData ? <PageState error={overdueError} /> : (
+                        <div>
+                            {/* Overdue KPI Cards */}
+                            {(() => {
+                                const normalizeOverdueItem = (raw: OverdueItem | Record<string, unknown>): OverdueItem => {
+                                    const r = raw as Record<string, unknown>;
+                                    return {
+                                        invoice_id: String(r.invoice_id ?? r.invoiceId ?? ''),
+                                        invoice_number: String(r.invoice_number ?? r.invoiceNumber ?? ''),
+                                        student_id: String(r.student_id ?? r.studentId ?? ''),
+                                        student_name: String(r.student_name ?? r.studentName ?? ''),
+                                        student_email: (r.student_email ?? r.studentEmail) as string | undefined,
+                                        student_phone: (r.student_phone ?? r.studentPhone) as string | undefined,
+                                        branch_id: (r.branch_id ?? r.branchId) as string | undefined,
+                                        branch_name: (r.branch_name ?? r.branchName) as string | undefined,
+                                        course_id: (r.course_id ?? r.courseId) as string | undefined,
+                                        course_name: (r.course_name ?? r.courseName) as string | undefined,
+                                        batch_id: (r.batch_id ?? r.batchId) as string | undefined,
+                                        batch_name: (r.batch_name ?? r.batchName) as string | undefined,
+                                        billing_period: String(r.billing_period ?? r.billingPeriod ?? ''),
+                                        designation: String(r.designation ?? ''),
+                                        original_amount: Number(r.original_amount ?? r.originalAmount ?? 0),
+                                        late_fee_amount: Number(r.late_fee_amount ?? r.lateFeeAmount ?? 0),
+                                        paid_amount: Number(r.paid_amount ?? r.paidAmount ?? 0),
+                                        balance_amount: Number(r.balance_amount ?? r.balanceAmount ?? 0),
+                                        due_date: String(r.due_date ?? r.dueDate ?? ''),
+                                        days_overdue: Math.max(Number(r.days_overdue ?? r.daysOverdue ?? 0), daysSince(String(r.due_date ?? r.dueDate ?? ''))),
+                                        overdue_status: (r.overdue_status ?? r.overdueStatus ?? 'overdue') as OverdueItem['overdue_status'],
+                                        status: String(r.status ?? ''),
+                                        waived_reason: (r.waived_reason ?? r.waivedReason) as string | null | undefined,
+                                        waived_at: (r.waived_at ?? r.waivedAt) as string | null | undefined,
+                                    };
+                                };
+                                const overdueList = (overdueData?.items || []).map(normalizeOverdueItem).filter(item => {
+                                    if (selectedBranch && item.branch_id !== selectedBranch) return false;
+                                    if (selectedCourse && item.course_id !== selectedCourse) return false;
+                                    if (selectedBatch && item.batch_id !== selectedBatch) return false;
+                                    if (minDaysFilter && item.days_overdue < Number(minDaysFilter)) return false;
+                                    if (overdueSearch.trim()) {
+                                        const q = overdueSearch.toLowerCase();
+                                        return (item.student_name || '').toLowerCase().includes(q) ||
+                                            (item.invoice_number || '').toLowerCase().includes(q) ||
+                                            Boolean(item.student_phone && item.student_phone.includes(q));
+                                    }
+                                    return true;
+                                });
+
+                                const totalOverdue = overdueList.reduce((acc, i) => acc + (Number(i.balance_amount) || 0), 0);
+                                const totalLateFees = overdueList.reduce((acc, i) => acc + (Number(i.late_fee_amount) || 0), 0);
+                                const inGraceCount = overdueList.filter(i => i.overdue_status === 'in_grace').length;
+                                const waivedCount = overdueList.filter(i => i.overdue_status === 'waived').length;
+
+                                return (
+                                    <>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '20px' }}>
+                                            <div className="cs-card" style={{ padding: '20px' }}>
+                                                <div style={{ fontSize: '24px', fontWeight: 800, color: '#EF4444', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
+                                                    {formatMoney(totalOverdue, currency)}
+                                                </div>
+                                                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Total overdue</div>
+                                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Across {overdueList.length} unpaid installment{overdueList.length === 1 ? '' : 's'}</div>
+                                            </div>
+
+                                            <div className="cs-card" style={{ padding: '20px' }}>
+                                                <div style={{ fontSize: '24px', fontWeight: 800, color: '#6C63FF', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
+                                                    {overdueList.length}
+                                                </div>
+                                                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Installments to follow up</div>
+                                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Past their due date and not fully paid</div>
+                                            </div>
+
+                                            <div className="cs-card" style={{ padding: '20px' }}>
+                                                <div style={{ fontSize: '24px', fontWeight: 800, color: '#F59E0B', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
+                                                    {formatMoney(totalLateFees, currency)}
+                                                </div>
+                                                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>Late fees added</div>
+                                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>Added after the grace days</div>
+                                            </div>
+
+                                            <div className="cs-card" style={{ padding: '20px' }}>
+                                                <div style={{ fontSize: '24px', fontWeight: 800, color: '#10B981', fontFamily: "'Plus Jakarta Sans', sans-serif", marginBottom: '4px' }}>
+                                                    {inGraceCount}
+                                                </div>
+                                                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', fontWeight: 600 }}>In grace period</div>
+                                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>No late fee yet · {waivedCount} waived</div>
+                                            </div>
+                                        </div>
+
+                                        {/* Filter Bar & Action Card */}
+                                        <div className="cs-card" style={{ marginBottom: '20px' }}>
+                                            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: 1 }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '6px 12px', minWidth: '220px' }}>
+                                                        <Search size={14} color="var(--cs-text-muted)" />
+                                                        <input
+                                                            className="cs-input"
+                                                            placeholder={`Search ${L.studentLower}, invoice, phone...`}
+                                                            style={{ background: 'none', border: 'none', padding: 0, boxShadow: 'none', fontSize: '12.5px' }}
+                                                            value={overdueSearch}
+                                                            onChange={e => setOverdueSearch(e.target.value)}
+                                                        />
+                                                    </div>
+
+                                                    {!branchScoped && branches && branches.length > 1 && (
+                                                        <select
+                                                            className="cs-input"
+                                                            style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                            value={selectedBranch}
+                                                            onChange={e => setSelectedBranch(e.target.value)}
+                                                        >
+                                                            <option value="">All Branches</option>
+                                                            {branches.map(b => (
+                                                                <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                                                            ))}
+                                                        </select>
+                                                    )}
+
+                                                    {courses && courses.length > 0 && (
+                                                        <select
+                                                            className="cs-input"
+                                                            style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                            value={selectedCourse}
+                                                            onChange={e => setSelectedCourse(e.target.value)}
+                                                        >
+                                                            <option value="">All {L.courses}</option>
+                                                            {courses.map(c => (
+                                                                <option key={c.courseId} value={c.courseId}>{c.title}</option>
+                                                            ))}
+                                                        </select>
+                                                    )}
+
+                                                    {batches && batches.length > 0 && (
+                                                        <select
+                                                            className="cs-input"
+                                                            style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                            value={selectedBatch}
+                                                            onChange={e => setSelectedBatch(e.target.value)}
+                                                        >
+                                                            <option value="">All {L.batches}</option>
+                                                            {batches
+                                                                .filter(b => !selectedCourse || b.courseId === selectedCourse)
+                                                                .map(b => (
+                                                                    <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                                                                ))}
+                                                        </select>
+                                                    )}
+
+                                                    <select
+                                                        className="cs-input"
+                                                        style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                        value={minDaysFilter}
+                                                        onChange={e => setMinDaysFilter(e.target.value)}
+                                                    >
+                                                        <option value="">Any Overdue Days</option>
+                                                        <option value="1">1+ days</option>
+                                                        <option value="7">7+ days</option>
+                                                        <option value="15">15+ days</option>
+                                                        <option value="30">30+ days</option>
+                                                        <option value="60">60+ days</option>
+                                                    </select>
+                                                </div>
+
+                                                {canEdit && (
+                                                    <button
+                                                        type="button"
+                                                        className="btn-secondary"
+                                                        onClick={handleRecalculate}
+                                                        title="Recounts days overdue and adds late fees where the grace days have passed"
+                                                        disabled={recalculating}
+                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', padding: '6px 14px' }}
+                                                    >
+                                                        <RefreshCw size={13} className={recalculating ? 'spin' : ''} />
+                                                        {recalculating ? 'Updating…' : 'Update late fees'}
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            {/* Overdue Invoices Table */}
+                                            <div style={{ width: '100%' }}>
+                                                <table className="cs-table" style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
+                                                    <thead>
+                                                        <tr style={{ background: 'var(--cs-surface-2)' }}>
+                                                            <th style={{ width: '122px', padding: '12px 8px 12px 14px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Invoice #</th>
+                                                            <th style={{ width: '17%', padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>{L.student}</th>
+                                                            <th style={{ padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Branch / {L.batch}</th>
+                                                            <th style={{ width: '92px', padding: '12px 8px', textAlign: 'left', whiteSpace: 'normal', lineHeight: 1.25 }}>Due Date</th>
+                                                            <th style={{ width: '74px', padding: '12px 8px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.25 }}>Days Overdue</th>
+                                                            <th style={{ width: '84px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>{L.tuitionFee}</th>
+                                                            <th style={{ width: '72px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Late Fee</th>
+                                                            <th style={{ width: '88px', padding: '12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Balance Due</th>
+                                                            <th style={{ width: '86px', padding: '12px 8px', textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.25 }}>Status</th>
+                                                            {canEdit && <th style={{ width: '86px', padding: '12px 14px 12px 8px', textAlign: 'right', whiteSpace: 'normal', lineHeight: 1.25 }}>Actions</th>}
                                                         </tr>
-                                                    ) : (
-                                                        overdueList.map(inv => {
-                                                            const hasLateFee = Number(inv.late_fee_amount || 0) > 0;
-                                                            const cleanDesignation = inv.designation ? inv.designation.replace(/\s*\(undefined\)/gi, '') : '';
-                                                            return (
-                                                                <tr key={inv.invoice_id}>
-                                                                    <td style={{ padding: '10px 8px 10px 14px', verticalAlign: 'middle', textAlign: 'left' }}>
-                                                                        <code style={{ fontSize: '10.5px', background: 'var(--cs-surface-2)', padding: '2px 5px', borderRadius: '4px', color: '#8B85FF', display: 'inline-block', maxWidth: '100%', overflowWrap: 'anywhere', whiteSpace: 'normal' }}>
-                                                                            {inv.invoice_number}
-                                                                        </code>
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left' }}>
-                                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                                                                            <div className="avatar-placeholder" style={{ width: 28, height: 28, fontSize: '11px', flexShrink: 0 }}>
-                                                                                {initials(inv.student_name)}
+                                                    </thead>
+                                                    <tbody>
+                                                        {overdueList.length === 0 ? (
+                                                            <tr>
+                                                                <td colSpan={canEdit ? 10 : 9} style={{ textAlign: 'center', padding: '40px 16px', color: 'var(--cs-text-muted)' }}>
+                                                                    <AlertCircle size={32} style={{ opacity: 0.4, marginBottom: '8px', color: '#10B981' }} />
+                                                                    <p style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>No overdue fee invoices</p>
+                                                                    <p style={{ margin: '4px 0 0', fontSize: '12px' }}>All active {L.studentLower} {L.tuitionFee.toLowerCase()} invoices are settled or within their payment grace periods.</p>
+                                                                </td>
+                                                            </tr>
+                                                        ) : (
+                                                            overdueList.map(inv => {
+                                                                const hasLateFee = Number(inv.late_fee_amount || 0) > 0;
+                                                                const cleanDesignation = inv.designation ? inv.designation.replace(/\s*\(undefined\)/gi, '') : '';
+                                                                return (
+                                                                    <tr key={inv.invoice_id}>
+                                                                        <td style={{ padding: '10px 8px 10px 14px', verticalAlign: 'middle', textAlign: 'left' }}>
+                                                                            <code style={{ fontSize: '10.5px', background: 'var(--cs-surface-2)', padding: '2px 5px', borderRadius: '4px', color: '#8B85FF', display: 'inline-block', maxWidth: '100%', overflowWrap: 'anywhere', whiteSpace: 'normal' }}>
+                                                                                {inv.invoice_number}
+                                                                            </code>
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left' }}>
+                                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                                                                <div className="avatar-placeholder" style={{ width: 28, height: 28, fontSize: '11px', flexShrink: 0 }}>
+                                                                                    {initials(inv.student_name)}
+                                                                                </div>
+                                                                                <div style={{ minWidth: 0, flex: 1 }}>
+                                                                                    <div style={{ fontWeight: 600, fontSize: '12.5px', color: 'var(--cs-text-primary)', overflowWrap: 'anywhere', lineHeight: 1.25 }}>{inv.student_name || '—'}</div>
+                                                                                    {inv.student_phone && (
+                                                                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere' }}>{inv.student_phone}</div>
+                                                                                    )}
+                                                                                </div>
                                                                             </div>
-                                                                            <div style={{ minWidth: 0, flex: 1 }}>
-                                                                                <div style={{ fontWeight: 600, fontSize: '12.5px', color: 'var(--cs-text-primary)', overflowWrap: 'anywhere', lineHeight: 1.25 }}>{inv.student_name || '—'}</div>
-                                                                                {inv.student_phone && (
-                                                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere' }}>{inv.student_phone}</div>
-                                                                                )}
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left' }}>
+                                                                            <div style={{ fontSize: '12px', fontWeight: 500, overflowWrap: 'anywhere' }}>{inv.branch_name || '—'}</div>
+                                                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere', lineHeight: 1.3 }}>
+                                                                                {inv.course_name ? `${inv.course_name}${inv.batch_name ? ` • ${inv.batch_name}` : ''}` : cleanDesignation}
                                                                             </div>
-                                                                        </div>
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left' }}>
-                                                                        <div style={{ fontSize: '12px', fontWeight: 500, overflowWrap: 'anywhere' }}>{inv.branch_name || '—'}</div>
-                                                                        <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', overflowWrap: 'anywhere', lineHeight: 1.3 }}>
-                                                                            {inv.course_name ? `${inv.course_name}${inv.batch_name ? ` • ${inv.batch_name}` : ''}` : cleanDesignation}
-                                                                        </div>
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left', fontSize: '12px', whiteSpace: 'normal', lineHeight: 1.25 }}>
-                                                                        {formatDate(inv.due_date)}
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                                                        {inv.days_overdue > 0 ? (
-                                                                            <span style={{ fontWeight: 700, color: '#EF4444', fontSize: '12px' }}>
-                                                                                {inv.days_overdue} days
-                                                                            </span>
-                                                                        ) : (
-                                                                            <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>0 days</span>
-                                                                        )}
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                                                                        {formatMoney(inv.original_amount, currency)}
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', whiteSpace: 'nowrap' }}>
-                                                                        {hasLateFee ? (
-                                                                            <span style={{ color: '#EF4444', fontWeight: 700 }}>
-                                                                                +{formatMoney(inv.late_fee_amount, currency)}
-                                                                            </span>
-                                                                        ) : (
-                                                                            <span style={{ color: 'var(--cs-text-muted)' }}>₹0</span>
-                                                                        )}
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 800, color: '#EF4444', whiteSpace: 'nowrap' }}>
-                                                                        {formatMoney(inv.balance_amount, currency)}
-                                                                    </td>
-                                                                    <td style={{ padding: '10px 8px', textAlign: 'center', verticalAlign: 'middle' }}>
-                                                                        {inv.overdue_status === 'waived' ? (
-                                                                            <span className="badge badge-secondary" title={inv.waived_reason ? `Reason: ${inv.waived_reason}` : 'Waived'}>
-                                                                                Waived
-                                                                            </span>
-                                                                        ) : inv.overdue_status === 'in_grace' ? (
-                                                                            <span className="badge badge-warning">
-                                                                                In Grace
-                                                                            </span>
-                                                                        ) : (
-                                                                            <span className="badge badge-danger">
-                                                                                Overdue
-                                                                            </span>
-                                                                        )}
-                                                                    </td>
-                                                                    {canEdit && (
-                                                                        <td style={{ padding: '10px 14px 10px 8px', textAlign: 'right', verticalAlign: 'middle' }}>
-                                                                            {hasLateFee && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    className="btn-secondary"
-                                                                                    onClick={() => {
-                                                                                        setWaivingInvoice(inv);
-                                                                                        setWaiveReason('');
-                                                                                        setWaiveError(null);
-                                                                                    }}
-                                                                                    style={{ fontSize: '11px', padding: '4px 8px', color: '#EF4444', borderColor: 'rgba(239, 68, 68, 0.3)', whiteSpace: 'normal', lineHeight: 1.2 }}
-                                                                                >
-                                                                                    Waive Late Fee
-                                                                                </button>
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'left', fontSize: '12px', whiteSpace: 'normal', lineHeight: 1.25 }}>
+                                                                            {formatDate(inv.due_date)}
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                                                            {inv.days_overdue > 0 ? (
+                                                                                <span style={{ fontWeight: 700, color: '#EF4444', fontSize: '12px' }}>
+                                                                                    {inv.days_overdue} day{inv.days_overdue === 1 ? '' : 's'}
+                                                                                </span>
+                                                                            ) : (
+                                                                                <span style={{ color: 'var(--cs-text-muted)', fontSize: '12px' }}>Due today</span>
                                                                             )}
                                                                         </td>
-                                                                    )}
-                                                                </tr>
-                                                            );
-                                                        })
-                                                    )}
-                                                </tbody>
-                                            </table>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                                                            {formatMoney(inv.original_amount, currency)}
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', whiteSpace: 'nowrap' }}>
+                                                                            {hasLateFee ? (
+                                                                                <span style={{ color: '#EF4444', fontWeight: 700 }}>
+                                                                                    +{formatMoney(inv.late_fee_amount, currency)}
+                                                                                </span>
+                                                                            ) : (
+                                                                                <span style={{ color: 'var(--cs-text-muted)' }}>₹0</span>
+                                                                            )}
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', textAlign: 'right', fontSize: '12.5px', fontWeight: 800, color: '#EF4444', whiteSpace: 'nowrap' }}>
+                                                                            {formatMoney(inv.balance_amount, currency)}
+                                                                        </td>
+                                                                        <td style={{ padding: '10px 8px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                                                            {inv.overdue_status === 'waived' ? (
+                                                                                <span className="badge badge-secondary" title={inv.waived_reason ? `Reason: ${inv.waived_reason}` : 'Waived'}>
+                                                                                    Waived
+                                                                                </span>
+                                                                            ) : inv.overdue_status === 'in_grace' ? (
+                                                                                <span className="badge badge-warning">
+                                                                                    In Grace
+                                                                                </span>
+                                                                            ) : (
+                                                                                <span className="badge badge-danger">
+                                                                                    Overdue
+                                                                                </span>
+                                                                            )}
+                                                                        </td>
+                                                                        {canEdit && (
+                                                                            <td style={{ padding: '10px 14px 10px 8px', textAlign: 'right', verticalAlign: 'middle' }}>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    className="btn-primary"
+                                                                                    onClick={() => { setActiveTab('collection'); loadBreakdownForStudent(inv.student_id); }}
+                                                                                    title={`Open ${inv.student_name}'s fees to record a payment`}
+                                                                                    style={{ fontSize: '11.5px', padding: '5px 12px', marginBottom: hasLateFee ? '6px' : 0 }}
+                                                                                >
+                                                                                    Collect
+                                                                                </button>
+                                                                                {hasLateFee && (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className="btn-secondary"
+                                                                                        onClick={() => {
+                                                                                            setWaivingInvoice(inv);
+                                                                                            setWaiveReason('');
+                                                                                            setWaiveError(null);
+                                                                                        }}
+                                                                                        style={{ fontSize: '11px', padding: '4px 8px', color: '#EF4444', borderColor: 'rgba(239, 68, 68, 0.3)', whiteSpace: 'normal', lineHeight: 1.2 }}
+                                                                                    >
+                                                                                        Waive Late Fee
+                                                                                    </button>
+                                                                                )}
+                                                                            </td>
+                                                                        )}
+                                                                    </tr>
+                                                                );
+                                                            })
+                                                        )}
+                                                    </tbody>
+                                                </table>
+                                            </div>
                                         </div>
-                                    </div>
-                                </>
-                            );
-                        })()}
-                    </div>
+                                    </>
+                                );
+                            })()}
+                        </div>
                     )
                 )}
             </div>
@@ -2039,9 +2226,12 @@ export default function FeesPage() {
                                 className="cs-input"
                                 required
                                 placeholder="e.g. Monthly Tuition, Costume & Stage, Exam Fee"
+                                maxLength={150}
                                 value={headForm.name}
                                 onChange={e => setHeadForm({ ...headForm, name: e.target.value })}
+                                aria-invalid={Boolean(headErrors.name)}
                             />
+                            <FieldError message={headErrors.name} />
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
@@ -2051,9 +2241,12 @@ export default function FeesPage() {
                                     className="cs-input"
                                     required
                                     placeholder="e.g. FH-TUI, FH-ADM"
+                                    maxLength={headOriginalCode && headOriginalCode.length > 20 ? headOriginalCode.length : 20}
                                     value={headForm.code}
-                                    onChange={e => setHeadForm({ ...headForm, code: e.target.value })}
+                                    onChange={e => setHeadForm({ ...headForm, code: e.target.value.toUpperCase() })}
+                                    aria-invalid={Boolean(headErrors.code)}
                                 />
+                                <FieldError message={headErrors.code} />
                             </div>
                             <div>
                                 <label className="cs-label">Fee Type *</label>
@@ -2092,9 +2285,12 @@ export default function FeesPage() {
                             <input
                                 className="cs-input"
                                 placeholder="Optional notes about when this fee applies"
+                                maxLength={500}
                                 value={headForm.description}
                                 onChange={e => setHeadForm({ ...headForm, description: e.target.value })}
+                                aria-invalid={Boolean(headErrors.description)}
                             />
+                            <FieldError message={headErrors.description} />
                         </div>
 
                         {branches && branches.length > 0 && (
@@ -2165,298 +2361,351 @@ export default function FeesPage() {
 
             {/* 2. Create Fee Plan Modal */}
             {showAddPlan && (
-                <Modal title="Create New Fee Plan" onClose={() => setShowAddPlan(false)}>
-                    <form onSubmit={submitAddPlan} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div>
-                            <label className="cs-label">Plan Name *</label>
-                            <input
-                                className="cs-input"
-                                required
-                                placeholder="e.g. Kathak Comprehensive Track, Regular Weekly Plan"
-                                value={addPlanForm.name}
-                                onChange={e => setAddPlanForm({ ...addPlanForm, name: e.target.value })}
-                            />
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                            <div>
-                                <label className="cs-label">Branch</label>
-                                <select
-                                    className="cs-input"
-                                    value={addPlanForm.branchId}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, branchId: e.target.value, batchId: '' })}
-                                >
-                                    <option value="">All Branches</option>
-                                    {branches?.map(b => (
-                                        <option key={b.branchId} value={b.branchId}>{b.name}</option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">Applicable Course</label>
-                                <select
-                                    className="cs-input"
-                                    value={addPlanForm.courseId}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, courseId: e.target.value, batchId: '' })}
-                                >
-                                    <option value="">General (Selected Students / All)</option>
-                                    {courses?.map(c => (
-                                        <option key={c.courseId} value={c.courseId}>
-                                            {c.title} ({c.code})
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">Applicable Batch (optional)</label>
-                                <select
-                                    className="cs-input"
-                                    value={addPlanForm.batchId}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, batchId: e.target.value })}
-                                >
-                                    <option value="">All Batches</option>
-                                    {batches?.filter(b => (!addPlanForm.courseId || b.courseId === addPlanForm.courseId) && (!addPlanForm.branchId || b.branchId === addPlanForm.branchId)).map(b => (
-                                        <option key={b.batchId} value={b.batchId}>{b.name}</option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">Subject Applicability</label>
-                                <select
-                                    className="cs-input"
-                                    value={addPlanForm.subjectApplicability}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, subjectApplicability: e.target.value })}
-                                >
-                                    <option value="selected_subjects">Selected Subjects (Recommended)</option>
-                                    <option value="all_subjects">All Course Subjects</option>
-                                    <option value="not_applicable">Not Subject-Based</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label className="cs-label">Payment Mode</label>
-                                <select
-                                    className="cs-input"
-                                    value={addPlanForm.paymentMode}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, paymentMode: e.target.value as 'one_time' | 'installment' })}
-                                >
-                                    <option value="one_time">One-Time Payment</option>
-                                    <option value="installment">Installment Payment</option>
-                                </select>
-                            </div>
-                            <div>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-                                    <label className="cs-label" style={{ marginBottom: 0 }}>
-                                        {addPlanForm.discountType === 'flat' ? 'Discount Amount (₹)' : 'Discount Percentage (%)'}
-                                    </label>
-                                    <div style={{ display: 'inline-flex', borderRadius: '6px', border: '1px solid var(--cs-border)', overflow: 'hidden', background: 'var(--cs-surface-2)' }}>
-                                        <button
-                                            type="button"
-                                            onClick={() => setAddPlanForm({ ...addPlanForm, discountType: 'percent' })}
-                                            style={{
-                                                padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
-                                                background: addPlanForm.discountType === 'percent' ? '#6C63FF' : 'transparent',
-                                                color: addPlanForm.discountType === 'percent' ? '#FFFFFF' : 'var(--cs-text-secondary)',
-                                            }}
-                                        >%</button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setAddPlanForm({ ...addPlanForm, discountType: 'flat' })}
-                                            style={{
-                                                padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
-                                                background: addPlanForm.discountType === 'flat' ? '#6C63FF' : 'transparent',
-                                                color: addPlanForm.discountType === 'flat' ? '#FFFFFF' : 'var(--cs-text-secondary)',
-                                            }}
-                                        >₹</button>
-                                    </div>
-                                </div>
-                                {addPlanForm.discountType === 'flat' ? (
-                                    <input
-                                        className="cs-input"
-                                        type="number"
-                                        min="0"
-                                        step="1"
-                                        placeholder="e.g. 500"
-                                        value={addPlanForm.discountAmount}
-                                        onChange={e => setAddPlanForm({ ...addPlanForm, discountAmount: e.target.value })}
-                                    />
-                                ) : (
-                                    <input
-                                        className="cs-input"
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="1"
-                                        value={addPlanForm.discountPercent}
-                                        onChange={e => setAddPlanForm({ ...addPlanForm, discountPercent: e.target.value })}
-                                    />
-                                )}
-                            </div>
-                            {addPlanForm.paymentMode === 'installment' && (
-                                <>
-                                    <div>
-                                        <label className="cs-label">Installment Frequency</label>
-                                        <select
-                                            className="cs-input"
-                                            value={addPlanForm.installmentFrequency}
-                                            onChange={e => setAddPlanForm({ ...addPlanForm, installmentFrequency: e.target.value })}
-                                        >
-                                            <option value="monthly">Monthly</option>
-                                            <option value="every_2_months">Every 2 Months</option>
-                                            <option value="quarterly">Quarterly</option>
-                                            <option value="half-yearly">Half-Yearly</option>
-                                            <option value="yearly">Yearly</option>
-                                            <option value="custom">Custom</option>
-                                        </select>
+                <Modal title="Create New Fee Plan" onClose={() => setShowAddPlan(false)} maxWidth="920px">
+                    <form onSubmit={submitAddPlan} className="space-y-4">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                            {/* Left Column: Plan Details & Schedule */}
+                            <div className="lg:col-span-7 flex flex-col gap-3.5">
+                                <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                        Plan &amp; Eligibility
                                     </div>
                                     <div>
-                                        <label className="cs-label">Installment Count</label>
+                                        <label className="cs-label">Plan Name *</label>
                                         <input
                                             className="cs-input"
-                                            type="number"
-                                            min="2"
-                                            max="36"
-                                            value={addPlanForm.installmentCount}
-                                            onChange={e => setAddPlanForm({ ...addPlanForm, installmentCount: e.target.value })}
+                                            style={{ background: '#fff' }}
+                                            required
+                                            placeholder={category === 'sports' ? 'e.g. Football Pro Monthly, Cricket Annual Plan' : 'e.g. Kathak Comprehensive Track, Regular Weekly Plan'}
+                                            maxLength={150}
+                                            value={addPlanForm.name}
+                                            onChange={e => setAddPlanForm({ ...addPlanForm, name: e.target.value })}
+                                            aria-invalid={Boolean(addPlanErrors.name)}
                                         />
+                                        <FieldError message={addPlanErrors.name} />
                                     </div>
-                                </>
-                            )}
-                            <div>
-                                <label className="cs-label">Effective Start Date</label>
-                                <input
-                                    className="cs-input"
-                                    type="date"
-                                    value={addPlanForm.effectiveStartDate}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, effectiveStartDate: e.target.value })}
-                                />
-                            </div>
-                            <div>
-                                <label className="cs-label">Effective End Date (optional)</label>
-                                <input
-                                    className="cs-input"
-                                    type="date"
-                                    value={addPlanForm.effectiveEndDate}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, effectiveEndDate: e.target.value })}
-                                />
-                            </div>
-                        </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="cs-label">Branch</label>
+                                            <select
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                value={addPlanForm.branchId}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, branchId: e.target.value, batchId: '' })}
+                                            >
+                                                <option value="">All Branches</option>
+                                                {branches?.map(b => (
+                                                    <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="cs-label">Applicable {L.course}</label>
+                                            <select
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                value={addPlanForm.courseId}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, courseId: e.target.value, batchId: '' })}
+                                            >
+                                                <option value="">General (Selected {L.students} / All)</option>
+                                                {courses?.map(c => (
+                                                    <option key={c.courseId} value={c.courseId}>
+                                                        {c.title} ({c.code})
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="cs-label">Applicable {L.batch} (optional)</label>
+                                            <select
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                value={addPlanForm.batchId}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, batchId: e.target.value })}
+                                            >
+                                                <option value="">All {L.batches}</option>
+                                                {batches?.filter(b => (!addPlanForm.courseId || b.courseId === addPlanForm.courseId) && (!addPlanForm.branchId || b.branchId === addPlanForm.branchId)).map(b => (
+                                                    <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="cs-label">{L.subject} Applicability</label>
+                                            <select
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                value={addPlanForm.subjectApplicability}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, subjectApplicability: e.target.value })}
+                                            >
+                                                <option value="selected_subjects">Selected {L.subjects} (Recommended)</option>
+                                                <option value="all_subjects">All {L.course} {L.subjects}</option>
+                                                <option value="not_applicable">Not {L.subject}-Based</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
 
-                        <div>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={addPlanForm.isActive}
-                                    onChange={e => setAddPlanForm({ ...addPlanForm, isActive: e.target.checked })}
-                                />
-                                <span>Active Plan</span>
-                            </label>
-                        </div>
-
-                        {/* Fee Heads Selection */}
-                        <div>
-                            <label className="cs-label" style={{ marginBottom: '8px', fontWeight: 700 }}>
-                                Include Fee Heads & Specify Amounts ({currency})
-                            </label>
-                            <div style={{
-                                background: 'var(--cs-surface-2)',
-                                border: '1px solid var(--cs-border)',
-                                borderRadius: '8px',
-                                padding: '12px',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '10px',
-                                maxHeight: '220px',
-                                overflowY: 'auto'
-                            }}>
-                                {data?.feeHeads.map(fh => {
-                                    const isIncluded = fh.feeHeadId in addPlanForm.items;
-                                    const currentAmount = addPlanForm.items[fh.feeHeadId] ?? '';
-
-                                    return (
-                                        <div
-                                            key={fh.feeHeadId}
-                                            style={{
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'space-between',
-                                                gap: '12px',
-                                                padding: '6px 8px',
-                                                borderRadius: '6px',
-                                                background: isIncluded ? 'rgba(108, 99, 255, 0.05)' : 'transparent',
-                                                border: isIncluded ? '1px solid rgba(108, 99, 255, 0.2)' : '1px solid transparent'
-                                            }}
-                                        >
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', flex: 1, minWidth: 0 }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={isIncluded}
-                                                    onChange={e => {
-                                                        const next = { ...addPlanForm.items };
-                                                        if (e.target.checked) {
-                                                            next[fh.feeHeadId] = '1000';
-                                                        } else {
-                                                            delete next[fh.feeHeadId];
-                                                        }
-                                                        setAddPlanForm({ ...addPlanForm, items: next });
-                                                    }}
-                                                />
-                                                <div style={{ minWidth: 0 }}>
-                                                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
-                                                        {fh.name}
-                                                    </div>
-                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
-                                                        {fh.frequency} • {fh.code} {!fh.isActive && '(Inactive)'}
-                                                    </div>
+                                <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                            Payment &amp; Validity
+                                        </span>
+                                        <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
+                                            <input
+                                                type="checkbox"
+                                                checked={addPlanForm.isActive}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, isActive: e.target.checked })}
+                                            />
+                                            <span>Active Plan</span>
+                                        </label>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="cs-label">Payment Mode</label>
+                                            <select
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                value={addPlanForm.paymentMode}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, paymentMode: e.target.value as 'one_time' | 'installment' })}
+                                            >
+                                                <option value="one_time">One-Time Payment</option>
+                                                <option value="installment">Installment Payment</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <div className="flex items-center justify-between mb-1">
+                                                <label className="cs-label" style={{ marginBottom: 0 }}>
+                                                    {addPlanForm.discountType === 'flat' ? 'Discount (₹)' : 'Discount (%)'}
+                                                </label>
+                                                <div style={{ display: 'inline-flex', borderRadius: '6px', border: '1px solid var(--cs-border)', overflow: 'hidden', background: '#fff' }}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setAddPlanForm({ ...addPlanForm, discountType: 'percent' })}
+                                                        style={{
+                                                            padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
+                                                            background: addPlanForm.discountType === 'percent' ? '#6C63FF' : 'transparent',
+                                                            color: addPlanForm.discountType === 'percent' ? '#FFFFFF' : 'var(--cs-text-secondary)',
+                                                        }}
+                                                    >%</button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setAddPlanForm({ ...addPlanForm, discountType: 'flat' })}
+                                                        style={{
+                                                            padding: '2px 8px', fontSize: '11px', fontWeight: 700, border: 'none', cursor: 'pointer',
+                                                            background: addPlanForm.discountType === 'flat' ? '#6C63FF' : 'transparent',
+                                                            color: addPlanForm.discountType === 'flat' ? '#FFFFFF' : 'var(--cs-text-secondary)',
+                                                        }}
+                                                    >₹</button>
                                                 </div>
-                                            </label>
-
-                                            {isIncluded && (
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>Amount:</span>
+                                            </div>
+                                            {addPlanForm.discountType === 'flat' ? (
+                                                <input
+                                                    className="cs-input"
+                                                    style={{ background: '#fff' }}
+                                                    type="number"
+                                                    min="0"
+                                                    step="0.01"
+                                                    placeholder="e.g. 500"
+                                                    value={addPlanForm.discountAmount}
+                                                    onChange={e => setAddPlanForm({ ...addPlanForm, discountAmount: e.target.value })}
+                                                    aria-invalid={Boolean(addPlanErrors.discount)}
+                                                />
+                                            ) : (
+                                                <input
+                                                    className="cs-input"
+                                                    style={{ background: '#fff' }}
+                                                    type="number"
+                                                    min="0"
+                                                    max="100"
+                                                    step="0.01"
+                                                    value={addPlanForm.discountPercent}
+                                                    onChange={e => setAddPlanForm({ ...addPlanForm, discountPercent: e.target.value })}
+                                                    aria-invalid={Boolean(addPlanErrors.discount)}
+                                                />
+                                            )}
+                                            <FieldError message={addPlanErrors.discount} />
+                                        </div>
+                                        {addPlanForm.paymentMode === 'installment' && (
+                                            <>
+                                                <div>
+                                                    <label className="cs-label">Installment Frequency</label>
+                                                    <select
+                                                        className="cs-input"
+                                                        style={{ background: '#fff' }}
+                                                        value={addPlanForm.installmentFrequency}
+                                                        onChange={e => setAddPlanForm({ ...addPlanForm, installmentFrequency: e.target.value })}
+                                                    >
+                                                        <option value="monthly">Monthly</option>
+                                                        <option value="every_2_months">Every 2 Months</option>
+                                                        <option value="quarterly">Quarterly</option>
+                                                        <option value="half-yearly">Half-Yearly</option>
+                                                        <option value="yearly">Yearly</option>
+                                                        <option value="custom">Custom</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="cs-label">Installment Count</label>
                                                     <input
                                                         className="cs-input"
+                                                        style={{ background: '#fff' }}
                                                         type="number"
-                                                        min="0"
-                                                        step="10"
+                                                        min="2"
+                                                        max="36"
+                                                        step="1"
                                                         required
-                                                        style={{ width: '90px', padding: '4px 8px', height: '32px', textAlign: 'right', fontWeight: 600 }}
-                                                        value={currentAmount}
-                                                        onChange={e => {
-                                                            setAddPlanForm({
-                                                                ...addPlanForm,
-                                                                items: { ...addPlanForm.items, [fh.feeHeadId]: e.target.value }
-                                                            });
-                                                        }}
+                                                        value={addPlanForm.installmentCount}
+                                                        onChange={e => setAddPlanForm({ ...addPlanForm, installmentCount: e.target.value })}
+                                                        aria-invalid={Boolean(addPlanErrors.installmentCount)}
                                                     />
+                                                    <FieldError message={addPlanErrors.installmentCount} />
                                                 </div>
-                                            )}
+                                            </>
+                                        )}
+                                        <div>
+                                            <label className="cs-label">Effective Start Date</label>
+                                            <input
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                type="date"
+                                                value={addPlanForm.effectiveStartDate}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, effectiveStartDate: e.target.value })}
+                                            />
                                         </div>
-                                    );
-                                })}
+                                        <div>
+                                            <label className="cs-label">Effective End Date (optional)</label>
+                                            <input
+                                                className="cs-input"
+                                                style={{ background: '#fff' }}
+                                                type="date"
+                                                min={addPlanForm.effectiveStartDate || undefined}
+                                                value={addPlanForm.effectiveEndDate}
+                                                onChange={e => setAddPlanForm({ ...addPlanForm, effectiveEndDate: e.target.value })}
+                                                aria-invalid={Boolean(addPlanErrors.effectiveEndDate)}
+                                            />
+                                            <FieldError message={addPlanErrors.effectiveEndDate} />
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
-                        </div>
 
-                        {/* Calculation Summary */}
-                        <div style={{
-                            padding: '12px 16px',
-                            background: 'rgba(108, 99, 255, 0.08)',
-                            border: '1px solid rgba(108, 99, 255, 0.25)',
-                            borderRadius: '8px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between'
-                        }}>
-                            <div>
-                                <span style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>Calculated Total Fee:</span>
-                                {addPlanHasDiscount && (
-                                    <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through', marginLeft: '6px' }}>
-                                        {formatMoney(addPlanSubtotal, currency)}
+                            {/* Right Column: Fee Heads & Live Summary */}
+                            <div className="lg:col-span-5 flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 gap-3">
+                                <div className="space-y-2.5 flex-1 flex flex-col min-h-0">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                            Fee Heads ({currency})
+                                        </span>
+                                        <span className="text-[11px] font-semibold text-indigo-600">
+                                            {Object.keys(addPlanForm.items).length} selected
+                                        </span>
+                                    </div>
+                                    <div
+                                        style={{
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '8px',
+                                            maxHeight: '300px',
+                                            overflowY: 'auto',
+                                            paddingRight: '2px',
+                                        }}
+                                    >
+                                        {data?.feeHeads.map(fh => {
+                                            const isIncluded = fh.feeHeadId in addPlanForm.items;
+                                            const currentAmount = addPlanForm.items[fh.feeHeadId] ?? '';
+
+                                            return (
+                                                <div
+                                                    key={fh.feeHeadId}
+                                                    style={{
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'space-between',
+                                                        gap: '10px',
+                                                        padding: '8px 10px',
+                                                        borderRadius: '10px',
+                                                        background: isIncluded ? 'rgba(108, 99, 255, 0.06)' : '#f8fafc',
+                                                        border: isIncluded ? '1px solid rgba(108, 99, 255, 0.3)' : '1px solid #e2e8f0',
+                                                    }}
+                                                >
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', flex: 1, minWidth: 0 }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={isIncluded}
+                                                            onChange={e => {
+                                                                const next = { ...addPlanForm.items };
+                                                                if (e.target.checked) {
+                                                                    next[fh.feeHeadId] = '1000';
+                                                                } else {
+                                                                    delete next[fh.feeHeadId];
+                                                                }
+                                                                setAddPlanForm({ ...addPlanForm, items: next });
+                                                            }}
+                                                        />
+                                                        <div style={{ minWidth: 0 }}>
+                                                            <div className="text-xs font-semibold text-slate-800 truncate">
+                                                                {fh.name}
+                                                            </div>
+                                                            <div className="text-[11px] text-slate-500">
+                                                                {fh.frequency} • {fh.code} {!fh.isActive && '(Inactive)'}
+                                                            </div>
+                                                        </div>
+                                                    </label>
+
+                                                    {isIncluded && (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            <span className="text-xs text-slate-400">₹</span>
+                                                            <input
+                                                                className="cs-input"
+                                                                type="number"
+                                                                min="0.01"
+                                                                max={MAX_MONEY}
+                                                                step="0.01"
+                                                                required
+                                                                style={{ width: '88px', padding: '4px 8px', height: '32px', textAlign: 'right', fontWeight: 700, background: '#fff' }}
+                                                                value={currentAmount}
+                                                                aria-invalid={Boolean(addPlanErrors[`item:${fh.feeHeadId}`])}
+                                                                title={addPlanErrors[`item:${fh.feeHeadId}`]}
+                                                                onChange={e => {
+                                                                    setAddPlanForm({
+                                                                        ...addPlanForm,
+                                                                        items: { ...addPlanForm.items, [fh.feeHeadId]: e.target.value }
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                    <FieldError message={addPlanErrors.items ?? Object.entries(addPlanErrors).find(([k]) => k.startsWith('item:'))?.[1]} />
+                                </div>
+
+                                {/* Calculation Summary */}
+                                <div style={{
+                                    padding: '12px 14px',
+                                    background: 'linear-gradient(135deg, rgba(108, 99, 255, 0.08), rgba(79, 70, 229, 0.04))',
+                                    border: '1px solid rgba(108, 99, 255, 0.22)',
+                                    borderRadius: '10px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                }}>
+                                    <div>
+                                        <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--cs-text-secondary)' }}>
+                                            Calculated Total Fee
+                                        </div>
+                                        {addPlanHasDiscount && (
+                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', textDecoration: 'line-through' }}>
+                                                {formatMoney(addPlanSubtotal, currency)}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <span style={{ fontSize: '20px', fontWeight: 800, color: '#4F46E5', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+                                        {formatMoney(addPlanTotal, currency)}
                                     </span>
-                                )}
+                                </div>
                             </div>
-                            <span style={{ fontSize: '17px', fontWeight: 800, color: '#6C63FF', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                                {formatMoney(addPlanTotal, currency)}
-                            </span>
                         </div>
 
                         {modalError && (
@@ -2465,7 +2714,7 @@ export default function FeesPage() {
                             </div>
                         )}
 
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--cs-border)' }}>
                             <button
                                 type="button"
                                 className="btn-secondary"
@@ -2497,9 +2746,12 @@ export default function FeesPage() {
                             <input
                                 className="cs-input"
                                 required
+                                maxLength={150}
                                 value={editPlanForm.name}
                                 onChange={e => setEditPlanForm({ ...editPlanForm, name: e.target.value })}
+                                aria-invalid={Boolean(editPlanErrors.name)}
                             />
+                            <FieldError message={editPlanErrors.name} />
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -2534,10 +2786,11 @@ export default function FeesPage() {
                                         className="cs-input"
                                         type="number"
                                         min="0"
-                                        step="1"
+                                        step="0.01"
                                         placeholder="e.g. 500"
                                         value={editPlanForm.discountAmount}
                                         onChange={e => setEditPlanForm({ ...editPlanForm, discountAmount: e.target.value })}
+                                        aria-invalid={Boolean(editPlanErrors.discount)}
                                     />
                                 ) : (
                                     <input
@@ -2545,11 +2798,13 @@ export default function FeesPage() {
                                         type="number"
                                         min="0"
                                         max="100"
-                                        step="1"
+                                        step="0.01"
                                         value={editPlanForm.discountPercent}
                                         onChange={e => setEditPlanForm({ ...editPlanForm, discountPercent: e.target.value })}
+                                        aria-invalid={Boolean(editPlanErrors.discount)}
                                     />
                                 )}
+                                <FieldError message={editPlanErrors.discount} />
                             </div>
                             <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', paddingTop: '16px' }}>
                                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)' }}>
@@ -2627,11 +2882,14 @@ export default function FeesPage() {
                                                     <input
                                                         className="cs-input"
                                                         type="number"
-                                                        min="0"
-                                                        step="10"
+                                                        min="0.01"
+                                                        max={MAX_MONEY}
+                                                        step="0.01"
                                                         required
                                                         style={{ width: '90px', padding: '4px 8px', height: '32px', textAlign: 'right', fontWeight: 600 }}
                                                         value={currentAmount}
+                                                        aria-invalid={Boolean(editPlanErrors[`item:${fh.feeHeadId}`])}
+                                                        title={editPlanErrors[`item:${fh.feeHeadId}`]}
                                                         onChange={e => {
                                                             setEditPlanForm({
                                                                 ...editPlanForm,
@@ -2645,6 +2903,7 @@ export default function FeesPage() {
                                     );
                                 })}
                             </div>
+                            <FieldError message={editPlanErrors.items ?? Object.entries(editPlanErrors).find(([k]) => k.startsWith('item:'))?.[1]} />
                         </div>
 
                         {/* Real-time Calculation Summary */}
@@ -2771,17 +3030,17 @@ export default function FeesPage() {
                     <form onSubmit={handleRecordPaymentSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div style={{ background: '#F8FAFC', padding: '12px 14px', borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '13px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                <span style={{ color: '#64748B' }}>Student:</span>
+                                <span style={{ color: '#64748B' }}>{L.student}:</span>
                                 <span style={{ fontWeight: 600, color: '#0F172A' }}>{selectedStudent.fullName} ({selectedStudent.enrollmentNumber})</span>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                <span style={{ color: '#64748B' }}>Course:</span>
+                                <span style={{ color: '#64748B' }}>{L.course}:</span>
                                 <span style={{ fontWeight: 600, color: '#0F172A' }}>{recordingModal.courseTitle}</span>
                             </div>
                             {recordingModal.installmentDesignation && (
                                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                                     <span style={{ color: '#64748B' }}>Installment:</span>
-                                    <span style={{ color: '#334155' }}>{recordingModal.installmentDesignation}</span>
+                                    <span style={{ color: '#334155' }}>{docDesignation(recordingModal.installmentDesignation, L)}</span>
                                 </div>
                             )}
                             <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #E2E8F0', paddingTop: '6px', marginTop: '2px', fontWeight: 700 }}>
@@ -2797,13 +3056,16 @@ export default function FeesPage() {
                             <input
                                 type="number"
                                 min="1"
-                                step="any"
+                                max={MAX_MONEY}
+                                step="0.01"
                                 className="cs-input"
                                 style={{ width: '100%', fontSize: '14px', fontWeight: 600 }}
                                 value={offlineAmount}
                                 onChange={(e) => setOfflineAmount(e.target.value)}
+                                aria-invalid={Boolean(shownPayErrors.amount)}
                                 required
                             />
+                            <FieldError message={shownPayErrors.amount} />
                             {/* Dynamic Excess Rollover Explanation */}
                             {Number(offlineAmount) > recordingModal.balanceAmount && (
                                 <div style={{ marginTop: '6px', padding: '8px 10px', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '6px', fontSize: '11.5px', color: '#065F46', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -2835,6 +3097,12 @@ export default function FeesPage() {
                                     <option value="UPI">UPI / QR</option>
                                     <option value="Bank Transfer">Bank Transfer / NEFT</option>
                                     <option value="Cheque">Cheque / Demand Draft</option>
+                                    {RAZORPAY_TEST_ENABLED && (
+                                        <optgroup label="Online: Razorpay (test mode)">
+                                            <option value="Razorpay">Razorpay (UPI / Card / Netbanking)</option>
+                                            <option value="Razorpay AutoPay">Razorpay AutoPay (e-mandate)</option>
+                                        </optgroup>
+                                    )}
                                 </select>
                             </div>
                             <div>
@@ -2845,26 +3113,47 @@ export default function FeesPage() {
                                     type="date"
                                     className="cs-input"
                                     style={{ width: '100%' }}
-                                    value={offlineDate}
+                                    value={ONLINE_METHODS.includes(offlineMethod) ? localToday() : offlineDate}
+                                    min={dateInDays(-365)}
+                                    max={localToday()}
                                     onChange={(e) => setOfflineDate(e.target.value)}
+                                    disabled={ONLINE_METHODS.includes(offlineMethod)}
+                                    title={ONLINE_METHODS.includes(offlineMethod) ? 'Online payments are dated when they are paid' : undefined}
+                                    aria-invalid={Boolean(shownPayErrors.date)}
                                     required
                                 />
+                                <FieldError message={shownPayErrors.date} />
                             </div>
                         </div>
 
-                        <div>
-                            <label className="cs-label" style={{ display: 'block', marginBottom: '4px' }}>
-                                Transaction Reference / Cheque No / UPI Ref (optional)
-                            </label>
-                            <input
-                                type="text"
-                                className="cs-input"
-                                style={{ width: '100%' }}
-                                placeholder="e.g. UTR-98234123, Cheque #004128"
-                                value={offlineReference}
-                                onChange={(e) => setOfflineReference(e.target.value)}
-                            />
-                        </div>
+                        {ONLINE_METHODS.includes(offlineMethod) ? (
+                            <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '8px', padding: '10px 12px', fontSize: '12.5px', color: '#1E3A8A', lineHeight: 1.5 }}>
+                                <div style={{ fontWeight: 700, marginBottom: '2px' }}>
+                                    {offlineMethod === 'Razorpay AutoPay' ? 'AutoPay: approve a mandate, then pay' : 'Pay online with Razorpay'}
+                                    <span style={{ marginLeft: '8px', background: '#F59E0B', color: '#1F2937', fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px' }}>TEST MODE</span>
+                                </div>
+                                {offlineMethod === 'Razorpay AutoPay'
+                                    ? 'The checkout asks the payer to approve an AutoPay mandate for this fee, then takes this payment. The mandate and payment ids are saved with the receipt. In test mode later installments are not charged automatically.'
+                                    : 'The checkout opens for UPI, card or netbanking. When it succeeds, the payment is recorded and the receipt is issued. No real money is charged in test mode.'}
+                            </div>
+                        ) : (
+                            <div>
+                                <label className="cs-label" style={{ display: 'block', marginBottom: '4px' }}>
+                                    Transaction Reference / Cheque No / UPI Ref (optional)
+                                </label>
+                                <input
+                                    type="text"
+                                    className="cs-input"
+                                    style={{ width: '100%' }}
+                                    placeholder="e.g. UTR-98234123, Cheque #004128"
+                                    maxLength={100}
+                                    value={offlineReference}
+                                    onChange={(e) => setOfflineReference(e.target.value)}
+                                    aria-invalid={Boolean(shownPayErrors.reference)}
+                                />
+                                <FieldError message={shownPayErrors.reference} />
+                            </div>
+                        )}
 
                         <div style={{ fontSize: '12px', color: '#64748B', background: '#F1F5F9', padding: '8px 12px', borderRadius: '6px' }}>
                             Received by: <b>{session?.user?.fullName || session?.user?.email || 'Authorized Finance Staff'}</b>
@@ -2892,11 +3181,24 @@ export default function FeesPage() {
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                             >
                                 {recordingBusy && <Loader2 size={13} className="animate-spin" />}
-                                Record Payment & Issue Receipt
+                                {offlineMethod === 'Razorpay AutoPay' ? 'Set up AutoPay & Pay' : offlineMethod === 'Razorpay' ? 'Pay with Razorpay' : 'Record Payment & Issue Receipt'}
                             </button>
                         </div>
                     </form>
                 </Modal>
+            )}
+
+            {checkoutOpen && recordingModal && selectedStudent && (
+                <RazorpayTestCheckout
+                    amount={Number(offlineAmount)}
+                    currency={currency}
+                    academyName={session?.session?.tenantName ?? 'Academy'}
+                    payerName={selectedStudent.fullName}
+                    description={`${recordingModal.courseTitle}${recordingModal.installmentDesignation ? ` · ${docDesignation(recordingModal.installmentDesignation, L)}` : ''}`}
+                    autopay={offlineMethod === 'Razorpay AutoPay'}
+                    onSuccess={gw => void recordPayment(gw)}
+                    onClose={() => setCheckoutOpen(false)}
+                />
             )}
 
             {/* Official Generated Receipt Modal */}
@@ -2921,7 +3223,7 @@ export default function FeesPage() {
 
                         <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '14px', fontSize: '12.5px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                <span style={{ color: '#64748B' }}>Student:</span>
+                                <span style={{ color: '#64748B' }}>{L.student}:</span>
                                 <span style={{ fontWeight: 600 }}>{viewReceipt.studentName} ({viewReceipt.enrollmentNumber})</span>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -2966,7 +3268,7 @@ export default function FeesPage() {
             {/* Final Course Invoice Modal (Finance View) */}
             {viewingFinalCourseInvoice && (
                 <Modal
-                    title="Course Fee Invoice"
+                    title={`${L.course} Fee Invoice`}
                     onClose={() => setViewingFinalCourseInvoice(null)}
                     maxWidth="720px"
                 >
@@ -2986,7 +3288,7 @@ export default function FeesPage() {
                                 type="button"
                                 className="btn-primary"
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                onClick={() => printHtml(courseInvoiceHtml(viewingFinalCourseInvoice.course, documentContext()))}
+                                onClick={() => printHtml(courseInvoiceHtml(viewingFinalCourseInvoice.course, documentContext(), L))}
                             >
                                 <Printer size={14} /> Print / Save as PDF
                             </button>
@@ -3017,7 +3319,7 @@ export default function FeesPage() {
                                 type="button"
                                 className="btn-primary"
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                onClick={() => printHtml(installmentInvoiceHtml(viewingInstallmentInvoice.inst, viewingInstallmentInvoice.course, documentContext()))}
+                                onClick={() => printHtml(installmentInvoiceHtml(viewingInstallmentInvoice.inst, viewingInstallmentInvoice.course, documentContext(), L))}
                             >
                                 <Printer size={14} /> Print / Save as PDF
                             </button>

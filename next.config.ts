@@ -5,7 +5,17 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   devIndicators: false,
+  // Pricing and refund pages were removed (ClassSphere is free): send old links somewhere useful
+  async redirects() {
+    return [
+      { source: "/pricing", destination: "/register", permanent: true },
+      { source: "/refund", destination: "/terms", permanent: true },
+      { source: "/refund-policy", destination: "/terms", permanent: true },
+    ];
+  },
   experimental: {
+    // Pages hold no data themselves (the browser loads it from the API), so an opened page can be reused without a server trip
+    staleTimes: { dynamic: 300 },
     // Signed-in areas render client-side after the session check; validate only segments that opt in
     instantInsights: { validationLevel: "manual-warning" },
   },

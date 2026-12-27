@@ -1,18 +1,21 @@
 'use client';
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
     LayoutDashboard, Users, GraduationCap, BookOpen, Calendar,
     CreditCard, Receipt, ClipboardList, Bell, Trophy, BarChart3,
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
     Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
+    MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare, Wallet, Banknote, CalendarCheck,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+import { useLabels } from '@/academy-categories/labels';
+import { routeHiddenForRole, routePermission } from '@/lib/route-permissions';
 
 const navGroups = [
     {
@@ -30,17 +33,28 @@ const navGroups = [
     {
         label: 'Finance',
         items: [
-            { href: '/dashboard/fees', icon: CreditCard, label: 'Fees & Plans', permission: 'billing.read' },
-            { href: '/dashboard/invoices', icon: Receipt, label: 'Invoices & Dues', permission: 'billing.read' },
+            { href: '/dashboard/fees', icon: CreditCard, label: 'Dues', permission: 'billing.read' },
+            { href: '/dashboard/invoices', icon: Receipt, label: 'Invoice', permission: 'billing.read' },
+            { href: '/dashboard/expenses', icon: Wallet, label: 'Expenses', permission: 'expenses.read' },
+            { href: '/dashboard/salaries', icon: Banknote, label: 'Staff Salaries', permission: 'payroll.read' },
         ]
     },
     {
         label: 'Academic',
         items: [
             { href: '/dashboard/attendance', icon: ClipboardList, label: 'Attendance', permission: 'academics.read' },
+            // Each staff member's own attendance; academy admins see everyone's on the Attendance page
+            { href: '/dashboard/my-attendance', icon: CalendarCheck, label: 'My Attendance', permission: 'academics.read', hideFor: ['TenantAdmin', 'PlatformAdmin'] },
             { href: '/dashboard/tests', icon: FileCheck, label: 'Tests & Results', permission: 'academics.read' },
             { href: '/dashboard/notices', icon: Bell, label: 'Notices & Events', permission: 'academics.read' },
+            { href: '/dashboard/advisory-requests', icon: MessageSquare, label: 'Parent Requests', permission: 'academics.read' },
             { href: '/dashboard/achievements', icon: Trophy, label: 'Achievements', permission: 'academics.read' },
+        ]
+    },
+    {
+        label: 'Inventory',
+        items: [
+            { href: '/dashboard/welcome-kits', icon: Package, label: 'Welcome Kits', permission: 'students.read' },
         ]
     },
     {
@@ -52,6 +66,11 @@ const navGroups = [
         ]
     },
 ];
+
+/** Icons named in academy-categories/config.ts sidebars (category-only modules). */
+const CATEGORY_NAV_ICONS: Record<string, React.ElementType> = {
+    ShieldCheck, Trophy, MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image: ImageIcon, Shield, FileCheck,
+};
 
 /** Event the Topbar's menu button dispatches to open the sidebar drawer on small screens. */
 export const SIDEBAR_TOGGLE_EVENT = 'cs:toggle-sidebar';
@@ -74,10 +93,36 @@ export default function Sidebar() {
     const router = useRouter();
     const session = useSession();
     const { workspace } = useWorkspace();
-    const { category, config } = useAcademyCategory();
+    const { config } = useAcademyCategory();
+    const L = useLabels();
+    const navLabelMap: Record<string, string> = {
+        '/dashboard': L.navDashboard,
+        '/dashboard/branches': L.navBranches,
+        '/dashboard/courses': L.navCourses,
+        '/dashboard/batches': L.navBatches,
+        '/dashboard/students': L.navStudents,
+        '/dashboard/id-cards': L.navIdCards,
+        '/dashboard/guardians': L.navGuardians,
+        '/dashboard/fees': L.navFees,
+        '/dashboard/invoices': L.navInvoices,
+        '/dashboard/payments': L.navPayments,
+        '/dashboard/attendance': L.navAttendance,
+        '/dashboard/tests': L.navTests,
+        '/dashboard/notices': L.navNotices,
+        '/dashboard/advisory-requests': 'Parent Requests',
+        '/dashboard/achievements': L.navAchievements,
+        '/dashboard/staff': L.navStaff,
+        '/dashboard/reports': L.navReports,
+        '/dashboard/settings': L.navSettings,
+    };
     const logoUrl = workspace?.organization.branding.logoUrl;
     const branchScoped = !!session?.session.branchId;
     const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+    const [pendingHref, setPendingHref] = useState<string | null>(null);
+
+    useEffect(() => {
+        setPendingHref(null);
+    }, [pathname]);
 
     const switchAcademy = async (tenantId: string | null) => {
         const next = await api<SessionState>('/auth/switch', { method: 'POST', body: JSON.stringify({ tenantId }) });
@@ -91,7 +136,22 @@ export default function Sidebar() {
         router.replace('/login');
     };
 
+    // The academy type's own modules (e.g. Sports: Memberships, Teams & Matches, Facility Booking…), from its config,
+    // placed after the core group. Core routes are listed once, in the fixed groups below.
+    const coreHrefs = new Set(navGroups.flatMap(g => g.items.map(i => i.href)));
+    const categoryGroups = config.sidebar
+        .map(g => ({
+            label: g.label,
+            items: g.items
+                .filter(i => i.route.startsWith('/dashboard/') && !coreHrefs.has(i.route) && !i.hidden)
+                .map(i => ({ href: i.route, icon: CATEGORY_NAV_ICONS[i.icon] ?? Sparkles, label: i.label, permission: routePermission(i.route) ?? 'academics.read' })),
+        }))
+        .filter(g => g.items.length > 0);
+    const menuGroups = [navGroups[0], ...categoryGroups, ...navGroups.slice(1)];
+
     const academies = session?.memberships.filter(m => m.role !== 'Guardian') ?? [];
+    const canSwitchAcademy = session?.session.role !== 'Instructor'
+        && Boolean(session && (academies.length > 1 || session.user.isPlatformAdmin));
 
     return (
         <>
@@ -99,58 +159,28 @@ export default function Sidebar() {
             {mobileOpen && <div className="cs-sidebar-backdrop" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
             <aside className={`cs-sidebar${mobileOpen ? ' is-open' : ''}`} style={{
                 width: collapsed ? '72px' : '232px',
-                minHeight: '100vh',
                 background: 'var(--cs-surface)',
                 borderRight: '1px solid var(--cs-border)',
                 display: 'flex',
                 flexDirection: 'column',
                 transition: 'width 0.3s ease',
                 flexShrink: 0,
-                position: 'sticky',
-                top: 0,
+                position: 'relative',
                 zIndex: 10,
             }}>
-                {/* Academy identity */}
-                <div style={{
-                    padding: '20px 16px',
-                    borderBottom: '1px solid var(--cs-border)',
-                    display: 'flex',
+                {/* Mobile close bar */}
+                <div className="cs-sidebar-close-wrap" style={{
+                    padding: '12px 16px 4px',
                     alignItems: 'center',
-                    gap: '12px',
-                    minHeight: '72px'
+                    justifyContent: 'flex-end',
                 }}>
-                    {logoUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- tenant logo is a data URL
-                        <img src={logoUrl} alt="" style={{ width: 40, height: 40, borderRadius: '12px', objectFit: 'contain', flexShrink: 0, background: 'white' }} />
-                    ) : (
-                        <div style={{
-                            width: 40, height: 40, borderRadius: '12px', flexShrink: 0,
-                            background: 'linear-gradient(135deg, #4F46E5, #06B6D4)',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            boxShadow: '0 4px 12px rgba(108,99,255,0.4)'
-                        }}>
-                            <Shield size={20} color="white" />
-                        </div>
-                    )}
-                    {!collapsed && (
-                        <div style={{ overflow: 'hidden', flex: 1, minWidth: 0 }}>
-                            <div style={{ fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: 800, fontSize: '15px', color: 'var(--cs-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {session?.session.tenantName ?? <>Class<span className="gradient-text">Sphere</span></>}
-                            </div>
-                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>
-                                {category !== 'academic'
-                                    ? config.subtitle
-                                    : (workspace?.organization.academyType ? `${workspace.organization.academyType} Academy` : 'Management Platform')}
-                            </div>
-                        </div>
-                    )}
                     <button type="button" className="cs-sidebar-close" onClick={() => setMobileOpen(false)} aria-label="Close menu">
                         <X size={18} />
                     </button>
                 </div>
 
                 {/* Academy & branch context (the branch view is chosen on the Branches page) */}
-                {!collapsed && session && (academies.length > 1 || session.user.isPlatformAdmin || branchScoped) && (
+                {!collapsed && session && canSwitchAcademy && (
                     <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--cs-border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {(academies.length > 1 || session.user.isPlatformAdmin) && (
                             <select className="cs-input" style={{ fontSize: '12px', padding: '6px 8px' }} aria-label="Academy"
@@ -162,48 +192,14 @@ export default function Sidebar() {
                                 {session.user.isPlatformAdmin && <option value="">← Platform console</option>}
                             </select>
                         )}
-                        {branchScoped && (
-                            <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <Building2 size={13} /> {workspace?.branches.find(b => b.branchId === session.session.branchId)?.name ?? 'Your branch'}
-                            </div>
-                        )}
                     </div>
                 )}
 
                 {/* Nav */}
                 <nav className="no-scrollbar" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 10px' }}>
-                    {category !== 'academic' ? (
-                        config.sidebar.map(group => (
-                            <div key={group.label} style={{ marginBottom: '8px' }}>
-                                {!collapsed && (
-                                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--cs-text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', padding: '6px 8px', marginTop: '8px' }}>
-                                        {group.label}
-                                    </div>
-                                )}
-                                {group.items.map(item => {
-                                    const CAT_ICONS: Record<string, React.ElementType> = {
-                                        LayoutDashboard, Building2, BookOpen, Calendar, GraduationCap, Users, UserCog,
-                                        ShieldCheck, Trophy, MapPin, QrCode, Star, Award, Package, CreditCard, Receipt,
-                                        BarChart3, Settings, Shield, ClipboardList, FileCheck, Sparkles, Video, Clock, Image: ImageIcon,
-                                    };
-                                    const Icon = CAT_ICONS[item.icon] ?? LayoutDashboard;
-                                    const active = pathname === item.route;
-                                    return (
-                                        <Link key={item.route} href={item.route} onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
-                                            <div
-                                                className={`sidebar-link${active ? ' active' : ''}`}
-                                                style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}
-                                            >
-                                                <Icon size={18} style={{ flexShrink: 0 }} />
-                                                {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</span>}
-                                            </div>
-                                        </Link>
-                                    );
-                                })}
-                            </div>
-                        ))
-                    ) : navGroups.map(group => {
-                        const items = group.items.filter(item => can(session, item.permission));
+                    {menuGroups.map(group => {
+                        const role = session?.session.role ?? '';
+                        const items = group.items.filter(item => can(session, item.permission) && !('hideFor' in item && (item.hideFor as string[] | undefined)?.includes(role)) && !routeHiddenForRole(item.href, role));
                         if (items.length === 0) return null;
                         return (
                             <div key={group.label} style={{ marginBottom: '8px' }}>
@@ -213,12 +209,25 @@ export default function Sidebar() {
                                     </div>
                                 )}
                                 {items.map(item => {
-                                    const active = pathname === item.href;
+                                    const active = (pendingHref ?? pathname) === item.href;
+                                    const label = navLabelMap[item.href] ?? item.label;
                                     return (
-                                        <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
+                                        <Link
+                                            key={item.href}
+                                            href={item.href}
+                                            prefetch={true}
+                                            onMouseEnter={() => router.prefetch(item.href)}
+                                            onFocus={() => router.prefetch(item.href)}
+                                            onClick={() => {
+                                                if (pathname !== item.href) setPendingHref(item.href);
+                                                setMobileOpen(false);
+                                            }}
+                                            style={{ textDecoration: 'none' }}
+                                        >
                                             <div className={`sidebar-link${active ? ' active' : ''}`} style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>
                                                 <item.icon size={18} style={{ flexShrink: 0 }} />
-                                                {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</span>}
+                                                {!collapsed && <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>}
+                                                <LinkPending />
                                             </div>
                                         </Link>
                                     );
@@ -229,7 +238,12 @@ export default function Sidebar() {
                 </nav>
 
                 {/* Bottom */}
-                <div style={{ borderTop: '1px solid var(--cs-border)', padding: '12px 10px' }}>
+                <div style={{ borderTop: '1px solid var(--cs-border)', padding: '8px 10px' }}>
+                    {!collapsed && branchScoped && session && (
+                        <div style={{ padding: '4px 14px 0', fontSize: '14px', fontWeight: 600, color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <Building2 size={18} /> {workspace?.branches.find(b => b.branchId === session.session.branchId)?.name ?? 'Your branch'}
+                        </div>
+                    )}
                     {session?.user.isPlatformAdmin && (
                         <Link href="/admin" onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
                             <div className="sidebar-link" style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>
@@ -255,7 +269,7 @@ export default function Sidebar() {
                     style={{
                         position: 'absolute',
                         right: '-14px',
-                        top: '80px',
+                        top: '18px',
                         width: 28,
                         height: 28,
                         borderRadius: '50%',
@@ -286,8 +300,14 @@ export default function Sidebar() {
 }
 
 const SIDEBAR_CSS = `
+.cs-sidebar-close-wrap { display: none; }
 .cs-sidebar-close { display: none; }
+/* Desktop: the Sidebar fills the height under the header and never moves; only its menu list scrolls (Sign Out stays at the bottom) */
+@media (min-width: 1024px) {
+  .cs-sidebar { min-height: 0; }
+}
 @media (max-width: 1023px) {
+  .cs-sidebar-close-wrap { display: flex; }
   .cs-sidebar {
     position: fixed !important; top: 0; left: 0; bottom: 0; height: 100dvh; min-height: 0 !important;
     width: min(280px, 86vw) !important; z-index: 70 !important;
@@ -307,3 +327,9 @@ const SIDEBAR_CSS = `
   .cs-sidebar { transition: none !important; }
 }
 `;
+
+/** Shows at once that a menu click registered, until the page opens (styled by .sidebar-link:has(.sidebar-pending)). */
+function LinkPending() {
+    const { pending } = useLinkStatus();
+    return pending ? <span className="sidebar-pending" role="status" aria-label="Opening" /> : null;
+}

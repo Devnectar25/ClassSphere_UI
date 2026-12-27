@@ -5,6 +5,7 @@ import PageState from '@/components/PageState';
 import { Receipt, RefreshCw, CreditCard, Smartphone, DollarSign, Landmark } from 'lucide-react';
 import { useApi, formatMoney, formatDate } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import { useLabels } from '@/academy-categories/labels';
 
 interface PaymentLedger {
     payments: Array<{
@@ -30,6 +31,7 @@ const statusConfig: Record<string, { cls: string; label: string }> = {
 };
 
 export default function PaymentsPage() {
+    const L = useLabels();
     const { currency } = useWorkspace();
     const { data, error } = useApi<PaymentLedger>('/payments');
     const money = (v: number) => formatMoney(v, currency);
@@ -45,7 +47,7 @@ export default function PaymentsPage() {
 
     return (
         <>
-            <Topbar title="Payments & Receipts" subtitle="Track collections, receipts, refunds and settlement" />
+            <Topbar title={L.paymentsPageTitle} subtitle={L.paymentsPageSubtitle} />
             <div className="page-body">
                 {!data ? <PageState error={error} /> : (
                     <>
@@ -67,7 +69,7 @@ export default function PaymentsPage() {
                                     <thead>
                                         <tr>
                                             <th>Invoice</th>
-                                            <th>Student</th>
+                                            <th>{L.student}</th>
                                             <th>Mode</th>
                                             <th>Amount</th>
                                             <th>Date</th>

@@ -1,10 +1,8 @@
 'use client';
 import ExistingPage from './settings';
-import CategorySectionPage from '@/academy-categories/pages/CategorySectionPage';
-import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
+// Every academy type uses the real-data page; the sidebar and top bar supply the category's wording.
+// Access (settings.write) is enforced for every role by RoutePermissionGuard in the dashboard layout.
 export default function Page() {
-    const { category } = useAcademyCategory();
-    if (category === 'academic') return <ExistingPage />;
-    return <CategorySectionPage section="settings" />;
+    return <ExistingPage />;
 }

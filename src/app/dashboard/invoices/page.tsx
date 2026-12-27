@@ -1,10 +1,7 @@
 'use client';
 import ExistingPage from './invoices';
-import CategorySectionPage from '@/academy-categories/pages/CategorySectionPage';
-import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
+// Every academy type uses the real-data page; the sidebar and top bar supply the category's wording.
 export default function Page() {
-    const { category } = useAcademyCategory();
-    if (category === 'academic') return <ExistingPage />;
-    return <CategorySectionPage section="invoices" />;
+    return <ExistingPage />;
 }

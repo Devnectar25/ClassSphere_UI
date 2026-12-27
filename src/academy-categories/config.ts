@@ -1,10 +1,12 @@
-export type CategoryKey = 'academic' | 'dance' | 'karate' | 'music' | 'sports' | 'creative';
+export type CategoryKey = 'tuition' | 'dance' | 'karate' | 'music' | 'sports' | 'creative';
 
 export interface SidebarItemConfig {
     label: string;
     icon: string;
     route: string;
     section: string;
+    /** Part of another page (e.g. Teams & Matches inside Tournaments): known to the app, not listed in the sidebar */
+    hidden?: boolean;
 }
 
 export interface SidebarGroupConfig {
@@ -63,11 +65,11 @@ export interface CategoryConfig {
 }
 
 export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
-    academic: {
-        key: 'academic',
-        label: 'Academic',
+    tuition: {
+        key: 'tuition',
+        label: 'Tuition / Coaching',
         tagline: 'STEM & Arts',
-        subtitle: 'Academic Academy',
+        subtitle: 'Tuition / Coaching Academy',
         accentColor: '#4F46E5',
         accentSoft: '#EEF2FF',
         icon: 'GraduationCap',
@@ -107,8 +109,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
         accentSoft: '#EEF2FF',
         icon: 'Trophy',
         terminology: {
-            student: 'Athlete',
-            studentPlural: 'Athletes',
+            student: 'Student',
+            studentPlural: 'Students',
             program: 'Program / Plan',
             programPlural: 'Programs & Plans',
             batch: 'Training Session',
@@ -125,8 +127,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                     { label: 'Dashboard', icon: 'LayoutDashboard', route: '/dashboard', section: 'dashboard' },
                     { label: 'Branches', icon: 'Building2', route: '/dashboard/branches', section: 'branches' },
                     { label: 'Programs & Plans', icon: 'BookOpen', route: '/dashboard/courses', section: 'programs' },
-                    { label: 'Training Sessions', icon: 'Calendar', route: '/dashboard/batches', section: 'sessions' },
-                    { label: 'Athletes', icon: 'GraduationCap', route: '/dashboard/students', section: 'students' },
+                    { label: 'Training Batches', icon: 'Calendar', route: '/dashboard/batches', section: 'sessions' },
+                    { label: 'Students', icon: 'GraduationCap', route: '/dashboard/students', section: 'students' },
                     { label: 'Guardians', icon: 'Users', route: '/dashboard/guardians', section: 'guardians' },
                     { label: 'Coaches', icon: 'UserCog', route: '/dashboard/staff', section: 'instructors' },
                 ],
@@ -135,19 +137,20 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                 label: 'SPORTS',
                 items: [
                     { label: 'Memberships', icon: 'ShieldCheck', route: '/dashboard/memberships', section: 'memberships' },
-                    { label: 'Teams & Matches', icon: 'Trophy', route: '/dashboard/teams-matches', section: 'teams-matches' },
+                    // Tournaments, teams and matches are one module (tabs on the Tournaments page)
+                    { label: 'Tournaments & Matches', icon: 'Award', route: '/dashboard/tournaments', section: 'tournaments' },
+                    { label: 'Teams & Matches', icon: 'Trophy', route: '/dashboard/teams-matches', section: 'teams-matches', hidden: true },
                     { label: 'Facility Booking', icon: 'MapPin', route: '/dashboard/facility-booking', section: 'facility-booking' },
                     { label: 'Attendance (QR)', icon: 'QrCode', route: '/dashboard/attendance', section: 'attendance' },
                     { label: 'Skill Assessments', icon: 'Star', route: '/dashboard/skill-assessments', section: 'skill-assessments' },
-                    { label: 'Tournaments', icon: 'Award', route: '/dashboard/tournaments', section: 'tournaments' },
                     { label: 'Equipment', icon: 'Package', route: '/dashboard/equipment', section: 'equipment' },
                 ],
             },
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -155,13 +158,13 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
         ],
         dashboard: {
             heroText: '6 memberships expire this week',
-            heroSub: 'Review expiring athlete plans and today’s turf/court bookings',
+            heroSub: 'Review expiring student plans and today’s turf/court bookings',
             heroStats: ['142 Active Members', '8 Sessions Today'],
             chart1Title: 'Fee Collection Trend (6 Months)',
             chart2Title: 'Members by Sport',
             chart2Type: 'pie',
             list1Title: "Today's Training Sessions",
-            list2Title: 'Upcoming Matches & Fixtures',
+            list2Title: 'Upcoming Matches',
         },
         programFields: [
             { name: 'sport', label: 'Sport / Activity', type: 'select', options: ['Cricket', 'Football', 'Badminton', 'Tennis', 'Swimming', 'Yoga', 'Gym / CrossFit'], required: true },
@@ -172,7 +175,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             { name: 'equipmentProvided', label: 'Equipment Provided', type: 'boolean' },
         ],
         studentColumns: [
-            { key: 'name', label: 'Athlete', type: 'text' },
+            { key: 'name', label: 'Student', type: 'text' },
             { key: 'sport', label: 'Sport', type: 'badge' },
             { key: 'team', label: 'Team / Squad', type: 'text' },
             { key: 'membershipStatus', label: 'Membership', type: 'badge' },
@@ -227,8 +230,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -306,8 +309,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -386,7 +389,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                 label: 'FINANCE',
                 items: [
                     { label: 'Fees & Lesson Packs', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -464,8 +467,8 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
             {
                 label: 'FINANCE',
                 items: [
-                    { label: 'Fees & Plans', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
-                    { label: 'Invoices & Dues', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
+                    { label: 'Dues', icon: 'CreditCard', route: '/dashboard/fees', section: 'fees' },
+                    { label: 'Invoice', icon: 'Receipt', route: '/dashboard/invoices', section: 'invoices' },
                     { label: 'Reports', icon: 'BarChart3', route: '/dashboard/reports', section: 'reports' },
                     { label: 'Settings', icon: 'Settings', route: '/dashboard/settings', section: 'settings' },
                 ],
@@ -499,7 +502,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
 };
 
 export const CATEGORY_LIST: CategoryConfig[] = [
-    CATEGORIES.academic,
+    CATEGORIES.tuition,
     CATEGORIES.sports,
     CATEGORIES.karate,
     CATEGORIES.dance,
@@ -509,11 +512,11 @@ export const CATEGORY_LIST: CategoryConfig[] = [
 
 export function mapAcademyTypeToCategory(academyType?: string | null): CategoryKey {
     const val = (academyType || '').toLowerCase();
-    if (!val) return 'academic';
+    if (!val) return 'tuition';
     if (val.includes('sport') || val.includes('fitness') || val.includes('yoga')) return 'sports';
     if (val.includes('dance')) return 'dance';
     if (val.includes('music')) return 'music';
-    if (val.includes('karate') || val.includes('martial')) return 'karate';
+    if (val.includes('karate') || val.includes('martial') || val.includes('self-defence')) return 'karate';
     if (val.includes('art') || val.includes('craft') || val.includes('creative')) return 'creative';
-    return 'academic';
+    return 'tuition';
 }

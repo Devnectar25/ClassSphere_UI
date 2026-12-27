@@ -12,7 +12,6 @@ const SECTIONS = [
     links: [
       { label: 'Home', href: '/' },
       { label: 'About Us', href: '/about' },
-      { label: 'Pricing', href: '/pricing' },
       { label: 'Contact Us', href: '/contact' },
     ],
   },
@@ -31,7 +30,6 @@ const SECTIONS = [
     links: [
       { label: 'Privacy Policy', href: '/privacy' },
       { label: 'Terms & Conditions', href: '/terms' },
-      { label: 'Refund Policy', href: '/refund' },
       { label: 'Cookie Policy', href: '/cookies' },
     ],
   },

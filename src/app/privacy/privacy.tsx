@@ -87,7 +87,7 @@ export default function PrivacyPolicyPage() {
               <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '9px', padding: '10px 12px' }}>
                 <div style={{ fontWeight: 700, fontSize: '13px', color: '#0F172A', marginBottom: '2px' }}>C. Payment Information</div>
                 <p style={{ fontSize: '12.5px', color: '#64748B', margin: 0, lineHeight: 1.5 }}>
-                  Records of your subscription and fee receipts. All online payments are handled securely by RBI-licensed payment gateways. <strong>ClassSphere never sees or stores your debit/credit card numbers or bank PINs.</strong>
+                  Records of your fee receipts. All online payments are handled securely by RBI-licensed payment gateways. <strong>ClassSphere never sees or stores your debit/credit card numbers or bank PINs.</strong>
                 </p>
               </div>
               <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '9px', padding: '10px 12px' }}>

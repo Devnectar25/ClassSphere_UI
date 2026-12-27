@@ -1,10 +1,12 @@
 'use client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
+import FieldError from '@/components/FieldError';
+import { rules, useFormValidation, invalidStyle } from '@/lib/validation';
 import { api, useApi, initials, formatMoney } from '@/lib/api';
 import { can, selectBranch, useSession } from '@/lib/session';
 import {
@@ -14,6 +16,48 @@ import {
 } from 'lucide-react';
 import { useWorkspace, type Branch } from '@/lib/workspace';
 import BranchManagerDropdown, { type StaffDropdownItem } from '@/components/BranchManagerDropdown';
+import { useLabels } from '@/academy-categories/labels';
+
+/** Same limits as readBranch() in the API's branches route. */
+const BRANCH_CODE_MAX = 20;
+const BRANCH_CODE_RE = /^[A-Z0-9][A-Z0-9_-]*$/;
+const MANAGER_NAME_MAX = 150;
+
+/** Mirrors isValidMobile() behind the API's v.phone, which also refuses e.g. 9999999999 (CountryPhoneInput checks only length and the 6–9 start). */
+function isValidMobile(phone: string) {
+    if (!/^\+?[\d\s\-()]+$/.test(phone)) return false;
+    const digits = phone.replace(/\D/g, '');
+    const international = phone.startsWith('+');
+    if (!international || digits.startsWith('91')) {
+        let national = digits;
+        if (international || (digits.length === 12 && digits.startsWith('91'))) national = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('0')) national = digits.slice(1);
+        return /^[6-9]\d{9}$/.test(national) && !/^(\d)\1{9}$/.test(national);
+    }
+    return digits.length >= 7 && digits.length <= 15;
+}
+
+function branchPhoneError(phone: string, country: CountryOption): string {
+    const digits = phone.replace(/\D/g, '');
+    const basic = validatePhoneNumber(digits, country, false);
+    if (basic || !digits) return basic;
+    return isValidMobile(`${country.dialCode} ${digits}`) ? '' : 'Enter a valid phone number (not a repeated or dummy number).';
+}
+
+/** Branch code as typed: upper case, only A-Z 0-9 _ - (anything else is dropped), at most 20 characters. */
+const cleanBranchCode = (value: string) => value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, BRANCH_CODE_MAX);
+
+function branchSchema(headTyped: boolean) {
+    return {
+        name: [rules.required('Branch name'), rules.minLength('Branch name', 2), rules.maxLength('Branch name', 150),
+            rules.pattern(/[a-zA-Z]/, 'Branch name must contain letters.')],
+        code: [rules.required('Branch code'), rules.maxLength('Branch code', BRANCH_CODE_MAX),
+            rules.pattern(BRANCH_CODE_RE, 'Branch code must start with a letter or number and use only letters, numbers, hyphens and underscores.')],
+        address: [rules.maxLength('Address', 500)],
+        // A typed (not picked) manager name must be 2–150 characters, as the API requires
+        headName: [rules.when(headTyped, rules.minLength('Manager name', 2)), rules.maxLength('Manager name', MANAGER_NAME_MAX)],
+    };
+}
 
 interface CourseItem {
     courseId: string;
@@ -48,12 +92,15 @@ interface BatchItem {
 
 export default function BranchesPage() {
     const router = useRouter();
+    const L = useLabels();
     const { workspace, reload, currency } = useWorkspace();
     const session = useSession();
-    const { data: staffList } = useApi<StaffDropdownItem[]>('/staff?branchId=all');
+    const { data: allStaff } = useApi<StaffDropdownItem[]>('/staff?branchId=all');
+    // Only Branch Managers can head a branch (the API refuses other roles rather than silently changing them)
+    const staffList = useMemo(() => allStaff?.filter(s => s.role === 'BranchManager') ?? null, [allStaff]);
     const { data: allBatches } = useApi<BatchItem[]>('/batches?branchId=all');
     const { data: allCourses } = useApi<CourseItem[]>('/courses?branchId=all');
-    const limits = workspace?.entitlements.branches;
+    const branchCount = workspace?.branches.length;
     const canManage = can(session, 'branches.write');
 
     // Add branch state
@@ -74,6 +121,7 @@ export default function BranchesPage() {
     const [phoneTouched, setPhoneTouched] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const addV = useFormValidation(form, branchSchema(addHeadMode === 'custom' && !form.headUserId));
 
     const resetAddForm = () => {
         setForm({
@@ -91,6 +139,7 @@ export default function BranchesPage() {
         setPhoneError('');
         setPhoneTouched(false);
         setError(null);
+        addV.reset();
     };
 
     // Edit branch state
@@ -112,6 +161,7 @@ export default function BranchesPage() {
     const [editPhoneTouched, setEditPhoneTouched] = useState(false);
     const [editSaving, setEditSaving] = useState(false);
     const [editError, setEditError] = useState<string | null>(null);
+    const editV = useFormValidation(editForm, branchSchema(editHeadMode === 'custom' && !editForm.headUserId));
 
     // Manage branch modal state
     const [managingBranch, setManagingBranch] = useState<Branch | null>(null);
@@ -147,16 +197,18 @@ export default function BranchesPage() {
     const submitAdd = async (e: React.FormEvent) => {
         e.preventDefault();
         setError(null);
+        const fieldsOk = addV.validate();
 
         const phoneDigits = form.phone ? form.phone.replace(/\D/g, '') : '';
         if (phoneDigits) {
-            const phoneErr = validatePhoneNumber(phoneDigits, phoneCountry, false);
+            const phoneErr = branchPhoneError(phoneDigits, phoneCountry);
             if (phoneErr) {
                 setPhoneError(phoneErr);
                 setPhoneTouched(true);
                 return;
             }
         }
+        if (!fieldsOk) return;
 
         setSaving(true);
         try {
@@ -211,22 +263,25 @@ export default function BranchesPage() {
         setEditPhoneError('');
         setEditPhoneTouched(false);
         setEditError(null);
+        editV.reset();
         setEditingBranch(b);
     };
 
     const submitEdit = async (e: React.FormEvent) => {
         e.preventDefault();
         setEditError(null);
+        const fieldsOk = editV.validate();
 
         const phoneDigits = editForm.phone ? editForm.phone.replace(/\D/g, '') : '';
         if (phoneDigits) {
-            const phoneErr = validatePhoneNumber(phoneDigits, editPhoneCountry, false);
+            const phoneErr = branchPhoneError(phoneDigits, editPhoneCountry);
             if (phoneErr) {
                 setEditPhoneError(phoneErr);
                 setEditPhoneTouched(true);
                 return;
             }
         }
+        if (!fieldsOk) return;
 
         setEditSaving(true);
         try {
@@ -292,7 +347,7 @@ export default function BranchesPage() {
         <>
             <Topbar
                 title="Branches"
-                subtitle={limits ? `${limits.current} of ${limits.maximum} branches used on your plan` : 'Manage branch locations, contacts, and capacity'}
+                subtitle={branchCount ? `${branchCount} branch${branchCount === 1 ? '' : 'es'} · manage locations, contacts and capacity` : 'Manage branch locations, contacts, and capacity'}
                 action={canManage ? { label: 'Add Branch', onClick: () => { resetAddForm(); setAdding(true); } } : undefined}
             />
             <div className="page-body">
@@ -471,7 +526,7 @@ export default function BranchesPage() {
                                         {/* Metrics & Head Ribbon */}
                                         <div style={{
                                             display: 'grid',
-                                            gridTemplateColumns: 'repeat(3, 1fr) 1.35fr',
+                                            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
                                             background: '#ffffff',
                                             border: '1px solid var(--cs-border)',
                                             borderRadius: '12px',
@@ -484,8 +539,8 @@ export default function BranchesPage() {
                                                 <div style={{ fontSize: '16px', fontWeight: 800, color: '#6C63FF', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
                                                     {b.studentCount}
                                                 </div>
-                                                <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', gap: '3px', marginTop: '1px' }}>
-                                                    <Users size={11} /> Students
+                                                <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)', marginTop: '1px', textAlign: 'center', lineHeight: 1.35 }}>
+                                                    <Users size={11} style={{ display: 'inline', verticalAlign: '-1px' }} /> {L.students}
                                                 </div>
                                             </div>
 
@@ -494,31 +549,31 @@ export default function BranchesPage() {
                                                 <div style={{ fontSize: '16px', fontWeight: 800, color: '#10B981', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
                                                     {b.batchCount}
                                                 </div>
-                                                <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', gap: '3px', marginTop: '1px' }}>
-                                                    <BookOpen size={11} /> Batches
+                                                <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)', marginTop: '1px', textAlign: 'center', lineHeight: 1.35 }}>
+                                                    <BookOpen size={11} style={{ display: 'inline', verticalAlign: '-1px' }} /> {L.batches}
                                                 </div>
                                             </div>
 
                                             {/* Stat 3: Courses */}
-                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid var(--cs-border)' }}>
+                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', }}>
                                                 <div style={{ fontSize: '16px', fontWeight: 800, color: '#6366F1', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
                                                     {branchCourses.length}
                                                 </div>
-                                                <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', gap: '3px', marginTop: '1px' }}>
-                                                    <GraduationCap size={11} /> Courses
+                                                <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)', marginTop: '1px', textAlign: 'center', lineHeight: 1.35 }}>
+                                                    <GraduationCap size={11} style={{ display: 'inline', verticalAlign: '-1px' }} /> {L.courses}
                                                 </div>
                                             </div>
 
-                                            {/* Stat 4: Branch Manager Persona */}
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', paddingLeft: '4px', minWidth: 0 }}>
+                                            {/* Branch manager: a full-width row, so the whole name fits */}
+                                            <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0, borderTop: '1px solid var(--cs-border)', padding: '9px 6px 0', marginTop: '4px' }}>
                                                 <div className="avatar-placeholder" style={{ width: 26, height: 26, fontSize: '10.5px', flexShrink: 0 }}>
                                                     {initials(managerName || '—')}
                                                 </div>
-                                                <div style={{ minWidth: 0, overflow: 'hidden' }}>
-                                                    <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--cs-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                <div style={{ minWidth: 0 }}>
+                                                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: managerName ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)', overflowWrap: 'anywhere' }}>
                                                         {managerName || 'Unassigned'}
                                                     </div>
-                                                    <div style={{ fontSize: '9.5px', color: 'var(--cs-text-muted)' }}>
+                                                    <div style={{ fontSize: '10.5px', color: 'var(--cs-text-muted)' }}>
                                                         Branch Manager
                                                     </div>
                                                 </div>
@@ -527,12 +582,13 @@ export default function BranchesPage() {
                                     </div>
 
                                     {/* Actions Footer */}
-                                    <div style={{ display: 'flex', gap: '8px', paddingTop: '14px', borderTop: '1px solid var(--cs-border)', alignItems: 'center' }}>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', paddingTop: '14px', borderTop: '1px solid var(--cs-border)', alignItems: 'center' }}>
                                         <button
                                             type="button"
                                             className={isCurrentScope ? 'btn-primary' : 'btn-secondary'}
                                             style={{
-                                                flex: 1,
+                                                flex: '1 1 auto',
+                                                whiteSpace: 'nowrap',
                                                 justifyContent: 'center',
                                                 fontSize: '12.5px',
                                                 fontWeight: 600,
@@ -544,7 +600,7 @@ export default function BranchesPage() {
                                             onClick={() => handleManageBranch(b)}
                                         >
                                             <Building2 size={13} />
-                                            Manage this branch
+                                            Manage branch
                                         </button>
 
                                         {isCurrentScope && (
@@ -749,7 +805,7 @@ export default function BranchesPage() {
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                     <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                                        Courses Offered at this Branch
+                                        {L.courses} Offered at this Branch
                                     </div>
                                     <span style={{
                                         fontSize: '11px',
@@ -760,7 +816,7 @@ export default function BranchesPage() {
                                         color: 'var(--cs-primary)',
                                         border: '1px solid rgba(108, 99, 255, 0.25)'
                                     }}>
-                                        {managingBranchCourses.length} {managingBranchCourses.length === 1 ? 'Course' : 'Courses'}
+                                        {managingBranchCourses.length} {managingBranchCourses.length === 1 ? L.course : L.courses}
                                     </span>
                                 </div>
                                 <button
@@ -785,7 +841,7 @@ export default function BranchesPage() {
                             }}>
                                 {managingBranchCourses.length === 0 ? (
                                     <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--cs-text-muted)', fontSize: '13px' }}>
-                                        No courses assigned to this branch yet.
+                                        {L.branchesNoCoursesAssigned}
                                     </div>
                                 ) : (
                                     managingBranchCourses.map(course => (
@@ -890,7 +946,7 @@ export default function BranchesPage() {
                         <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                                 <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--cs-text-primary)' }}>
-                                    Batches at this Branch ({branchBatches.length})
+                                    {L.batches} at this Branch ({branchBatches.length})
                                 </div>
                                 <button
                                     type="button"
@@ -901,7 +957,7 @@ export default function BranchesPage() {
                                     }}
                                     style={{ fontSize: '12px', color: 'var(--cs-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                 >
-                                    Open Batches & Schedule <ArrowRight size={12} />
+                                    Open {L.navBatches} <ArrowRight size={12} />
                                 </button>
                             </div>
 
@@ -914,7 +970,7 @@ export default function BranchesPage() {
                             }}>
                                 {branchBatches.length === 0 ? (
                                     <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--cs-text-muted)', fontSize: '13px' }}>
-                                        No batches created under this branch yet.
+                                        No {L.batchesLower} created under this branch yet.
                                     </div>
                                 ) : (
                                     branchBatches.map(bt => (
@@ -967,7 +1023,7 @@ export default function BranchesPage() {
                                     style={{ padding: '12px 10px', flexDirection: 'column', gap: '6px', height: 'auto', textAlign: 'center' }}
                                 >
                                     <GraduationCap size={18} color="#6366F1" />
-                                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Courses ({managingBranchCourses.length})</span>
+                                    <span style={{ fontSize: '12px', fontWeight: 600 }}>{L.courses} ({managingBranchCourses.length})</span>
                                 </button>
                                 <button
                                     type="button"
@@ -979,7 +1035,7 @@ export default function BranchesPage() {
                                     style={{ padding: '12px 10px', flexDirection: 'column', gap: '6px', height: 'auto', textAlign: 'center' }}
                                 >
                                     <BookOpen size={18} color="var(--cs-primary)" />
-                                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Batches ({branchBatches.length})</span>
+                                    <span style={{ fontSize: '12px', fontWeight: 600 }}>{L.batches} ({branchBatches.length})</span>
                                 </button>
                                 <button
                                     type="button"
@@ -991,7 +1047,7 @@ export default function BranchesPage() {
                                     style={{ padding: '12px 10px', flexDirection: 'column', gap: '6px', height: 'auto', textAlign: 'center' }}
                                 >
                                     <Users size={18} color="#10B981" />
-                                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Students</span>
+                                    <span style={{ fontSize: '12px', fontWeight: 600 }}>{L.students}</span>
                                 </button>
                                 <button
                                     type="button"
@@ -1036,21 +1092,28 @@ export default function BranchesPage() {
                                 <input
                                     className="cs-input"
                                     required
+                                    maxLength={150}
                                     placeholder="e.g. Branch-01"
                                     value={form.name}
                                     onChange={e => setForm({ ...form, name: e.target.value })}
+                                    onBlur={addV.touch('name')}
+                                    style={invalidStyle(addV.error('name'))}
                                 />
+                                <FieldError message={addV.error('name')} />
                             </div>
                             <div>
                                 <label className="cs-label">Code *</label>
                                 <input
                                     className="cs-input"
                                     required
-                                    maxLength={10}
+                                    maxLength={BRANCH_CODE_MAX}
                                     placeholder="e.g. BH-01"
                                     value={form.code}
-                                    onChange={e => setForm({ ...form, code: e.target.value.toUpperCase() })}
+                                    onChange={e => setForm({ ...form, code: cleanBranchCode(e.target.value) })}
+                                    onBlur={addV.touch('code')}
+                                    style={invalidStyle(addV.error('code'))}
                                 />
+                                <FieldError message={addV.error('code')} />
                             </div>
                         </div>
 
@@ -1059,6 +1122,7 @@ export default function BranchesPage() {
                             <input
                                 className="cs-input"
                                 placeholder="e.g. Dadar, Mumbai, Maharashtra"
+                                maxLength={500}
                                 value={form.address}
                                 onChange={e => setForm({ ...form, address: e.target.value })}
                             />
@@ -1072,20 +1136,20 @@ export default function BranchesPage() {
                                 onCountryChange={country => {
                                     setPhoneCountry(country);
                                     if (phoneTouched && form.phone) {
-                                        setPhoneError(validatePhoneNumber(form.phone, country, false));
+                                        setPhoneError(branchPhoneError(form.phone, country));
                                     }
                                 }}
                                 onChange={(val: string, country: CountryOption) => {
                                     setForm(f => ({ ...f, phone: val }));
                                     setPhoneCountry(country);
                                     if (phoneTouched) {
-                                        setPhoneError(validatePhoneNumber(val, country, false));
+                                        setPhoneError(branchPhoneError(val, country));
                                     }
                                 }}
                                 onBlur={() => {
                                     setPhoneTouched(true);
                                     if (form.phone) {
-                                        setPhoneError(validatePhoneNumber(form.phone, phoneCountry, false));
+                                        setPhoneError(branchPhoneError(form.phone, phoneCountry));
                                     }
                                 }}
                                 touched={phoneTouched}
@@ -1126,10 +1190,12 @@ export default function BranchesPage() {
                                 customName={form.headName}
                                 isCustomMode={addHeadMode === 'custom'}
                                 onChange={(userId, name) => setForm({ ...form, headUserId: userId, headName: name })}
+                                maxLength={MANAGER_NAME_MAX}
                                 onToggleCustomMode={isCustom => setAddHeadMode(isCustom ? 'custom' : 'select')}
                                 staffList={staffList}
                                 placeholder="No Manager Assigned"
                             />
+                            <FieldError message={addV.error('headName')} />
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', paddingTop: '4px' }}>
@@ -1191,19 +1257,26 @@ export default function BranchesPage() {
                                 <input
                                     className="cs-input"
                                     required
+                                    maxLength={150}
                                     value={editForm.name}
                                     onChange={e => setEditForm({ ...editForm, name: e.target.value })}
+                                    onBlur={editV.touch('name')}
+                                    style={invalidStyle(editV.error('name'))}
                                 />
+                                <FieldError message={editV.error('name')} />
                             </div>
                             <div>
                                 <label className="cs-label">Code *</label>
                                 <input
                                     className="cs-input"
                                     required
-                                    maxLength={10}
+                                    maxLength={BRANCH_CODE_MAX}
                                     value={editForm.code}
-                                    onChange={e => setEditForm({ ...editForm, code: e.target.value.toUpperCase() })}
+                                    onChange={e => setEditForm({ ...editForm, code: cleanBranchCode(e.target.value) })}
+                                    onBlur={editV.touch('code')}
+                                    style={invalidStyle(editV.error('code'))}
                                 />
+                                <FieldError message={editV.error('code')} />
                             </div>
                         </div>
 
@@ -1212,6 +1285,7 @@ export default function BranchesPage() {
                             <input
                                 className="cs-input"
                                 placeholder="e.g. Baner, Pune"
+                                maxLength={500}
                                 value={editForm.address}
                                 onChange={e => setEditForm({ ...editForm, address: e.target.value })}
                             />
@@ -1225,20 +1299,20 @@ export default function BranchesPage() {
                                 onCountryChange={country => {
                                     setEditPhoneCountry(country);
                                     if (editPhoneTouched && editForm.phone) {
-                                        setEditPhoneError(validatePhoneNumber(editForm.phone, country, false));
+                                        setEditPhoneError(branchPhoneError(editForm.phone, country));
                                     }
                                 }}
                                 onChange={(val: string, country: CountryOption) => {
                                     setEditForm(f => ({ ...f, phone: val }));
                                     setEditPhoneCountry(country);
                                     if (editPhoneTouched) {
-                                        setEditPhoneError(validatePhoneNumber(val, country, false));
+                                        setEditPhoneError(branchPhoneError(val, country));
                                     }
                                 }}
                                 onBlur={() => {
                                     setEditPhoneTouched(true);
                                     if (editForm.phone) {
-                                        setEditPhoneError(validatePhoneNumber(editForm.phone, editPhoneCountry, false));
+                                        setEditPhoneError(branchPhoneError(editForm.phone, editPhoneCountry));
                                     }
                                 }}
                                 touched={editPhoneTouched}
@@ -1279,18 +1353,20 @@ export default function BranchesPage() {
                                 customName={editForm.headName}
                                 isCustomMode={editHeadMode === 'custom'}
                                 onChange={(userId, name) => setEditForm({ ...editForm, headUserId: userId, headName: name })}
+                                maxLength={MANAGER_NAME_MAX}
                                 onToggleCustomMode={isCustom => setEditHeadMode(isCustom ? 'custom' : 'select')}
                                 staffList={staffList}
                                 currentBranchId={editForm.branchId}
                                 placeholder="No Manager Assigned"
                             />
+                            <FieldError message={editV.error('headName')} />
                         </div>
 
                         {/* Courses Assigned to this Branch */}
                         <div style={{ background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '8px', padding: '10px 12px' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: editingBranchCourses.length > 0 ? '6px' : 0 }}>
                                 <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--cs-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                                    Courses in this Branch ({editingBranchCourses.length})
+                                    {L.courses} in this Branch ({editingBranchCourses.length})
                                 </span>
                                 <button
                                     type="button"
@@ -1301,11 +1377,11 @@ export default function BranchesPage() {
                                     }}
                                     style={{ fontSize: '11px', color: 'var(--cs-primary)', padding: '2px 6px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
                                 >
-                                    Manage Courses <ExternalLink size={10} />
+                                    {L.branchesManageCourses} <ExternalLink size={10} />
                                 </button>
                             </div>
                             {editingBranchCourses.length === 0 ? (
-                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>No courses assigned to this branch yet.</div>
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>{L.branchesNoCoursesAssigned}</div>
                             ) : (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                                     {editingBranchCourses.map(c => (
@@ -1348,7 +1424,16 @@ export default function BranchesPage() {
 
                         {editError && <div style={{ color: 'var(--cs-danger)', fontSize: '13px' }}>{editError}</div>}
 
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
+                        <div style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '10px',
+                            marginTop: '8px',
+                            paddingTop: '14px',
+                            borderTop: '1px solid var(--cs-border)',
+                        }}>
                             {canManage && editingBranch && !editingBranch.isPrimary ? (
                                 <button
                                     type="button"
@@ -1362,28 +1447,32 @@ export default function BranchesPage() {
                                     disabled={editSaving}
                                     style={{
                                         color: '#EF4444',
-                                        fontSize: '12px',
+                                        fontSize: '13px',
                                         fontWeight: 600,
+                                        height: '38px',
                                         display: 'inline-flex',
                                         alignItems: 'center',
-                                        gap: '5px',
-                                        padding: '6px 10px',
-                                        borderRadius: '6px',
+                                        justifyContent: 'center',
+                                        gap: '6px',
+                                        padding: '0 14px',
+                                        borderRadius: '8px',
                                         background: 'rgba(239, 68, 68, 0.08)',
                                         border: '1px solid rgba(239, 68, 68, 0.2)',
-                                        cursor: 'pointer'
+                                        cursor: 'pointer',
+                                        whiteSpace: 'nowrap',
                                     }}
                                 >
-                                    <Trash2 size={13} /> Delete Branch
+                                    <Trash2 size={14} /> Delete Branch
                                 </button>
                             ) : <div />}
 
-                            <div style={{ display: 'flex', gap: '10px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
                                 <button
                                     type="button"
                                     className="btn-secondary"
                                     onClick={() => setEditingBranch(null)}
                                     disabled={editSaving}
+                                    style={{ height: '38px', padding: '0 16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}
                                 >
                                     Cancel
                                 </button>
@@ -1391,7 +1480,7 @@ export default function BranchesPage() {
                                     className="btn-primary"
                                     type="submit"
                                     disabled={editSaving}
-                                    style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                                    style={{ height: '38px', padding: '0 18px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', whiteSpace: 'nowrap' }}
                                 >
                                     <Check size={14} />
                                     {editSaving ? 'Saving Changes…' : 'Save Changes'}
@@ -1425,7 +1514,7 @@ export default function BranchesPage() {
                             <div style={{ fontSize: '13px', color: '#991B1B', lineHeight: 1.5 }}>
                                 <strong>Warning:</strong> Are you sure you want to delete <strong>{deletingBranch.name}</strong> (<code>{deletingBranch.code}</code>)?
                                 <div style={{ marginTop: '6px', fontSize: '12px', color: '#7F1D1D' }}>
-                                    This branch currently has <strong>{deletingBranch.studentCount} student{deletingBranch.studentCount !== 1 ? 's' : ''}</strong> and <strong>{deletingBranch.batchCount} batch{deletingBranch.batchCount !== 1 ? 'es' : ''}</strong>.
+                                    This branch currently has <strong>{deletingBranch.studentCount} {deletingBranch.studentCount === 1 ? L.studentLower : L.studentsLower}</strong> and <strong>{deletingBranch.batchCount} {deletingBranch.batchCount === 1 ? L.batchLower : L.batchesLower}</strong>.
                                     They will be safely moved to your Primary Campus.
                                 </div>
                             </div>

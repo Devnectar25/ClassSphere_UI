@@ -1,0 +1,151 @@
+import type { MockCategoryDataset } from './types';
+
+export const SPORTS_MOCK: MockCategoryDataset = {
+    category: 'sports',
+    dashboard: {
+        heroTitle: '6 memberships expire this week',
+        heroSubtitle: 'Send renewal reminders or offer an early-bird quarterly extension to retain athletes.',
+        heroCtaLabel: 'Review Memberships',
+        heroCtaRoute: '/dashboard/memberships',
+        cards: [
+            { label: 'Fees Collected', value: '₹3,48,000', delta: '+14% vs last month', tone: 'emerald' },
+            { label: 'Pending Dues', value: '₹42,500', delta: '11 invoices due', tone: 'amber' },
+            { label: 'Active Athletes', value: '142', delta: '18 in U-16 squads', tone: 'indigo' },
+            { label: 'Sessions Today', value: '8', delta: 'Across 2 complexes', tone: 'cyan' },
+        ],
+        feeTrend: [
+            { month: 'Jul', collected: 285000, pending: 38000 },
+            { month: 'Aug', collected: 298000, pending: 41000 },
+            { month: 'Sep', collected: 312000, pending: 35000 },
+            { month: 'Oct', collected: 326000, pending: 44000 },
+            { month: 'Nov', collected: 334000, pending: 39000 },
+            { month: 'Dec', collected: 348000, pending: 42500 },
+        ],
+        breakdownTitle: 'Athletes by Sport',
+        breakdown: [
+            { name: 'Badminton', count: 44 },
+            { name: 'Football', count: 38 },
+            { name: 'Cricket', count: 28 },
+            { name: 'Swimming', count: 20 },
+            { name: 'Tennis', count: 12 },
+        ],
+        todaySessionsTitle: "Today's Training Sessions",
+        todaySessions: [
+            { id: 'ts1', title: 'U-16 Badminton Footwork', time: '06:30 – 08:00 AM', instructor: 'Coach Vikram Rathore', room: 'Court A & B', count: '18/20 athletes' },
+            { id: 'ts2', title: 'Junior Football Tactical Drill', time: '04:30 – 06:00 PM', instructor: 'Coach Arjun Nair', room: 'Turf 1', count: '22/24 athletes' },
+            { id: 'ts3', title: 'Cricket Pace & Spin Nets', time: '05:00 – 06:30 PM', instructor: 'Coach Rohit Deshmukh', room: 'Nets 1–3', count: '15/18 athletes' },
+            { id: 'ts4', title: 'Evening Lap Swimming Squad', time: '06:30 – 07:30 PM', instructor: 'Coach Meera Kulkarni', room: '25m Pool', count: '14/16 athletes' },
+        ],
+        upcomingTitle: 'Upcoming Matches & Fixtures',
+        upcomingItems: [
+            { id: 'm1', title: 'Indiranagar Strikers vs Koramangala FC', date: 'Sat, 12 Dec • 08:00 AM', meta: 'U-16 Football • Turf 1', status: 'Scheduled' },
+            { id: 'm2', title: 'State Junior Badminton Open', date: 'Sun, 13 Dec • 09:30 AM', meta: '12 Athletes • Indoor Hall', status: 'Confirmed' },
+            { id: 'm3', title: 'Inter-Academy Cricket T20', date: 'Wed, 16 Dec • 02:00 PM', meta: 'U-19 Squad • Main Ground', status: 'Lineup Ready' },
+        ],
+    },
+    sections: {
+        branches: [
+            { id: 'br1', name: 'Indiranagar Sports Complex', code: 'BLR-IND', address: '100 Feet Rd, Indiranagar, Bengaluru', phone: '+91 98450 11223', manager: 'Vikram Rathore', athletes: 86, facilities: 6, status: 'Active' },
+            { id: 'br2', name: 'Jayanagar Turf & Pool', code: 'BLR-JAY', address: '4th Block, Jayanagar, Bengaluru', phone: '+91 98450 44556', manager: 'Meera Kulkarni', athletes: 56, facilities: 4, status: 'Active' },
+        ],
+        programs: [
+            { id: 'sp1', name: 'High-Performance Badminton', sport: 'Badminton', type: 'Coaching', level: 'Intermediate', ageGroup: '10–16 yrs', branch: 'Indiranagar Sports Complex', coach: 'Coach Vikram Rathore', schedule: 'Mon/Wed/Fri 6:30 AM', price: '₹4,500/mo', enrolled: 18, capacity: 20, status: 'Active' },
+            { id: 'sp2', name: 'U-16 Football Academy Squad', sport: 'Football', type: 'Coaching', level: 'Advanced', ageGroup: '12–16 yrs', branch: 'Indiranagar Sports Complex', coach: 'Coach Arjun Nair', schedule: 'Tue/Thu/Sat 4:30 PM', price: '₹3,800/mo', enrolled: 22, capacity: 24, status: 'Active' },
+            { id: 'sp3', name: 'All-Access Court Membership', sport: 'Multi-Sport', type: 'Membership', level: 'All Levels', ageGroup: '16+ yrs', branch: 'Indiranagar Sports Complex', coach: 'Facility Desk', schedule: 'Daily 6 AM – 9 PM', price: '₹3,200/mo', enrolled: 34, capacity: 45, status: 'Active', validity: '90 days', freezeAllowed: 'Yes (15 days)' },
+            { id: 'sp4', name: '1-on-1 Cricket Bowling Clinic', sport: 'Cricket', type: 'Personal Training', level: 'Competitive', ageGroup: '13–21 yrs', branch: 'Indiranagar Sports Complex', coach: 'Coach Rohit Deshmukh', schedule: 'Flexible Slots', price: '₹8,500/pack', enrolled: 10, capacity: 12, status: 'Active', sessionsPerPack: 10 },
+            { id: 'sp5', name: 'Winter Swim Sprint Camp', sport: 'Swimming', type: 'Camp', level: 'Beginner', ageGroup: '7–14 yrs', branch: 'Jayanagar Turf & Pool', coach: 'Coach Meera Kulkarni', schedule: 'Dec 20 – Dec 31', price: '₹5,500', enrolled: 14, capacity: 16, status: 'Active', startDate: '2026-12-20', endDate: '2026-12-31' },
+            { id: 'sp6', name: 'Weekend Tennis Drop-in', sport: 'Tennis', type: 'Drop-in', level: 'All Levels', ageGroup: '14+ yrs', branch: 'Jayanagar Turf & Pool', coach: 'Coach Karan Bedi', schedule: 'Sat/Sun 7:00 AM', price: '₹600/session', enrolled: 12, capacity: 16, status: 'Active' },
+        ],
+        batches: [
+            { id: 'sb1', session: 'Morning Badminton Footwork', program: 'High-Performance Badminton', coach: 'Coach Vikram Rathore', facility: 'Court A & B', day: 'Mon / Wed / Fri', time: '06:30 – 08:00 AM', athletes: '18 / 20', status: 'On Track' },
+            { id: 'sb2', session: 'U-16 Tactical Passing', program: 'U-16 Football Academy Squad', coach: 'Coach Arjun Nair', facility: 'Turf 1', day: 'Tue / Thu / Sat', time: '04:30 – 06:00 PM', athletes: '22 / 24', status: 'On Track' },
+            { id: 'sb3', session: 'Fast Bowling Mechanics', program: '1-on-1 Cricket Bowling Clinic', coach: 'Coach Rohit Deshmukh', facility: 'Nets 1–3', day: 'Daily', time: '05:00 – 06:30 PM', athletes: '10 / 12', status: 'On Track' },
+            { id: 'sb4', session: 'Freestyle Endurance', program: 'Winter Swim Sprint Camp', coach: 'Coach Meera Kulkarni', facility: '25m Pool', day: 'Mon – Sat', time: '06:30 – 07:30 PM', athletes: '14 / 16', status: 'On Track' },
+        ],
+        students: [
+            { id: 'sa1', name: 'Aarav Sharma', age: 14, sport: 'Badminton', team: 'U-16 Strikers', membership: 'Quarterly Pro', expiry: '2026-12-14', attendance: '94%', feeStatus: 'Paid' },
+            { id: 'sa2', name: 'Diya Menon', age: 15, sport: 'Football', team: 'U-16 Falcons', membership: 'Monthly Squad', expiry: '2026-12-11', attendance: '91%', feeStatus: 'Due' },
+            { id: 'sa3', name: 'Rohan Verma', age: 16, sport: 'Cricket', team: 'U-19 Royals', membership: 'Annual Elite', expiry: '2027-04-20', attendance: '88%', feeStatus: 'Paid' },
+            { id: 'sa4', name: 'Ananya Iyer', age: 12, sport: 'Swimming', team: 'Aqua Fins', membership: 'Monthly Squad', expiry: '2026-12-13', attendance: '96%', feeStatus: 'Paid' },
+            { id: 'sa5', name: 'Kabir Malhotra', age: 13, sport: 'Badminton', team: 'U-14 Shuttlers', membership: 'Quarterly Pro', expiry: '2027-01-18', attendance: '85%', feeStatus: 'Overdue' },
+            { id: 'sa6', name: 'Ishita Joshi', age: 15, sport: 'Tennis', team: 'Baseline Aces', membership: 'Monthly Squad', expiry: '2026-12-12', attendance: '92%', feeStatus: 'Paid' },
+            { id: 'sa7', name: 'Vivaan Gupta', age: 14, sport: 'Football', team: 'U-16 Falcons', membership: 'Quarterly Pro', expiry: '2027-02-05', attendance: '90%', feeStatus: 'Paid' },
+            { id: 'sa8', name: 'Saanvi Rao', age: 11, sport: 'Swimming', team: 'Aqua Fins', membership: 'Winter Camp', expiry: '2026-12-31', attendance: '97%', feeStatus: 'Paid' },
+        ],
+        guardians: [
+            { id: 'sg1', name: 'Rajesh Sharma', phone: '+91 98451 22001', email: 'rajesh.sharma@example.in', linked: 'Aarav Sharma (Badminton)', relation: 'Father' },
+            { id: 'sg2', name: 'Lakshmi Menon', phone: '+91 98451 22002', email: 'lakshmi.menon@example.in', linked: 'Diya Menon (Football)', relation: 'Mother' },
+            { id: 'sg3', name: 'Suresh Verma', phone: '+91 98451 22003', email: 'suresh.verma@example.in', linked: 'Rohan Verma (Cricket)', relation: 'Father' },
+            { id: 'sg4', name: 'Priya Iyer', phone: '+91 98451 22004', email: 'priya.iyer@example.in', linked: 'Ananya Iyer (Swimming)', relation: 'Mother' },
+        ],
+        staff: [
+            { id: 'sc1', name: 'Coach Vikram Rathore', specialty: 'Badminton • BWF Level 2', branch: 'Indiranagar Sports Complex', phone: '+91 99001 10001', activeSessions: 3, status: 'Active' },
+            { id: 'sc2', name: 'Coach Arjun Nair', specialty: 'Football • AIFF C-License', branch: 'Indiranagar Sports Complex', phone: '+91 99001 10002', activeSessions: 2, status: 'Active' },
+            { id: 'sc3', name: 'Coach Rohit Deshmukh', specialty: 'Cricket • NCA Level 1', branch: 'Indiranagar Sports Complex', phone: '+91 99001 10003', activeSessions: 2, status: 'Active' },
+            { id: 'sc4', name: 'Coach Meera Kulkarni', specialty: 'Swimming • ASCA Certified', branch: 'Jayanagar Turf & Pool', phone: '+91 99001 10004', activeSessions: 2, status: 'Active' },
+        ],
+        memberships: [
+            { id: 'sm1', athlete: 'Aarav Sharma', plan: 'Quarterly Pro', sport: 'Badminton', start: '2026-09-15', expiry: '2026-12-14', fee: '₹12,000', status: 'Expiring' },
+            { id: 'sm2', athlete: 'Diya Menon', plan: 'Monthly Squad', sport: 'Football', start: '2026-11-12', expiry: '2026-12-11', fee: '₹3,800', status: 'Expiring' },
+            { id: 'sm3', athlete: 'Rohan Verma', plan: 'Annual Elite', sport: 'Cricket', start: '2026-04-21', expiry: '2027-04-20', fee: '₹42,000', status: 'Active' },
+            { id: 'sm4', athlete: 'Ananya Iyer', plan: 'Monthly Squad', sport: 'Swimming', start: '2026-11-14', expiry: '2026-12-13', fee: '₹3,500', status: 'Expiring' },
+            { id: 'sm5', athlete: 'Kabir Malhotra', plan: 'Quarterly Pro', sport: 'Badminton', start: '2026-08-01', expiry: '2026-11-01', fee: '₹12,000', status: 'Expired' },
+            { id: 'sm6', athlete: 'Vivaan Gupta', plan: 'Quarterly Pro', sport: 'Football', start: '2026-11-05', expiry: '2027-02-05', fee: '₹10,800', status: 'Paused' },
+        ],
+        teamsMatches: [
+            { id: 'tm1', team: 'U-16 Strikers (Badminton)', coach: 'Coach Vikram Rathore', rosterCount: 12, nextFixture: 'vs Whitefield Shuttlers • Dec 13', score: '3 - 1 (Won)', status: 'Active' },
+            { id: 'tm2', team: 'U-16 Falcons (Football)', coach: 'Coach Arjun Nair', rosterCount: 18, nextFixture: 'vs Koramangala FC • Dec 12', score: '2 - 2 (Draw)', status: 'Active' },
+            { id: 'tm3', team: 'U-19 Royals (Cricket)', coach: 'Coach Rohit Deshmukh', rosterCount: 15, nextFixture: 'vs HSR Titans • Dec 16', score: '164/4 (Won)', status: 'Active' },
+        ],
+        facilityBooking: [
+            { id: 'fb1', facility: 'Badminton Court A', slot: '06:00 – 07:00 AM', bookedBy: 'U-16 Badminton Squad', coach: 'Coach Vikram Rathore', status: 'Booked' },
+            { id: 'fb2', facility: 'Badminton Court B', slot: '07:00 – 08:00 AM', bookedBy: 'Open for Booking', coach: '—', status: 'Available' },
+            { id: 'fb3', facility: 'Football Turf 1', slot: '04:30 – 06:00 PM', bookedBy: 'U-16 Falcons', coach: 'Coach Arjun Nair', status: 'Booked' },
+            { id: 'fb4', facility: 'Tennis Court 1', slot: '05:00 – 06:00 PM', bookedBy: 'Open for Booking', coach: '—', status: 'Available' },
+        ],
+        skillAssessments: [
+            { id: 'sk1', athlete: 'Aarav Sharma', sport: 'Badminton', footwork: 5, stamina: 4, technique: 5, coach: 'Coach Vikram Rathore', date: '2026-12-04' },
+            { id: 'sk2', athlete: 'Diya Menon', sport: 'Football', footwork: 4, stamina: 5, technique: 4, coach: 'Coach Arjun Nair', date: '2026-12-03' },
+            { id: 'sk3', athlete: 'Rohan Verma', sport: 'Cricket', footwork: 4, stamina: 4, technique: 5, coach: 'Coach Rohit Deshmukh', date: '2026-12-02' },
+        ],
+        tournaments: [
+            { id: 'st1', name: 'Karnataka State Junior Badminton', sport: 'Badminton', date: '2026-12-13', venue: 'Kanteerava Indoor', participants: 12, status: 'Confirmed' },
+            { id: 'st2', name: 'Bengaluru Youth Football Cup', sport: 'Football', date: '2026-12-20', venue: 'Indiranagar Turf', participants: 18, status: 'Registration Open' },
+        ],
+        equipment: [
+            { id: 'eq1', item: 'Yonex Astrox Training Rackets', category: 'Badminton', total: 24, issued: 18, available: 6, status: 'In Stock' },
+            { id: 'eq2', item: 'Size 5 Match Footballs', category: 'Football', total: 30, issued: 22, available: 8, status: 'In Stock' },
+            { id: 'eq3', item: 'Speed & Agility Cones Set', category: 'Conditioning', total: 15, issued: 12, available: 3, status: 'Low Stock' },
+        ],
+        attendance: [
+            { id: 'at1', athlete: 'Aarav Sharma', session: 'Morning Badminton Footwork', date: '2026-12-08', status: 'Present' },
+            { id: 'at2', athlete: 'Diya Menon', session: 'U-16 Tactical Passing', date: '2026-12-08', status: 'Present' },
+            { id: 'at3', athlete: 'Kabir Malhotra', session: 'Morning Badminton Footwork', date: '2026-12-08', status: 'Absent' },
+            { id: 'at4', athlete: 'Rohan Verma', session: 'Fast Bowling Mechanics', date: '2026-12-08', status: 'Present' },
+        ],
+        fees: [
+            { id: 'fp1', name: 'Monthly Squad Plan', billing: 'Monthly', amount: '₹3,800', features: '3 sessions/week + match kit', activeCount: 54 },
+            { id: 'fp2', name: 'Quarterly Pro Plan', billing: 'Quarterly', amount: '₹10,800', features: '5 sessions/week + video analysis', activeCount: 48 },
+            { id: 'fp3', name: 'Annual Elite Plan', billing: 'Yearly', amount: '₹42,000', features: 'Unlimited turf/court + physio check', activeCount: 22 },
+        ],
+        invoices: [
+            { id: 'INV-SP-101', athlete: 'Aarav Sharma', plan: 'Quarterly Pro', amount: '₹12,000', dueDate: '2026-12-10', status: 'Paid' },
+            { id: 'INV-SP-102', athlete: 'Diya Menon', plan: 'Monthly Squad', amount: '₹3,800', dueDate: '2026-12-11', status: 'Due' },
+            { id: 'INV-SP-103', athlete: 'Kabir Malhotra', plan: 'Quarterly Pro', amount: '₹12,000', dueDate: '2026-11-28', status: 'Overdue' },
+        ],
+        certificates: [
+            { id: 'scert1', athlete: 'Aarav Sharma', title: 'District U-16 Singles Runner-Up', issuedOn: '2026-11-24', coach: 'Coach Vikram Rathore', status: 'Issued' },
+            { id: 'scert2', athlete: 'Rohan Verma', title: 'Best Pace Bowler — Autumn Cup', issuedOn: '2026-11-18', coach: 'Coach Rohit Deshmukh', status: 'Issued' },
+        ],
+        reports: [
+            { id: 'sr1', metric: 'Membership Renewal Rate', value: '87%', period: 'Last 30 days', trend: '+4.2%' },
+            { id: 'sr2', metric: 'Court & Turf Utilization', value: '79%', period: 'Peak Hours (5–8 PM)', trend: '+6.0%' },
+            { id: 'sr3', metric: 'Fee Collection Rate', value: '89.1%', period: 'December 2026', trend: '+2.1%' },
+        ],
+        settings: [
+            { id: 'ss1', key: 'Enabled Sports', value: 'Badminton, Football, Cricket, Swimming, Tennis', group: 'Sports Config' },
+            { id: 'ss2', key: 'Membership Expiry Alert', value: '7 days before expiry', group: 'Automations' },
+            { id: 'ss3', key: 'Default Grace Period', value: '5 days', group: 'Billing' },
+        ],
+    },
+};

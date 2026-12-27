@@ -3,12 +3,12 @@
 import React, { useState, useEffect } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
+import { useLabels } from '@/academy-categories/labels';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
+import FieldError from '@/components/FieldError';
 import {
     Settings,
-    Bell,
-    Shield,
     Palette,
     CreditCard,
     Save,
@@ -28,21 +28,32 @@ import { useWorkspace, type Workspace } from '@/lib/workspace';
 const tabs = [
     { id: 'general', label: 'General', icon: Settings },
     { id: 'branding', label: 'Branding', icon: Palette },
-    { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'payments', label: 'Payments', icon: CreditCard },
-    { id: 'security', label: 'Security', icon: Shield },
 ];
 
-const CURRENCY_OPTIONS = [
-    { code: 'INR', label: 'INR — Indian Rupee (₹)' },
-    { code: 'USD', label: 'USD — US Dollar ($)' },
-    { code: 'EUR', label: 'EUR — Euro (€)' },
-    { code: 'GBP', label: 'GBP — British Pound (£)' },
-    { code: 'AED', label: 'AED — UAE Dirham (د.إ)' },
-    { code: 'SGD', label: 'SGD — Singapore Dollar (S$)' },
-    { code: 'CAD', label: 'CAD — Canadian Dollar (C$)' },
-    { code: 'AUD', label: 'AUD — Australian Dollar (A$)' },
-];
+/** Same rules as PUT /tenants (branding): colours are #RRGGBB, phone as the API's v.phone. */
+const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+const MAX_IMAGE_BYTES = 512 * 1024;
+
+/** Mirrors isValidMobile() behind the API's v.phone. */
+function isValidMobile(phone: string) {
+    if (!/^\+?[\d\s\-()]+$/.test(phone)) return false;
+    const digits = phone.replace(/\D/g, '');
+    const international = phone.startsWith('+');
+    if (!international || digits.startsWith('91')) {
+        let national = digits;
+        if (international || (digits.length === 12 && digits.startsWith('91'))) national = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('0')) national = digits.slice(1);
+        return /^[6-9]\d{9}$/.test(national) && !/^(\d)\1{9}$/.test(national);
+    }
+    return digits.length >= 7 && digits.length <= 15;
+}
+
+const colorError = (value: string, label: string) =>
+    value.trim() && !HEX_COLOR.test(value.trim()) ? `${label} must be a hex colour like #1E3A8A.` : undefined;
+const academyPhoneError = (value: string) =>
+    value.trim() && !isValidMobile(value.trim()) ? 'Enter a valid contact number (10 digits starting 6–9, or with a country code).' : undefined;
 
 function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption; number: string } {
     const defaultCountry = COUNTRIES.find(c => c.code === 'IN') || COUNTRIES[0];
@@ -60,10 +71,11 @@ function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption
 }
 
 export default function SettingsPage() {
+    const L = useLabels();
     const { workspace, reload } = useWorkspace();
     return (
         <>
-            <Topbar title="Settings" subtitle="Configure your academy profile, branding, and integrations" />
+            <Topbar title={L.settingsPageTitle} subtitle={L.settingsPageSubtitle} />
             <div className="page-body">
                 {workspace ? <SettingsForm workspace={workspace} onSaved={reload} /> : <PageState error={null} />}
             </div>
@@ -86,23 +98,23 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
     // Late Fee Rules State
     const { data: rulesData, reload: reloadRules } = useApi<{
-        tenant_rule?: {
-            rule_id: string;
-            calc_method: 'flat' | 'percent' | 'per_day';
+        tenantRule?: {
+            ruleId: string;
+            calcMethod: 'flat' | 'percent' | 'per_day';
             value: number;
-            grace_days: number;
-            cap_amount: number | null;
-            is_active: boolean;
+            graceDays: number;
+            capAmount: number | null;
+            isActive: boolean;
         } | null;
-        branch_rules?: Array<{
-            rule_id: string;
-            branch_id: string;
-            branch_name: string;
-            calc_method: 'flat' | 'percent' | 'per_day';
+        branchRules?: Array<{
+            ruleId: string;
+            branchId: string;
+            branchName: string;
+            calcMethod: 'flat' | 'percent' | 'per_day';
             value: number;
-            grace_days: number;
-            cap_amount: number | null;
-            is_active: boolean;
+            graceDays: number;
+            capAmount: number | null;
+            isActive: boolean;
         }>;
     }>('/billing/late-fee-rules');
 
@@ -123,27 +135,27 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         if (!rulesData) return;
         if (!ruleBranch) {
             // Academy default
-            if (rulesData.tenant_rule) {
-                setCalcMethod(rulesData.tenant_rule.calc_method || 'flat');
-                setRuleValue(String(rulesData.tenant_rule.value ?? 200));
-                setGraceDays(String(rulesData.tenant_rule.grace_days ?? 5));
-                setCapAmount(rulesData.tenant_rule.cap_amount !== null && rulesData.tenant_rule.cap_amount !== undefined ? String(rulesData.tenant_rule.cap_amount) : '');
-                setRuleActive(rulesData.tenant_rule.is_active ?? true);
+            if (rulesData.tenantRule) {
+                setCalcMethod(rulesData.tenantRule.calcMethod || 'flat');
+                setRuleValue(String(rulesData.tenantRule.value ?? 200));
+                setGraceDays(String(rulesData.tenantRule.graceDays ?? 5));
+                setCapAmount(rulesData.tenantRule.capAmount !== null && rulesData.tenantRule.capAmount !== undefined ? String(rulesData.tenantRule.capAmount) : '');
+                setRuleActive(rulesData.tenantRule.isActive ?? true);
             }
         } else {
             // Branch override
-            const match = (rulesData.branch_rules || []).find(b => b.branch_id === ruleBranch);
+            const match = (rulesData.branchRules || []).find(b => b.branchId === ruleBranch);
             if (match) {
-                setCalcMethod(match.calc_method || 'flat');
+                setCalcMethod(match.calcMethod || 'flat');
                 setRuleValue(String(match.value ?? 200));
-                setGraceDays(String(match.grace_days ?? 5));
-                setCapAmount(match.cap_amount !== null && match.cap_amount !== undefined ? String(match.cap_amount) : '');
-                setRuleActive(match.is_active ?? true);
-            } else if (rulesData.tenant_rule) {
-                setCalcMethod(rulesData.tenant_rule.calc_method || 'flat');
-                setRuleValue(String(rulesData.tenant_rule.value ?? 200));
-                setGraceDays(String(rulesData.tenant_rule.grace_days ?? 5));
-                setCapAmount(rulesData.tenant_rule.cap_amount !== null && rulesData.tenant_rule.cap_amount !== undefined ? String(rulesData.tenant_rule.cap_amount) : '');
+                setGraceDays(String(match.graceDays ?? 5));
+                setCapAmount(match.capAmount !== null && match.capAmount !== undefined ? String(match.capAmount) : '');
+                setRuleActive(match.isActive ?? true);
+            } else if (rulesData.tenantRule) {
+                setCalcMethod(rulesData.tenantRule.calcMethod || 'flat');
+                setRuleValue(String(rulesData.tenantRule.value ?? 200));
+                setGraceDays(String(rulesData.tenantRule.graceDays ?? 5));
+                setCapAmount(rulesData.tenantRule.capAmount !== null && rulesData.tenantRule.capAmount !== undefined ? String(rulesData.tenantRule.capAmount) : '');
                 setRuleActive(true);
             }
         }
@@ -151,9 +163,13 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
     const handleSaveRule = async (e: React.FormEvent) => {
         e.preventDefault();
-        setSavingRule(true);
         setRuleNotice(null);
         setRuleError(null);
+        if (calcMethod === 'percent' && Number(ruleValue || 0) > 100) {
+            setRuleError('A percentage late fee must be between 0 and 100.');
+            return;
+        }
+        setSavingRule(true);
         try {
             await api('/billing/late-fee-rules', {
                 method: 'PUT',
@@ -175,14 +191,18 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         }
     };
 
-    const parsedPhone = parsePhoneCountryAndNumber(org.settings.phone);
+    // Registration stores the academy contact under settings.contact; later saves write settings.email / settings.phone
+    const contact = (org.settings as { contact?: { email?: string; phone?: string } }).contact;
+    const savedEmail = org.settings.email || contact?.email || '';
+    const savedPhone = org.settings.phone || contact?.phone || '';
+    const parsedPhone = parsePhoneCountryAndNumber(savedPhone);
     const initialCurrency = (typeof org.currency === 'string' && /^[A-Za-z]{3}$/.test(org.currency.trim()))
         ? org.currency.trim().toUpperCase()
         : 'INR';
     const [general, setGeneral] = useState({
         name: org.name,
-        category: org.settings.category ?? '',
-        email: org.settings.email ?? '',
+        category: org.settings.category || org.academyType || '',
+        email: savedEmail,
         city: org.settings.city ?? '',
         timezone: org.timezone,
         currency: initialCurrency,
@@ -203,33 +223,30 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
         tagline: org.branding.tagline ?? '',
         logoUrl: org.branding.logoUrl ?? '',
         academyAddress: org.branding.academyAddress ?? org.settings.address ?? org.settings.city ?? '',
-        academyPhone: org.branding.academyPhone ?? org.settings.phone ?? '',
+        academyPhone: org.branding.academyPhone ?? (savedPhone || ''),
         signatoryName: org.branding.signatoryName ?? '',
         signatoryDesignation: org.branding.signatoryDesignation ?? '',
         signatorySignatureUrl: org.branding.signatorySignatureUrl ?? '',
     });
+    // As in the API, the contact number is checked only when it changes (older saved values never block a save)
+    const [savedAcademyPhone] = useState(() => branding.academyPhone);
+    const brandingPhoneError = branding.academyPhone.trim() !== savedAcademyPhone.trim() ? academyPhoneError(branding.academyPhone) : undefined;
     const [triggers, setTriggers] = useState(org.settings.notificationTriggers ?? []);
-    const sAny = org.settings as Record<string, any>;
-    const [gateway, setGateway] = useState({
-        razorpayEnabled: Boolean(sAny?.paymentGateway?.razorpayEnabled ?? true),
-        razorpayKeyId: String(sAny?.paymentGateway?.razorpayKeyId ?? ''),
-        upiId: String(sAny?.paymentGateway?.upiId ?? ''),
-        autopayEnabled: Boolean(sAny?.paymentGateway?.autopayEnabled ?? true),
-    });
-    const [security, setSecurity] = useState({
-        sessionTimeoutHours: Number(sAny?.security?.sessionTimeoutHours ?? 12),
-        requireMfa: Boolean(sAny?.security?.requireMfa ?? false),
-        auditRetentionDays: Number(sAny?.security?.auditRetentionDays ?? 365),
-    });
-    const { data: auditData } = useApi<{ logs: Array<{ logId: string; action: string; actorName: string | null; entityType: string; createdAt: string }> }>('/reports?type=audit&limit=10');
     const [status, setStatus] = useState<string | null>(null);
 
     // Logo is stored with the academy branding as a data URL (max 512 KB)
     const pickLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        if (file.size > 512 * 1024) {
+        // The file picker's accept filter can be bypassed ("All files"), so check the type as well
+        if (!IMAGE_TYPES.includes(file.type)) {
+            setStatus('Logo must be a PNG, JPG, WEBP or SVG image.');
+            e.target.value = '';
+            return;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
             setStatus('Logo must be 512 KB or smaller.');
+            e.target.value = '';
             return;
         }
         const reader = new FileReader();
@@ -238,6 +255,42 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
             setStatus(null);
         };
         reader.readAsDataURL(file);
+    };
+
+    // Signature: same type and size checks as the logo (the API refuses anything else)
+    const pickSignature = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!IMAGE_TYPES.includes(file.type)) {
+            setStatus('Signatory signature must be a PNG, JPG, WEBP or SVG image.');
+            e.target.value = '';
+            return;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+            setStatus('Signatory signature must be 512 KB or smaller.');
+            e.target.value = '';
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+            setBranding(b => ({ ...b, signatorySignatureUrl: String(reader.result) }));
+            setStatus(null);
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const saveBranding = () => {
+        const problem = colorError(branding.primaryColor, 'Primary colour') ?? colorError(branding.secondaryColor, 'Secondary colour')
+            ?? brandingPhoneError;
+        if (problem) {
+            setStatus(problem);
+            return;
+        }
+        const trimmed = { ...branding };
+        for (const key of ['primaryColor', 'secondaryColor', 'tagline', 'academyAddress', 'academyPhone', 'signatoryName', 'signatoryDesignation'] as const) {
+            trimmed[key] = trimmed[key].trim();
+        }
+        void save({ branding: trimmed });
     };
 
     const save = async (payload: object) => {
@@ -258,6 +311,20 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
         if (!general.name.trim()) {
             setFormError('Academy Name is required.');
+            return;
+        }
+        if (general.name.trim().length < 2 || general.name.trim().length > 200) {
+            setFormError('Academy Name must be 2 to 200 characters.');
+            return;
+        }
+        // Saved as the academy type, a 50-character column
+        if (general.category.trim().length > 50) {
+            setFormError('Class Category must be 50 characters or fewer.');
+            return;
+        }
+        // Copied into the primary branch's city (100 characters)
+        if (general.city.trim().length > 100) {
+            setFormError('City / Location must be 100 characters or fewer.');
             return;
         }
 
@@ -411,6 +478,8 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <input
                                 className="cs-input"
                                 required
+                                minLength={2}
+                                maxLength={200}
                                 placeholder="Academy Name"
                                 value={general.name}
                                 onChange={e => setGeneral({ ...general, name: e.target.value })}
@@ -421,6 +490,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <label className="cs-label">Class Category</label>
                             <input
                                 className="cs-input"
+                                maxLength={50}
                                 placeholder="e.g. Dance Academy, Music, Test Prep"
                                 value={general.category}
                                 onChange={e => setGeneral({ ...general, category: e.target.value })}
@@ -432,6 +502,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <input
                                 className="cs-input"
                                 type="email"
+                                maxLength={254}
                                 placeholder="academy@example.com"
                                 value={general.email}
                                 onChange={e => setGeneral({ ...general, email: e.target.value })}
@@ -473,40 +544,11 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             <label className="cs-label">City / Location</label>
                             <input
                                 className="cs-input"
+                                maxLength={100}
                                 placeholder="e.g. Pune, Mumbai, Dhule"
                                 value={general.city}
                                 onChange={e => setGeneral({ ...general, city: e.target.value })}
                             />
-                        </div>
-
-                        <div>
-                            <label className="cs-label">Timezone (IANA, e.g. Asia/Kolkata)</label>
-                            <input
-                                className="cs-input"
-                                placeholder="Asia/Kolkata"
-                                value={general.timezone}
-                                onChange={e => setGeneral({ ...general, timezone: e.target.value })}
-                            />
-                        </div>
-
-                        <div>
-                            <label className="cs-label">Currency</label>
-                            <select
-                                className="cs-input"
-                                value={general.currency}
-                                onChange={e => setGeneral({ ...general, currency: e.target.value })}
-                            >
-                                {CURRENCY_OPTIONS.map(c => (
-                                    <option key={c.code} value={c.code}>
-                                        {c.label}
-                                    </option>
-                                ))}
-                                {general.currency && !CURRENCY_OPTIONS.some(c => c.code === general.currency) && (
-                                    <option value={general.currency}>
-                                        {general.currency}
-                                    </option>
-                                )}
-                            </select>
                         </div>
 
                         <div style={{ marginTop: '8px' }}>
@@ -622,12 +664,6 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
 
                             <span style={{ color: 'var(--cs-text-muted)' }}>City / Location:</span>
                             <span>{general.city || '—'}</span>
-
-                            <span style={{ color: 'var(--cs-text-muted)' }}>Timezone:</span>
-                            <span>{general.timezone}</span>
-
-                            <span style={{ color: 'var(--cs-text-muted)' }}>Currency:</span>
-                            <span style={{ fontWeight: 600 }}>{general.currency.toUpperCase()}</span>
                         </div>
 
                         <div
@@ -722,46 +758,49 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                 </div>
                             </div>
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-                            <div>
-                                <label className="cs-label">Primary Color</label>
-                                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                    <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-                                    <input className="cs-input" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-                                </div>
-                            </div>
-                            <div>
-                                <label className="cs-label">Secondary Color</label>
-                                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                    <input type="color" value={branding.secondaryColor || '#0F172A'} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
-                                    <input className="cs-input" value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
-                                </div>
-                            </div>
-                        </div>
-                        <div>
-                            <label className="cs-label">Academy Tagline</label>
-                            <input className="cs-input" value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
-                        </div>
                         <div style={{ paddingTop: '10px', borderTop: '1px solid var(--cs-border)' }}>
                             <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)', marginBottom: '10px' }}>
                                 Student ID Card &amp; Signatory Details
                             </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                                <div>
+                                    <label className="cs-label">Primary Color</label>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                        <input type="color" value={branding.primaryColor || '#1E3A8A'} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                        <input className="cs-input" maxLength={7} value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
+                                    </div>
+                                    <FieldError message={colorError(branding.primaryColor, 'Primary colour')} />
+                                </div>
+                                <div>
+                                    <label className="cs-label">Secondary Color</label>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                        <input type="color" value={branding.secondaryColor || '#0F172A'} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                        <input className="cs-input" maxLength={7} value={branding.secondaryColor} onChange={e => setBranding({ ...branding, secondaryColor: e.target.value })} />
+                                    </div>
+                                    <FieldError message={colorError(branding.secondaryColor, 'Secondary colour')} />
+                                </div>
+                            </div>
+                            <div style={{ marginBottom: '14px' }}>
+                                <label className="cs-label">Academy Tagline</label>
+                                <input className="cs-input" maxLength={150} value={branding.tagline} onChange={e => setBranding({ ...branding, tagline: e.target.value })} />
+                            </div>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
                                 <div>
                                     <label className="cs-label">Academy Address (ID Card Back)</label>
-                                    <input className="cs-input" placeholder="e.g. 2nd Floor, MG Road, Pune" value={branding.academyAddress} onChange={e => setBranding({ ...branding, academyAddress: e.target.value })} />
+                                    <input className="cs-input" maxLength={300} placeholder="e.g. 2nd Floor, MG Road, Pune" value={branding.academyAddress} onChange={e => setBranding({ ...branding, academyAddress: e.target.value })} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Academy Contact Number</label>
-                                    <input className="cs-input" placeholder="e.g. +91 98765 43210" value={branding.academyPhone} onChange={e => setBranding({ ...branding, academyPhone: e.target.value })} />
+                                    <input className="cs-input" maxLength={20} placeholder="e.g. +91 98765 43210" value={branding.academyPhone} onChange={e => setBranding({ ...branding, academyPhone: e.target.value })} />
+                                    <FieldError message={brandingPhoneError} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Authorized Signatory Name</label>
-                                    <input className="cs-input" placeholder="e.g. Dr. Ananya Kulkarni" value={branding.signatoryName} onChange={e => setBranding({ ...branding, signatoryName: e.target.value })} />
+                                    <input className="cs-input" maxLength={100} placeholder="e.g. Dr. Ananya Kulkarni" value={branding.signatoryName} onChange={e => setBranding({ ...branding, signatoryName: e.target.value })} />
                                 </div>
                                 <div>
                                     <label className="cs-label">Signatory Designation</label>
-                                    <input className="cs-input" placeholder="e.g. Principal / Director" value={branding.signatoryDesignation} onChange={e => setBranding({ ...branding, signatoryDesignation: e.target.value })} />
+                                    <input className="cs-input" maxLength={100} placeholder="e.g. Principal / Director" value={branding.signatoryDesignation} onChange={e => setBranding({ ...branding, signatoryDesignation: e.target.value })} />
                                 </div>
                             </div>
                             <div style={{ marginTop: '14px' }}>
@@ -777,13 +816,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                             type="file"
                                             accept="image/png,image/jpeg,image/webp,image/svg+xml"
                                             style={{ display: 'none' }}
-                                            onChange={e => {
-                                                const file = e.target.files?.[0];
-                                                if (!file) return;
-                                                const reader = new FileReader();
-                                                reader.onload = () => setBranding(b => ({ ...b, signatorySignatureUrl: String(reader.result) }));
-                                                reader.readAsDataURL(file);
-                                            }}
+                                            onChange={pickSignature}
                                         />
                                     </label>
                                     {branding.signatorySignatureUrl && (
@@ -794,73 +827,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                 </div>
                             </div>
                         </div>
-                        <SaveButton status={status} label="Save Branding" onClick={() => save({ branding })} />
-                    </div>
-                </div>
-            )}
-
-            {activeTab === 'notifications' && (
-                <div className="cs-card" style={{ padding: '20px' }}>
-                    <div className="section-title" style={{ marginBottom: '4px' }}>Notification Settings</div>
-                    <div className="section-subtitle" style={{ marginBottom: '24px' }}>
-                        Configure channels and triggers for automated messages
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        {triggers.length === 0 && <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>No notification triggers configured.</div>}
-                        {triggers.map((n, i) => (
-                            <div
-                                key={n.key}
-                                style={{
-                                    background: 'var(--cs-surface-2)',
-                                    border: '1px solid var(--cs-border)',
-                                    borderRadius: '12px',
-                                    padding: '16px',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                }}
-                            >
-                                <div>
-                                    <div style={{ fontWeight: 600, fontSize: '14px', color: 'var(--cs-text-primary)' }}>{n.label}</div>
-                                    <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginTop: '3px' }}>{n.description}</div>
-                                    <div style={{ marginTop: '8px', display: 'flex', gap: '6px' }}>
-                                        {n.channels.map(c => (
-                                            <span key={c} className="badge badge-secondary" style={{ fontSize: '10px' }}>
-                                                {c}
-                                            </span>
-                                        ))}
-                                    </div>
-                                </div>
-                                <button
-                                    aria-label={`Toggle ${n.label}`}
-                                    onClick={() => setTriggers(triggers.map((t, j) => (j === i ? { ...t, enabled: !t.enabled } : t)))}
-                                    style={{
-                                        width: 48,
-                                        height: 26,
-                                        borderRadius: '13px',
-                                        border: 'none',
-                                        background: n.enabled ? '#10B981' : 'var(--cs-surface-3)',
-                                        cursor: 'pointer',
-                                        position: 'relative',
-                                        flexShrink: 0,
-                                    }}
-                                >
-                                    <div
-                                        style={{
-                                            position: 'absolute',
-                                            top: 3,
-                                            left: n.enabled ? 25 : 3,
-                                            width: 20,
-                                            height: 20,
-                                            borderRadius: '50%',
-                                            background: 'white',
-                                            transition: 'left 0.2s',
-                                        }}
-                                    />
-                                </button>
-                            </div>
-                        ))}
-                        {triggers.length > 0 && <SaveButton status={status} label="Save Notifications" onClick={() => save({ settings: { notificationTriggers: triggers } })} />}
+                        <SaveButton status={status} label="Save Branding" onClick={saveBranding} />
                     </div>
                 </div>
             )}
@@ -996,6 +963,7 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                             className="cs-input"
                                             type="number"
                                             min="0"
+                                            max={calcMethod === 'percent' ? '100' : undefined}
                                             step={calcMethod === 'percent' ? '0.1' : '1'}
                                             required
                                             value={ruleValue}
@@ -1061,13 +1029,13 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                         )}
 
                         {/* Active Branch Overrides Overview */}
-                        {rulesData?.branch_rules && rulesData.branch_rules.length > 0 && (
+                        {rulesData?.branchRules && rulesData.branchRules.length > 0 && (
                             <div style={{ marginTop: '32px', paddingTop: '20px', borderTop: '1px solid var(--cs-border)' }}>
                                 <div style={{ fontWeight: 600, fontSize: '13px', marginBottom: '8px' }}>Configured Branch Overrides</div>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                    {rulesData.branch_rules.map(b => (
+                                    {rulesData.branchRules.map(b => (
                                         <div
-                                            key={b.rule_id}
+                                            key={b.ruleId}
                                             style={{
                                                 background: 'var(--cs-surface-2)',
                                                 border: '1px solid var(--cs-border)',
@@ -1079,13 +1047,13 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                                             }}
                                         >
                                             <div>
-                                                <span style={{ fontWeight: 600, fontSize: '13px' }}>{b.branch_name}</span>
+                                                <span style={{ fontWeight: 600, fontSize: '13px' }}>{b.branchName}</span>
                                                 <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', marginLeft: '10px' }}>
-                                                    Method: <strong>{b.calc_method}</strong> • Value: <strong>{b.value}{b.calc_method === 'percent' ? '%' : ''}</strong> • Grace: <strong>{b.grace_days}d</strong> {b.cap_amount ? `• Cap: ${b.cap_amount}` : ''}
+                                                    Method: <strong>{b.calcMethod}</strong> • Value: <strong>{b.value}{b.calcMethod === 'percent' ? '%' : ''}</strong> • Grace: <strong>{b.graceDays}d</strong> {b.capAmount ? `• Cap: ${b.capAmount}` : ''}
                                                 </span>
                                             </div>
-                                            <span className={`badge ${b.is_active ? 'badge-success' : 'badge-secondary'}`}>
-                                                {b.is_active ? 'Active' : 'Disabled'}
+                                            <span className={`badge ${b.isActive ? 'badge-success' : 'badge-secondary'}`}>
+                                                {b.isActive ? 'Active' : 'Disabled'}
                                             </span>
                                         </div>
                                     ))}
@@ -1093,120 +1061,9 @@ function SettingsForm({ workspace, onSaved }: { workspace: Workspace; onSaved: (
                             </div>
                         )}
                     </div>
-
-                    {/* Online Payment Gateway Settings */}
-                    <div className="cs-card" style={{ padding: '24px' }}>
-                        <div className="section-title" style={{ marginBottom: '4px' }}>
-                            Online Payment Gateway Settings
-                        </div>
-                        <div className="section-subtitle" style={{ marginBottom: '16px' }}>
-                            Configure Razorpay and UPI merchant credentials for automatic invoice settlements and AutoPay.
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', maxWidth: '720px' }}>
-                            <div>
-                                <label className="cs-label">Razorpay Key ID</label>
-                                <input
-                                    className="cs-input"
-                                    placeholder="rzp_live_... or rzp_test_..."
-                                    value={gateway.razorpayKeyId}
-                                    onChange={e => setGateway(g => ({ ...g, razorpayKeyId: e.target.value }))}
-                                />
-                            </div>
-                            <div>
-                                <label className="cs-label">Academy UPI ID (VPA)</label>
-                                <input
-                                    className="cs-input"
-                                    placeholder="academy@upi"
-                                    value={gateway.upiId}
-                                    onChange={e => setGateway(g => ({ ...g, upiId: e.target.value }))}
-                                />
-                            </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', marginTop: '14px', marginBottom: '14px' }}>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
-                                <input type="checkbox" checked={gateway.razorpayEnabled} onChange={e => setGateway(g => ({ ...g, razorpayEnabled: e.target.checked }))} />
-                                <span>Enable Razorpay Online Checkout</span>
-                            </label>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
-                                <input type="checkbox" checked={gateway.autopayEnabled} onChange={e => setGateway(g => ({ ...g, autopayEnabled: e.target.checked }))} />
-                                <span>Enable Razorpay AutoPay for Installments</span>
-                            </label>
-                        </div>
-                        <SaveButton status={status} label="Save Gateway Settings" onClick={() => save({ settings: { ...org.settings, paymentGateway: gateway } })} />
-                    </div>
                 </div>
             )}
 
-            {activeTab === 'security' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    <div className="cs-card" style={{ padding: '24px' }}>
-                        <div className="section-title" style={{ marginBottom: '4px' }}>Security & Session Policy</div>
-                        <div className="section-subtitle" style={{ marginBottom: '16px' }}>
-                            Configure session timeout, multi-factor verification policy, and audit retention for your academy.
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', maxWidth: '640px' }}>
-                            <div>
-                                <label className="cs-label">Session Timeout (hours)</label>
-                                <input
-                                    className="cs-input"
-                                    type="number"
-                                    min="1"
-                                    max="168"
-                                    value={security.sessionTimeoutHours}
-                                    onChange={e => setSecurity(s => ({ ...s, sessionTimeoutHours: Number(e.target.value) || 12 }))}
-                                />
-                            </div>
-                            <div>
-                                <label className="cs-label">Audit Log Retention (days)</label>
-                                <input
-                                    className="cs-input"
-                                    type="number"
-                                    min="30"
-                                    max="3650"
-                                    value={security.auditRetentionDays}
-                                    onChange={e => setSecurity(s => ({ ...s, auditRetentionDays: Number(e.target.value) || 365 }))}
-                                />
-                            </div>
-                        </div>
-                        <div style={{ marginTop: '14px', marginBottom: '14px' }}>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}>
-                                <input type="checkbox" checked={security.requireMfa} onChange={e => setSecurity(s => ({ ...s, requireMfa: e.target.checked }))} />
-                                <span>Require MFA for Admin & Finance Accounts</span>
-                            </label>
-                        </div>
-                        <SaveButton status={status} label="Save Security Policy" onClick={() => save({ settings: { ...org.settings, security } })} />
-                    </div>
-
-                    <div className="cs-card" style={{ padding: '24px' }}>
-                        <div className="section-title" style={{ marginBottom: '4px' }}>Recent Security & Audit Activity</div>
-                        <div className="section-subtitle" style={{ marginBottom: '14px' }}>Latest sign-ins and sensitive actions recorded in your academy</div>
-                        <div style={{ overflowX: 'auto' }}>
-                            <table className="cs-table" style={{ width: '100%' }}>
-                                <thead>
-                                    <tr>
-                                        <th>Action</th>
-                                        <th>Actor</th>
-                                        <th>Module</th>
-                                        <th>Timestamp</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {!auditData?.logs?.length ? (
-                                        <tr><td colSpan={4} style={{ textAlign: 'center', padding: '20px', color: 'var(--cs-text-muted)' }}>No recent audit events.</td></tr>
-                                    ) : auditData.logs.map(log => (
-                                        <tr key={log.logId}>
-                                            <td><code>{log.action}</code></td>
-                                            <td>{log.actorName || 'System'}</td>
-                                            <td>{log.entityType}</td>
-                                            <td>{new Date(log.createdAt).toLocaleString()}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            )}
         </>
     );
 }

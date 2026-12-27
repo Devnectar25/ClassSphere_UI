@@ -6,6 +6,7 @@ import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import { useApi, initials, formatDate, formatMoney } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import { useLabels } from '@/academy-categories/labels';
 import {
     ArrowLeft,
     Phone,
@@ -42,6 +43,7 @@ interface GuardianDetail {
     dueAmount?: number;
     overdueDays?: number;
     students: LinkedStudent[];
+    photo?: string | null;
     invoices?: Array<{
         invoiceId: string;
         invoiceNumber: string;
@@ -77,6 +79,7 @@ const TABS = [
 type TabId = typeof TABS[number]['id'];
 
 export default function GuardianDetailPage({ guardianId }: { guardianId: string }) {
+    const L = useLabels();
     const { currency } = useWorkspace();
     const { data: guardians, error, reload } = useApi<GuardianDetail[]>('/guardians');
     const { data: ledger } = useApi<GuardianDetail>(`/guardians?guardianId=${encodeURIComponent(guardianId)}`);
@@ -91,7 +94,7 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
         <>
             <Topbar
                 title={fullName}
-                subtitle="Parent profile, linked student enrollments, fee history and portal credentials"
+                subtitle={`Parent profile, linked ${L.studentLower} enrollments, fee history and portal credentials`}
             />
             <div className="page-body">
                 {/* Back button */}
@@ -182,7 +185,10 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                         color: '#FFFFFF',
                                     }}
                                 >
-                                    {initials(fullName)}
+                                    {guardian?.photo
+                                                    // eslint-disable-next-line @next/next/no-img-element -- the photo is a data URL
+                                                    ? <img src={guardian?.photo} alt={`Photo of ${fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} />
+                                                    : initials(fullName)}
                                 </div>
                                 <div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -324,7 +330,7 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
 
                                 <div className="cs-card" style={{ padding: '20px' }}>
                                     <div className="section-title" style={{ marginBottom: '16px' }}>
-                                        Linked Students ({guardian.students.length})
+                                        Linked {L.students} ({guardian.students.length})
                                     </div>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                         {guardian.students.map(s => (
@@ -347,7 +353,7 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                                     <div>
                                                         <div style={{ fontWeight: 600, fontSize: '13px' }}>{s.name}</div>
                                                         <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
-                                                            Enrolled student
+                                                            Enrolled {L.studentLower}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -439,14 +445,14 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                         </Link>
                                     </div>
                                     {!ledger?.invoices || ledger.invoices.length === 0 ? (
-                                        <p style={{ fontSize: '13px', color: 'var(--cs-text-muted)', margin: 0 }}>No invoices recorded for linked students yet.</p>
+                                        <p style={{ fontSize: '13px', color: 'var(--cs-text-muted)', margin: 0 }}>No invoices recorded for linked {L.studentsLower} yet.</p>
                                     ) : (
                                         <div style={{ overflowX: 'auto' }}>
                                             <table className="cs-table" style={{ width: '100%' }}>
                                                 <thead>
                                                     <tr>
                                                         <th>Invoice #</th>
-                                                        <th>Student</th>
+                                                        <th>{L.student}</th>
                                                         <th>Description</th>
                                                         <th>Due Date</th>
                                                         <th style={{ textAlign: 'right' }}>Total</th>
@@ -482,7 +488,7 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                                 <thead>
                                                     <tr>
                                                         <th>Receipt #</th>
-                                                        <th>Student</th>
+                                                        <th>{L.student}</th>
                                                         <th>Method</th>
                                                         <th>Date</th>
                                                         <th style={{ textAlign: 'right' }}>Amount</th>
@@ -561,6 +567,7 @@ export default function GuardianDetailPage({ guardianId }: { guardianId: string 
                                     email: guardian.email,
                                     isPrimary: guardian.isPrimary,
                                     students: guardian.students,
+                                    photo: guardian.photo ?? null,
                                 }}
                                 onClose={() => setIsEditing(false)}
                                 onSaved={() => {

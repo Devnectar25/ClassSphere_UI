@@ -1,5 +1,6 @@
 'use client';
 import { useSyncExternalStore } from 'react';
+import { clearOffline } from '@/lib/offline-cache';
 
 /** Signed-in session returned by POST /auth/login and /auth/switch, plus the selected branch view. */
 export interface SessionState {
@@ -54,7 +55,8 @@ function update(next: SessionState | null) {
 }
 
 export const saveSession = (next: SessionState) => update(next);
-export const clearSession = () => update(null);
+// Signing out also wipes the data saved for offline use on this device
+export const clearSession = () => { update(null); void clearOffline(); };
 export const selectBranch = (branchId: string | null) => {
     const current = getSession();
     if (current) update({ ...current, selectedBranchId: branchId });

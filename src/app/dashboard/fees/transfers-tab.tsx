@@ -8,6 +8,7 @@ import {
     type FeePlanTemplate, type FinanceForm,
 } from '@/components/TransferFinance';
 import ConsumptionReview, { ConsumptionPolicyCard, VerificationQueue, type ConsumptionView } from '@/components/ConsumptionReview';
+import { useLabels } from '@/academy-categories/labels';
 import { api, formatDate, formatMoney, useApi } from '@/lib/api';
 import type { CoursePeriod } from '@/lib/installments';
 
@@ -32,6 +33,7 @@ const note: React.CSSProperties = { padding: '10px 12px', borderRadius: '8px', f
 
 /** Finance queue of course transfers: credit review and the new course fee plan. */
 export default function TransfersTab({ canEdit, currency, onOpenStudent }: { canEdit: boolean; currency: string; onOpenStudent: (studentId: string) => void }) {
+    const L = useLabels();
     const { data, error, reload } = useApi<Transfer[]>('/billing/transfers');
     const { data: fees } = useApi<{ feePlans: FeePlanTemplate[] }>('/fees');
     const [filter, setFilter] = useState<'open' | 'all'>('open');
@@ -54,8 +56,8 @@ export default function TransfersTab({ canEdit, currency, onOpenStudent }: { can
             <div className="cs-card" style={{ padding: '16px 20px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
                     <div>
-                        <div style={{ fontSize: '15px', fontWeight: 700 }}>Course Transfers & Credit</div>
-                        <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>Review unused fees of the old course and create the new course fee plan.</div>
+                        <div style={{ fontSize: '15px', fontWeight: 700 }}>{L.course} Transfers & Credit</div>
+                        <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>Review unused fees of the old {L.courseLower} and create the new {L.courseLower} fee plan.</div>
                     </div>
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                         <select className="cs-input" aria-label="Filter transfers" style={{ width: 'auto', height: '34px', padding: '0 10px' }} value={filter} onChange={e => setFilter(e.target.value as 'open' | 'all')}>
@@ -69,10 +71,10 @@ export default function TransfersTab({ canEdit, currency, onOpenStudent }: { can
                     <div style={{ overflowX: 'auto' }}>
                         <table className="cs-table" style={{ width: '100%', fontSize: '12.5px' }}>
                             <thead>
-                                <tr><th>Student</th><th>Transfer</th><th>Date</th><th>Old paid</th><th>Old dues</th><th>New fee</th><th>Credit</th><th>Fee plan</th><th style={{ textAlign: 'right' }}>Action</th></tr>
+                                <tr><th>{L.student}</th><th>Transfer</th><th>Date</th><th>Old paid</th><th>Old dues</th><th>New fee</th><th>Credit</th><th>Fee plan</th><th style={{ textAlign: 'right' }}>Action</th></tr>
                             </thead>
                             <tbody>
-                                {rows.length === 0 && <tr><td colSpan={9} style={{ textAlign: 'center', padding: '28px', color: 'var(--cs-text-muted)' }}>{filter === 'open' ? 'No transfers need action.' : 'No course transfers yet.'}</td></tr>}
+                                {rows.length === 0 && <tr><td colSpan={9} style={{ textAlign: 'center', padding: '28px', color: 'var(--cs-text-muted)' }}>{filter === 'open' ? 'No transfers need action.' : `No ${L.courseLower} transfers yet.`}</td></tr>}
                                 {rows.map(t => (
                                     <tr key={t.transferId}>
                                         <td><div style={{ fontWeight: 600 }}>{t.studentName}</div><div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', fontFamily: 'monospace' }}>{t.enrollmentNumber}</div></td>
@@ -110,6 +112,7 @@ function TransferModal({ transferId, canEdit, currency, templates, onClose, onDo
     transferId: string; canEdit: boolean; currency: string; templates: FeePlanTemplate[];
     onClose: () => void; onDone: (message: string) => void; onOpenStudent: (studentId: string) => void;
 }) {
+    const L = useLabels();
     const [detail, setDetail] = useState<Detail | null>(null);
     const [form, setForm] = useState<FinanceForm>(emptyFinanceForm);
     const [consumption, setConsumption] = useState<ConsumptionView | null>(null);
@@ -154,7 +157,7 @@ function TransferModal({ transferId, canEdit, currency, templates, onClose, onDo
     const planning = t && !reviewing && t.feePlanStatus === 'pending';
 
     return (
-        <Modal title={t ? `${t.studentName} — ${t.fromCourse} to ${t.toCourse}` : 'Course transfer'} onClose={onClose} maxWidth="860px">
+        <Modal title={t ? `${t.studentName} — ${t.fromCourse} to ${t.toCourse}` : `${L.course} transfer`} onClose={onClose} maxWidth="860px">
             {!detail || !t || !f ? (
                 <div style={{ padding: '32px', textAlign: 'center', color: 'var(--cs-text-muted)' }}>{error ?? <Loader2 size={20} className="animate-spin" style={{ margin: '0 auto' }} />}</div>
             ) : (
@@ -167,10 +170,10 @@ function TransferModal({ transferId, canEdit, currency, templates, onClose, onDo
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-                        <Metric label="Old course fee" value={money(f.courseFee)} />
+                        <Metric label={`Old ${L.courseLower} fee`} value={money(f.courseFee)} />
                         <Metric label="Verified payments" value={money(f.verifiedPaid)} tone="#15803D" note={f.refunded > 0 ? `Refunded ${money(f.refunded)} excluded` : undefined} />
-                        <Metric label="Old dues (stay on old course)" value={money(f.outstanding)} tone={f.outstanding > 0 ? '#DC2626' : undefined} />
-                        {f.creditReceived > 0 && <Metric label="Credit used on old course" value={money(f.creditReceived)} />}
+                        <Metric label={`Old dues (stay on old ${L.courseLower})`} value={money(f.outstanding)} tone={f.outstanding > 0 ? '#DC2626' : undefined} />
+                        {f.creditReceived > 0 && <Metric label={`Credit used on old ${L.courseLower}`} value={money(f.creditReceived)} />}
                         {f.lateFeesPaid > 0 && <Metric label="Late fees paid (not credit)" value={money(f.lateFeesPaid)} />}
                         <Metric label="Available credit balance" value={money(detail.creditBalance)} tone="#1D4ED8" />
                         {reviewing
@@ -181,9 +184,9 @@ function TransferModal({ transferId, canEdit, currency, templates, onClose, onDo
                     {reviewing && (
                         <>
                             <ConsumptionReview enrollmentId={detail.from.enrollmentId} currency={currency} onView={setConsumption} />
-                            {f.pendingVerification > 0 && <div style={note}>{money(f.pendingVerification)} of manual payments on the old course await verification. Verify or reject them before approving credit.</div>}
-                            {!f.paymentsMatchInvoices && <div style={note}>Payment records and invoices of the old course do not match (for example an invoice marked paid without a receipt, or a refund). Only actual payments are counted.</div>}
-                            {f.unlinkedPaid > 0 && <div style={note}>{money(f.unlinkedPaid)} was paid on invoices that name no course and is not counted. Link them from “Payments & ledger” if they belong to the old course.</div>}
+                            {f.pendingVerification > 0 && <div style={note}>{money(f.pendingVerification)} of manual payments on the old {L.courseLower} await verification. Verify or reject them before approving credit.</div>}
+                            {!f.paymentsMatchInvoices && <div style={note}>Payment records and invoices of the old {L.courseLower} do not match (for example an invoice marked paid without a receipt, or a refund). Only actual payments are counted.</div>}
+                            {f.unlinkedPaid > 0 && <div style={note}>{money(f.unlinkedPaid)} was paid on invoices that name no {L.courseLower} and is not counted. Link them from “Payments & ledger” if they belong to the old {L.courseLower}.</div>}
                         </>
                     )}
                     {!reviewing && t.reviewedAt && <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>Decided by {t.reviewedBy ?? 'Finance'} on {formatDate(t.reviewedAt)}{t.reviewNotes ? ` — ${t.reviewNotes}` : ''}</div>}
@@ -204,7 +207,7 @@ function TransferModal({ transferId, canEdit, currency, templates, onClose, onDo
                             <FeePlanFields form={form} onChange={p => setForm(x => ({ ...x, ...p }))} currency={currency} idPrefix="tp" tuition={detail.to.tuitionAmount}
                                 courseId={detail.to.courseId} templates={templates} availableCredit={detail.creditBalance} period={detail.period} />
                             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                                <button type="button" className="btn-primary" disabled={busy || planProblem(form, detail.to.tuitionAmount, templates.find(t => t.planId === form.templatePlanId), detail.period, detail.creditBalance) !== null} onClick={() => run({ action: 'create_fee_plan', ...planPayload(form) }, 'New course fee plan created.')}>
+                                <button type="button" className="btn-primary" disabled={busy || planProblem(form, detail.to.tuitionAmount, templates.find(t => t.planId === form.templatePlanId), detail.period, detail.creditBalance) !== null} onClick={() => run({ action: 'create_fee_plan', ...planPayload(form) }, `New ${L.courseLower} fee plan created.`)}>
                                     {busy ? 'Saving…' : 'Create fee plan'}
                                 </button>
                             </div>
@@ -212,7 +215,7 @@ function TransferModal({ transferId, canEdit, currency, templates, onClose, onDo
                     )}
                     {t.plan && (
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-                            <Metric label="New course fee" value={money(t.plan.netFee)} />
+                            <Metric label={`New ${L.courseLower} fee`} value={money(t.plan.netFee)} />
                             <Metric label="Credit applied" value={money(t.plan.creditApplied)} tone="#15803D" />
                             <Metric label="Payable" value={money(t.plan.payable)} tone="var(--cs-primary)" note={t.plan.paymentMode === 'one_time' ? 'One-time payment' : `${t.plan.installmentCount} installments`} />
                         </div>
@@ -248,6 +251,7 @@ export function StudentCreditPanel({ studentId, courses, canEdit, currency, vers
     studentId: string; canEdit: boolean; currency: string; version: number; onChanged: (message: string) => void;
     courses: Array<{ enrollmentId: string | null; enrollmentStatus: string | null; courseTitle: string; batchName?: string; balanceAmount: number }>;
 }) {
+    const L = useLabels();
     const [data, setData] = useState<CreditData | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [applying, setApplying] = useState<{ enrollmentId: string; amount: string; reason: string; key: string } | null>(null);
@@ -275,7 +279,7 @@ export function StudentCreditPanel({ studentId, courses, canEdit, currency, vers
                 body: JSON.stringify({ action: 'apply', studentId, enrollmentId: applying.enrollmentId, amount: Number(applying.amount), reason: applying.reason }),
             });
             setApplying(null);
-            onChanged('Credit applied to the course.');
+            onChanged(`Credit applied to the ${L.courseLower}.`);
         } catch (err) {
             setError((err as Error).message);
         } finally {
@@ -336,10 +340,10 @@ export function StudentCreditPanel({ studentId, courses, canEdit, currency, vers
                 </>
             )}
             {applying && data && (
-                <Modal title="Apply credit to a course" onClose={() => setApplying(null)} maxWidth="460px">
+                <Modal title={`Apply credit to a ${L.courseLower}`} onClose={() => setApplying(null)} maxWidth="460px">
                     <form onSubmit={apply} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                         <div>
-                            <label className="cs-label" htmlFor="ac-course">Course</label>
+                            <label className="cs-label" htmlFor="ac-course">{L.course}</label>
                             <select id="ac-course" className="cs-input" value={applying.enrollmentId} onChange={e => setApplying({ ...applying, enrollmentId: e.target.value })}>
                                 {payable.map(p => <option key={p.enrollmentId!} value={p.enrollmentId!}>{p.courseTitle}{p.batchName ? ` (${p.batchName})` : ''} — due {money(p.balanceAmount)}</option>)}
                             </select>

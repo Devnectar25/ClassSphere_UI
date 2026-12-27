@@ -5,6 +5,8 @@ import PageState from '@/components/PageState';
 import BadgeList from '@/components/BadgeList';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
+import FieldError from '@/components/FieldError';
+import { rules, useFormValidation, invalidStyle, type Validator } from '@/lib/validation';
 import {
     Mail, Phone, Shield, Users, ShieldCheck, CheckCircle2, Eye, Lock,
     MapPin, Plus, Trash2, RotateCcw, Search, Sliders, X, ChevronLeft, ChevronRight,
@@ -14,9 +16,16 @@ import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, ROLE_LABELS, useSession } from '@/lib/session';
 import { useWorkspace } from '@/lib/workspace';
 import { NO_ASSIGNMENTS, StaffAccessDialog, StaffAccessFields, type StaffAssignments } from '@/components/StaffAccess';
+import AssignBatchesModal from '@/components/AssignBatchesModal';
+import PhotoUploadField from '@/components/PhotoUploadField';
+import SalaryAllocationFields, { emptySalary, salaryError, salaryPayload, type SalaryDraft } from '@/components/SalaryAllocationFields';
+import { useLabels } from '@/academy-categories/labels';
 
 interface StaffMember {
+    /** A photo (image data URL), when one was uploaded */
+    photo?: string | null;
     membershipId: string;
+    userId: string;
     fullName: string;
     email: string;
     phone: string | null;
@@ -191,7 +200,7 @@ const PAGE_ACCESS_SECTIONS: PageSection[] = [
             {
                 page: 'Courses & Subjects',
                 path: '/dashboard/courses',
-                description: 'Course catalog, curriculum subjects, pricing and durations',
+                description: 'Course catalog, curriculum subjects, fees and durations',
                 permissions: {
                     TenantAdmin: 'full',
                     BranchManager: 'read',
@@ -245,7 +254,7 @@ const PAGE_ACCESS_SECTIONS: PageSection[] = [
         section: 'Finance & Billing',
         items: [
             {
-                page: 'Fees & Plans',
+                page: 'Dues',
                 path: '/dashboard/fees',
                 description: 'Tuition heads, recurring plans, discounts and fee structures',
                 permissions: {
@@ -257,7 +266,7 @@ const PAGE_ACCESS_SECTIONS: PageSection[] = [
                 },
             },
             {
-                page: 'Invoices & Dues',
+                page: 'Invoice',
                 path: '/dashboard/invoices',
                 description: 'Invoice ledger, automated billing cycles, dues and fee aging',
                 permissions: {
@@ -430,19 +439,57 @@ const ROLE_PASSWORD_PREFIX: Record<string, string> = {
     Staff: 'Staff',
 };
 
+/** Same format as the server's generator: `<Role>@<4 digits><4 letters>`, e.g. `Instructor@4829kqtm` (QA BUG-041). */
 function generateRolePassword(role: string): string {
     const prefix = ROLE_PASSWORD_PREFIX[role] ?? 'User';
-    const arr = new Uint32Array(1);
+    const arr = new Uint32Array(5);
     if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
         window.crypto.getRandomValues(arr);
     } else {
-        arr[0] = Math.floor(Math.random() * 9000);
+        for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 1_000_000);
     }
+    const letters = 'abcdefghjkmnpqrstuvwxyz';
     const digits = 1000 + (arr[0] % 9000);
-    return `${prefix}@${digits}`;
+    const suffix = Array.from(arr.slice(1), n => letters[n % letters.length]).join('');
+    return `${prefix}@${digits}${suffix}`;
 }
 
-const emptyUser = { fullName: '', email: '', phone: '', title: '', role: 'Instructor', branchId: '', password: '', assignments: NO_ASSIGNMENTS };
+const emptyUser = { fullName: '', email: '', phone: '', title: '', role: 'Instructor', branchId: '', password: '', assignments: NO_ASSIGNMENTS, photo: null as string | null };
+
+/** Same policy as passwordProblem() in the API (staff and sign-up passwords). */
+const passwordRule: Validator = value => {
+    const password = String(value ?? '');
+    if (!password) return 'Password is required.';
+    if (password !== password.trim()) return 'The password cannot start or end with a space.';
+    if (password.length < 8 || password.length > 64) return 'Password must be 8 to 64 characters.';
+    if (/\s/.test(password)) return 'Password cannot contain spaces.';
+    if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^a-zA-Z0-9\s]/.test(password)) {
+        return 'Password must include an uppercase letter, a lowercase letter, a number and a special character.';
+    }
+    return undefined;
+};
+
+/** Mirrors isValidMobile() behind the API's v.phone, which also refuses e.g. 9999999999 (CountryPhoneInput checks only length and the 6–9 start). */
+function isValidMobile(phone: string) {
+    if (!/^\+?[\d\s\-()]+$/.test(phone)) return false;
+    const digits = phone.replace(/\D/g, '');
+    const international = phone.startsWith('+');
+    if (!international || digits.startsWith('91')) {
+        let national = digits;
+        if (international || (digits.length === 12 && digits.startsWith('91'))) national = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('0')) national = digits.slice(1);
+        return /^[6-9]\d{9}$/.test(national) && !/^(\d)\1{9}$/.test(national);
+    }
+    return digits.length >= 7 && digits.length <= 15;
+}
+
+/** Phone is optional, as in the API (users created through the API or older flows may have none). */
+function staffPhoneError(phone: string, country: CountryOption): string {
+    const digits = phone.replace(/\D/g, '');
+    const basic = validatePhoneNumber(digits, country, false);
+    if (basic || !digits) return basic;
+    return isValidMobile(`${country.dialCode} ${digits}`) ? '' : 'Enter a valid phone number (not a repeated or dummy number).';
+}
 
 interface PaginationControlsProps {
     currentPage: number;
@@ -592,6 +639,14 @@ function PaginationControls({
 }
 
 export default function StaffPage() {
+    const L = useLabels();
+    const roleLabel = (r: string) => (r === 'Instructor' && L.teacher !== 'Teacher' ? L.teacher : (ROLE_LABELS[r] ?? r));
+    const roleHelp: Record<string, string> = {
+        ...ROLE_HELP,
+        BranchManager: `Runs one branch: ${L.studentsLower}, attendance, billing and notices of that branch`,
+        Instructor: `${L.batches}, attendance and notices for their ${L.sessionsLower}`,
+        Staff: `Front office: ${L.studentsLower}, guardians, attendance and notices`,
+    };
     const session = useSession();
     const { workspace } = useWorkspace();
     const { data: staff, error, reload } = useApi<StaffMember[]>('/staff?branchId=all');
@@ -629,6 +684,15 @@ export default function StaffPage() {
 
     const [adding, setAdding] = useState(false);
     const [form, setForm] = useState(emptyUser);
+    // Same limits as POST /staff
+    const userV = useFormValidation(form, {
+        fullName: [rules.required('Full name'), rules.minLength('Full name', 2), rules.maxLength('Full name', 150)],
+        title: [rules.maxLength('Job title', 100)],
+        password: [passwordRule],
+    });
+    // Optional salary allocated with the new user (admins and Finance only; payroll.write)
+    const [salary, setSalary] = useState<SalaryDraft>(emptySalary);
+    const canAllocateSalary = can(session, 'payroll.write');
     const [phoneCountry, setPhoneCountry] = useState<CountryOption>(COUNTRIES[0]);
     const [phoneError, setPhoneError] = useState('');
     const [phoneTouched, setPhoneTouched] = useState(false);
@@ -637,13 +701,15 @@ export default function StaffPage() {
     const [togglingId, setTogglingId] = useState<string | null>(null);
     const [resettingId, setResettingId] = useState<string | null>(null);
     const [accessOf, setAccessOf] = useState<StaffMember | null>(null);
+    // "Assign Batches" for an instructor, separate from creating the instructor
+    const [assignBatchesOf, setAssignBatchesOf] = useState<StaffMember | null>(null);
     const [staffCredentials, setStaffCredentials] = useState<{ fullName: string; email: string; role: string; password: string } | null>(null);
     const [copiedCreds, setCopiedCreds] = useState(false);
     const canManage = can(session, 'staff.write');
 
     const stats = [
         { label: 'Total Users', value: staff?.length ?? 0, color: '#6C63FF' },
-        { label: 'Instructors', value: staff?.filter(s => s.role === 'Instructor').length ?? 0, color: '#10B981' },
+        { label: L.teacher === 'Teacher' ? 'Instructors' : L.teachers, value: staff?.filter(s => s.role === 'Instructor').length ?? 0, color: '#10B981' },
         { label: 'Admin / Managers / Finance', value: staff?.filter(s => ['TenantAdmin', 'BranchManager', 'Finance', 'Staff'].includes(s.role)).length ?? 0, color: '#F59E0B' },
         { label: 'Inactive', value: staff?.filter(s => !s.isActive).length ?? 0, color: '#EF4444' },
     ];
@@ -814,15 +880,17 @@ export default function StaffPage() {
     const submit = async (e: React.FormEvent) => {
         e.preventDefault();
         setMessage(null);
+        const salaryProblem = canAllocateSalary ? salaryError(salary) : null;
+        if (salaryProblem) { setMessage(salaryProblem); return; }
 
+        const fieldsOk = userV.validate();
         const phoneDigits = form.phone ? form.phone.replace(/\D/g, '') : '';
-        if (phoneDigits) {
-            const phoneErr = validatePhoneNumber(phoneDigits, phoneCountry, false);
-            if (phoneErr) {
-                setPhoneError(phoneErr);
-                setPhoneTouched(true);
-                return;
-            }
+        const phoneErr = staffPhoneError(phoneDigits, phoneCountry);
+        if (!fieldsOk) return;
+        if (phoneErr) {
+            setPhoneError(phoneErr);
+            setPhoneTouched(true);
+            return;
         }
 
         setBusy(true);
@@ -832,9 +900,13 @@ export default function StaffPage() {
                 method: 'POST',
                 body: JSON.stringify({
                     ...form,
+                    fullName: form.fullName.trim(),
+                    title: form.title.trim(),
                     phone: finalPhone,
                     branchId: form.branchId || null,
-                    assignments: ['Instructor', 'Staff'].includes(form.role) ? form.assignments : undefined
+                    assignments: ['Instructor', 'Staff'].includes(form.role) ? form.assignments : undefined,
+                    salary: canAllocateSalary && salary.enabled ? salaryPayload(salary) : undefined,
+                    photo: form.photo || undefined,
                 })
             });
             const assignedPassword = created?.temporaryPassword || form.password;
@@ -847,6 +919,7 @@ export default function StaffPage() {
             setCopiedCreds(false);
             setAdding(false);
             setForm(emptyUser);
+            setSalary(emptySalary());
             setPhoneError('');
             setPhoneTouched(false);
             reload();
@@ -906,9 +979,9 @@ export default function StaffPage() {
 
     return (
         <>
-            <Topbar title="Users & Roles" subtitle="Role-based sign-ins for academy staff, per branch" />
+            <Topbar title={L.staffPageTitle} subtitle={L.staffPageSubtitle} />
             <div className="page-body">
-                {message && (
+                {message && !adding && (
                     <div className="cs-card" style={{ padding: '12px 16px', fontSize: '13px', display: 'flex', justifyContent: 'space-between', borderLeft: '4px solid var(--cs-danger)' }}>
                         <span>{message}</span>
                         <button className="btn-ghost" style={{ padding: '2px 8px', fontSize: '12px' }} onClick={() => setMessage(null)}>Dismiss</button>
@@ -972,8 +1045,11 @@ export default function StaffPage() {
                             className="btn-primary"
                             onClick={() => {
                                 setForm({ ...emptyUser, password: generateRolePassword(emptyUser.role) });
+                                setSalary(emptySalary());
                                 setPhoneError('');
                                 setPhoneTouched(false);
+                                setMessage(null);
+                                userV.reset();
                                 setAdding(true);
                             }}
                             style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', fontSize: '13px', fontWeight: 700 }}
@@ -1031,7 +1107,7 @@ export default function StaffPage() {
                                             <th>User</th>
                                             <th>Role</th>
                                             <th>Branch</th>
-                                            <th>Batches</th>
+                                            <th>{L.batches}</th>
                                             <th>Status</th>
                                             {canManage && <th>Access</th>}
                                         </tr>
@@ -1045,10 +1121,15 @@ export default function StaffPage() {
                                             </tr>
                                         ) : (
                                             paginatedStaff.map(s => (
-                                                <tr key={s.membershipId}>
+                                                <tr key={s.membershipId} data-focus-id={s.membershipId}>
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                            <div className="avatar-placeholder" style={{ width: 34, height: 34, fontSize: '12px' }}>{initials(s.fullName)}</div>
+                                                            <div className="avatar-placeholder" style={{ width: 34, height: 34, fontSize: '12px', overflow: 'hidden', flexShrink: 0 }}>
+                                                                {s.photo
+                                                                    // eslint-disable-next-line @next/next/no-img-element -- the photo is a data URL
+                                                                    ? <img src={s.photo} alt={`Photo of ${s.fullName}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                                    : initials(s.fullName)}
+                                                            </div>
                                                             <div>
                                                                 <div className="cell-nowrap" style={{ fontWeight: 600, fontSize: '13px' }}>{s.fullName}</div>
                                                                 {s.title && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{s.title}</div>}
@@ -1057,20 +1138,34 @@ export default function StaffPage() {
                                                             </div>
                                                         </div>
                                                     </td>
-                                                    <td><span className={`badge ${roleColors[s.role] ?? 'badge-secondary'}`}><Shield size={10} /> {ROLE_LABELS[s.role] ?? s.role}</span></td>
+                                                    <td><span className={`badge ${roleColors[s.role] ?? 'badge-secondary'}`}><Shield size={10} /> {roleLabel(s.role)}</span></td>
                                                     <td style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>{s.branchName ?? 'All Branches'}</td>
                                                     <td>
                                                         {s.role !== 'Staff' && s.role !== 'Instructor' ? <BadgeList value={s.batches} className="badge-secondary" /> : (() => {
                                                             const batchItems = s.batches ? s.batches.split(', ').map(b => b.trim()).filter(Boolean) : [];
                                                             const assignedItems = s.assignedTo ?? [];
-                                                            const items = batchItems.length > 0 ? batchItems : assignedItems;
+                                                            // An instructor's column shows the batches they actually teach; eligible courses are listed apart
+                                                            const items = s.role === 'Instructor' ? batchItems : (batchItems.length > 0 ? batchItems : assignedItems);
+                                                            const eligibleCourses = s.role === 'Instructor' ? (s.assignments?.courseIds?.length ?? 0) : 0;
                                                             return (
                                                                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '5px' }}>
                                                                     {items.length === 0
-                                                                        ? <span className={`badge ${s.branchName ? 'badge-warning' : 'badge-secondary'}`}>{s.branchName ? 'None assigned' : 'All courses'}</span>
+                                                                        ? (s.role === 'Instructor'
+                                                                            ? <span className="badge badge-warning" title={`No ${L.batchesLower} assigned yet`}>No {L.batchesLower} yet</span>
+                                                                            : <span className={`badge ${s.branchName ? 'badge-warning' : 'badge-secondary'}`}>{s.branchName ? 'None assigned' : `All ${L.coursesLower}`}</span>)
                                                                         : items.slice(0, 4).map(item => <span key={item} className="badge badge-secondary" title={item}>{item}</span>)}
                                                                     {items.length > 4 && <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }} title={items.slice(4).join(', ')}>+ {items.length - 4} more</span>}
-                                                                    {canManage && <button type="button" className="btn-secondary" style={{ padding: '3px 10px', fontSize: '11.5px', height: 'auto' }} onClick={() => setAccessOf(s)}>Assign courses &amp; batches</button>}
+                                                                    {s.role === 'Instructor' && (
+                                                                        <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
+                                                                            Eligible: {eligibleCourses === 0 ? `all ${L.coursesLower}` : `${eligibleCourses} ${eligibleCourses === 1 ? L.courseLower : L.coursesLower}`}
+                                                                        </span>
+                                                                    )}
+                                                                    {canManage && s.role === 'Instructor' ? (
+                                                                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                                                            <button type="button" className="btn-primary" style={{ padding: '3px 10px', fontSize: '11.5px', height: 'auto' }} onClick={() => setAssignBatchesOf(s)}>Assign {L.batchesLower}</button>
+                                                                            <button type="button" className="btn-secondary" style={{ padding: '3px 10px', fontSize: '11.5px', height: 'auto' }} onClick={() => setAccessOf(s)}>Eligible {L.coursesLower}</button>
+                                                                        </div>
+                                                                    ) : canManage && <button type="button" className="btn-secondary" style={{ padding: '3px 10px', fontSize: '11.5px', height: 'auto' }} onClick={() => setAccessOf(s)}>Assign {L.coursesLower} &amp; {L.batchesLower}</button>}
                                                                 </div>
                                                             );
                                                         })()}
@@ -1680,7 +1775,7 @@ export default function StaffPage() {
 
             {/* Grant Page Access Modal */}
             {grantModalOpen && (
-                <Modal title={`Grant Page Access — ${ROLE_METADATA[selectedRoleFilter]?.label ?? selectedRoleFilter}`} onClose={() => setGrantModalOpen(false)}>
+                <Modal title={`Grant Page Access — ${roleLabel(selectedRoleFilter)}`} onClose={() => setGrantModalOpen(false)}>
                     <form onSubmit={submitGrantAccess} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
                             <label className="cs-label">Select Page</label>
@@ -1731,6 +1826,10 @@ export default function StaffPage() {
                 </Modal>
             )}
 
+            {assignBatchesOf && (
+                <AssignBatchesModal member={assignBatchesOf} onClose={() => setAssignBatchesOf(null)}
+                    onSaved={summary => { setToastMessage({ text: summary, type: 'success' }); setTimeout(() => setToastMessage(null), 4000); reload(); }} />
+            )}
             {accessOf && (
                 <StaffAccessDialog member={accessOf} branches={branches ?? []} onClose={() => setAccessOf(null)}
                     onSaved={() => { setToastMessage({ text: `Access of ${accessOf.fullName} saved.`, type: 'success' }); setTimeout(() => setToastMessage(null), 4000); setAccessOf(null); reload(); }} />
@@ -1739,21 +1838,26 @@ export default function StaffPage() {
             {adding && (
                 <Modal
                     title="Add Academy User"
-                    onClose={() => { setAdding(false); setPhoneError(''); setPhoneTouched(false); }}
+                    onClose={() => { setAdding(false); setSalary(emptySalary()); setPhoneError(''); setPhoneTouched(false); setMessage(null); }}
                     maxWidth="680px"
                 >
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <PhotoUploadField value={form.photo} onChange={photo => setForm(f => ({ ...f, photo }))} name={form.fullName.trim()} disabled={busy} />
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                             <div>
-                                <label className="cs-label">Full Name</label>
-                                <input className="cs-input" required value={form.fullName} onChange={e => setForm({ ...form, fullName: e.target.value })} />
+                                <label className="cs-label">Full Name <span style={{ color: '#EF4444' }}>*</span></label>
+                                <input className="cs-input" required minLength={2} maxLength={150} value={form.fullName} onChange={e => setForm({ ...form, fullName: e.target.value })}
+                                    onBlur={userV.touch('fullName')} style={invalidStyle(userV.error('fullName'))} />
+                                <FieldError message={userV.error('fullName')} />
                             </div>
                             <div>
                                 <label className="cs-label">Job Title</label>
-                                <input className="cs-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                                <input className="cs-input" maxLength={100} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })}
+                                    onBlur={userV.touch('title')} style={invalidStyle(userV.error('title'))} />
+                                <FieldError message={userV.error('title')} />
                             </div>
                             <div>
-                                <label className="cs-label">Email (sign-in)</label>
+                                <label className="cs-label">Email (sign-in) <span style={{ color: '#EF4444' }}>*</span></label>
                                 <input className="cs-input" type="email" required value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
                             </div>
                             <div>
@@ -1763,22 +1867,20 @@ export default function StaffPage() {
                                     selectedCountry={phoneCountry}
                                     onCountryChange={country => {
                                         setPhoneCountry(country);
-                                        if (phoneTouched && form.phone) {
-                                            setPhoneError(validatePhoneNumber(form.phone, country, false));
+                                        if (phoneTouched) {
+                                            setPhoneError(staffPhoneError(form.phone, country));
                                         }
                                     }}
                                     onChange={(val: string, country: CountryOption) => {
                                         setForm(f => ({ ...f, phone: val }));
                                         setPhoneCountry(country);
                                         if (phoneTouched) {
-                                            setPhoneError(validatePhoneNumber(val, country, false));
+                                            setPhoneError(staffPhoneError(val, country));
                                         }
                                     }}
                                     onBlur={() => {
                                         setPhoneTouched(true);
-                                        if (form.phone) {
-                                            setPhoneError(validatePhoneNumber(form.phone, phoneCountry, false));
-                                        }
+                                        setPhoneError(staffPhoneError(form.phone, phoneCountry));
                                     }}
                                     touched={phoneTouched}
                                     error={phoneError}
@@ -1786,20 +1888,21 @@ export default function StaffPage() {
                                 />
                             </div>
                             <div>
-                                <label className="cs-label">Role</label>
+                                <label className="cs-label">Role <span style={{ color: '#EF4444' }}>*</span></label>
                                 <select
                                     className="cs-input"
+                                    required
                                     value={form.role}
                                     onChange={e => {
                                         const nextRole = e.target.value;
                                         setForm(f => ({ ...f, role: nextRole, password: generateRolePassword(nextRole) }));
                                     }}
                                 >
-                                    {Object.keys(ROLE_HELP).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                                    {Object.keys(roleHelp).map(r => <option key={r} value={r}>{roleLabel(r)}</option>)}
                                 </select>
                             </div>
                             <div>
-                                <label className="cs-label">Branch</label>
+                                <label className="cs-label">Branch {form.role === 'BranchManager' && <span style={{ color: '#EF4444' }}>*</span>}</label>
                                 <select className="cs-input" value={form.branchId} required={form.role === 'BranchManager'}
                                     onChange={e => setForm({ ...form, branchId: e.target.value, assignments: NO_ASSIGNMENTS })}>
                                     <option value="">{!branches && !branchError ? 'Loading branches…' : form.role === 'BranchManager' ? 'Select a branch' : 'All branches'}</option>
@@ -1813,7 +1916,15 @@ export default function StaffPage() {
                                 )}
                             </div>
                         </div>
-                        <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>{ROLE_HELP[form.role]}</div>
+                        <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>{roleHelp[form.role]}</div>
+                        {form.role === 'Instructor' && (
+                            <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '8px', padding: '8px 10px' }}>
+                                {L.batches} are optional. Choose eligible {L.coursesLower} now if you like, and assign {L.batchesLower} any time later with <strong>Assign {L.batchesLower}</strong>, or from a {L.batchLower}&apos;s <strong>Assign</strong> action.
+                            </div>
+                        )}
+                        {canAllocateSalary && (
+                            <SalaryAllocationFields value={salary} onChange={setSalary} currency={workspace?.organization.currency || 'INR'} />
+                        )}
                         {['Instructor', 'Staff'].includes(form.role) && (
                             <StaffAccessFields
                                 branchId={form.branchId}
@@ -1830,9 +1941,11 @@ export default function StaffPage() {
                                     className="cs-input"
                                     required
                                     minLength={8}
+                                    maxLength={64}
                                     value={form.password}
                                     onChange={e => setForm({ ...form, password: e.target.value })}
-                                    style={{ fontFamily: 'monospace', fontWeight: 600 }}
+                                    onBlur={userV.touch('password')}
+                                    style={{ fontFamily: 'monospace', fontWeight: 600, ...invalidStyle(userV.error('password')) }}
                                 />
                                 <button
                                     type="button"
@@ -1843,10 +1956,18 @@ export default function StaffPage() {
                                     <RefreshCw size={14} /> Regenerate
                                 </button>
                             </div>
+                            <FieldError message={userV.error('password')} />
                             <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
-                                Automatically generated for <strong>{ROLE_LABELS[form.role] ?? form.role}</strong> to sign in at <code>/login</code>.
+                                Automatically generated for <strong>{roleLabel(form.role)}</strong> to sign in at <code>/login</code>.
                             </div>
                         </div>
+                        {/* The page banner sits behind this dialog: show why saving failed right here */}
+                        {message && (
+                            <div role="alert" style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', padding: '10px 12px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '13px' }}>
+                                <span style={{ flex: 1 }}>{message}</span>
+                                <button type="button" className="btn-ghost" style={{ padding: '0 6px', fontSize: '12px', color: '#991B1B' }} onClick={() => setMessage(null)} aria-label="Dismiss error">✕</button>
+                            </div>
+                        )}
                         <button className="btn-primary" type="submit" disabled={busy || !branches} style={{ alignSelf: 'flex-end' }}>
                             {busy ? 'Creating…' : 'Create User'}
                         </button>

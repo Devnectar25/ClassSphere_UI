@@ -164,7 +164,7 @@ export default function CookiePolicyPage() {
               <CheckCircle2 size={18} style={{ color: '#4F46E5' }} /> 5. Payment Gateway Cookies
             </h2>
             <p style={{ fontSize: '13.5px', marginBottom: '8px' }}>
-              When you pay for a subscription or when parents pay student fees through online links, certified payment gateways (like Razorpay) use safe security cookies to prevent payment fraud and satisfy RBI digital security rules.
+              When parents pay student fees through online links, certified payment gateways (like Razorpay) use safe security cookies to prevent payment fraud and satisfy RBI digital security rules.
             </p>
           </section>
 

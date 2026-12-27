@@ -4,7 +4,10 @@ import React, { useState } from 'react';
 import Modal from '@/components/Modal';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import { api, useApi } from '@/lib/api';
+import { useLabels } from '@/academy-categories/labels';
 import { AlertCircle, Check, Loader2, Search } from 'lucide-react';
+import { RELATIONSHIPS, emailProblem, fieldErrorStyle, nameProblem } from './guardianValidation';
+import GuardianPhotoField from './GuardianPhotoField';
 
 export interface LinkedStudentSummary {
     studentId: string;
@@ -20,6 +23,7 @@ export interface EditableGuardianData {
     email: string;
     isPrimary?: boolean;
     students?: LinkedStudentSummary[];
+    photo?: string | null;
 }
 
 export interface EditGuardianModalProps {
@@ -27,9 +31,6 @@ export interface EditGuardianModalProps {
     onClose: () => void;
     onSaved: () => void;
 }
-
-const NAME_REGEX = /^[a-zA-Z\s'-]+$/;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
 
 function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption; number: string } {
     const defaultCountry = COUNTRIES.find(c => c.code === 'IN') || COUNTRIES[0];
@@ -48,6 +49,7 @@ function parsePhoneCountryAndNumber(rawPhone?: string): { country: CountryOption
 }
 
 export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGuardianModalProps) {
+    const L = useLabels();
     const [firstName, setFirstName] = useState(guardian.firstName || '');
     const [lastName, setLastName] = useState(guardian.lastName || '');
     const [relationship, setRelationship] = useState(guardian.relationship || 'Mother');
@@ -57,6 +59,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
     const [phone, setPhone] = useState(initialPhoneParsed.number);
 
     const [email, setEmail] = useState(guardian.email || '');
+    const [photo, setPhoto] = useState<string | null>(guardian.photo ?? null);
     const [isPrimary, setIsPrimary] = useState(Boolean(guardian.isPrimary));
     const [studentIds, setStudentIds] = useState<string[]>(
         guardian.students?.map(s => s.studentId) || []
@@ -65,6 +68,9 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
     const [filter, setFilter] = useState('');
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+    // A relationship saved before the list existed stays selectable
+    const relationshipChoices = RELATIONSHIPS.includes(guardian.relationship) || !guardian.relationship ? RELATIONSHIPS : [...RELATIONSHIPS, guardian.relationship];
 
     // Fetch live students for the linked children selector
     const { data: studentsData } = useApi<{
@@ -110,29 +116,16 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
         const trimmedLast = lastName.trim();
         const trimmedEmail = email.trim();
 
-        if (trimmedFirst.length < 2 || !NAME_REGEX.test(trimmedFirst)) {
-            setError('First name must be at least 2 characters and contain only letters.');
-            return;
-        }
-        if (trimmedLast.length < 2 || !NAME_REGEX.test(trimmedLast)) {
-            setError('Last name must be at least 2 characters and contain only letters.');
-            return;
-        }
-        if (!EMAIL_REGEX.test(trimmedEmail)) {
-            setError('Please enter a valid email address.');
-            return;
-        }
-
-        const phoneErr = validatePhoneNumber(phone, phoneCountry, true);
-        if (phoneErr) {
-            setError(phoneErr);
-            return;
-        }
-
-        if (studentIds.length === 0) {
-            setError('Please link at least one student to this parent/guardian.');
-            return;
-        }
+        // Shown under each field; the banner is kept for errors from the server
+        const errors = Object.fromEntries(Object.entries({
+            firstName: nameProblem(trimmedFirst, 'First name'),
+            lastName: nameProblem(trimmedLast, 'Last name'),
+            email: emailProblem(trimmedEmail),
+            phone: validatePhoneNumber(phone, phoneCountry, true),
+            studentIds: studentIds.length === 0 ? `Please link at least one ${L.studentLower} to this parent/guardian.` : '',
+        }).filter(([, message]) => message));
+        setFieldErrors(errors);
+        if (Object.keys(errors).length > 0) return;
 
         const phoneDigits = phone.replace(/\D/g, '');
         const finalPhone = `${phoneCountry.dialCode} ${phoneDigits}`.trim();
@@ -150,6 +143,8 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                     email: trimmedEmail.toLowerCase(),
                     isPrimary,
                     studentIds,
+                    // Sent only when changed, so other edits work the same as before
+                    ...(photo !== (guardian.photo ?? null) ? { photo } : {}),
                 }),
             });
             onSaved();
@@ -183,6 +178,8 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                     </div>
                 )}
 
+                <GuardianPhotoField value={photo} onChange={setPhoto} name={`${firstName} ${lastName}`.trim()} disabled={saving} />
+
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                     <div>
                         <label className="cs-label">
@@ -192,10 +189,13 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                             className="cs-input"
                             required
                             placeholder="First name"
+                            maxLength={100}
                             value={firstName}
                             onChange={e => setFirstName(e.target.value)}
                             disabled={saving}
+                            style={fieldErrors.firstName ? { borderColor: '#EF4444' } : undefined}
                         />
+                        {fieldErrors.firstName && <div style={fieldErrorStyle}>{fieldErrors.firstName}</div>}
                     </div>
                     <div>
                         <label className="cs-label">
@@ -205,10 +205,13 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                             className="cs-input"
                             required
                             placeholder="Last name"
+                            maxLength={100}
                             value={lastName}
                             onChange={e => setLastName(e.target.value)}
                             disabled={saving}
+                            style={fieldErrors.lastName ? { borderColor: '#EF4444' } : undefined}
                         />
+                        {fieldErrors.lastName && <div style={fieldErrorStyle}>{fieldErrors.lastName}</div>}
                     </div>
                     <div>
                         <label className="cs-label">
@@ -220,7 +223,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                             onChange={e => setRelationship(e.target.value)}
                             disabled={saving}
                         >
-                            {['Mother', 'Father', 'Guardian', 'Grandparent', 'Other'].map(r => (
+                            {relationshipChoices.map(r => (
                                 <option key={r} value={r}>
                                     {r}
                                 </option>
@@ -237,6 +240,8 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                             onCountryChange={setPhoneCountry}
                             onChange={(val: string) => setPhone(val)}
                             required={true}
+                            error={fieldErrors.phone}
+                            touched={Boolean(fieldErrors.phone)}
                         />
                     </div>
                 </div>
@@ -250,10 +255,13 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                         type="email"
                         required
                         placeholder="parent@example.com"
+                        maxLength={254}
                         value={email}
                         onChange={e => setEmail(e.target.value)}
                         disabled={saving}
+                        style={fieldErrors.email ? { borderColor: '#EF4444' } : undefined}
                     />
+                    {fieldErrors.email && <div style={fieldErrorStyle}>{fieldErrors.email}</div>}
                     <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
                         Used for portal sign-in and automated communications.
                     </div>
@@ -299,7 +307,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                         />
                         <input
                             className="cs-input"
-                            placeholder="Search student by name or enrollment number…"
+                            placeholder={`Search ${L.studentLower} by name or enrollment number…`}
                             value={filter}
                             onChange={e => setFilter(e.target.value)}
                             style={{ paddingLeft: '32px' }}
@@ -318,7 +326,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                     >
                         {visibleStudents.length === 0 ? (
                             <div style={{ padding: '8px', fontSize: '12px', color: 'var(--cs-text-muted)', textAlign: 'center' }}>
-                                No students match your search.
+                                No {L.studentsLower} match your search.
                             </div>
                         ) : (
                             visibleStudents.map(s => {
@@ -359,6 +367,7 @@ export default function EditGuardianModal({ guardian, onClose, onSaved }: EditGu
                             })
                         )}
                     </div>
+                    {fieldErrors.studentIds && <div style={fieldErrorStyle}>{fieldErrors.studentIds}</div>}
                 </div>
 
                 <div

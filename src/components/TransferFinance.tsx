@@ -1,5 +1,6 @@
 'use client';
 import { formatDate, formatMoney } from '@/lib/api';
+import { useLabels } from '@/academy-categories/labels';
 import { addMonths, dateInDays, fittingInstallments, frequencyChoices, scheduleProblem, splitRemaining, stepMonths, type CoursePeriod, type Frequency } from '@/lib/installments';
 
 /** Credit review and fee plan fields shared by the transfer dialog and the Finance panel. The API validates everything again. */
@@ -151,6 +152,7 @@ export function reviewState(form: FinanceForm, verifiedConsumed: number | null, 
 
 /** Finance decision on the unused fee of the old course. */
 export function CreditReviewFields({ form, onChange, currency, idPrefix, unusedCeiling, verifiedConsumed }: FieldProps & { unusedCeiling: number; verifiedConsumed: number | null }) {
+    const L = useLabels();
     const { eligible, problem } = reviewState(form, verifiedConsumed, unusedCeiling);
     const approve = form.decision === 'approve';
     return (
@@ -173,7 +175,7 @@ export function CreditReviewFields({ form, onChange, currency, idPrefix, unusedC
             <div style={grid(180)}>
                 {approve && (
                     <div>
-                        <label className="cs-label" htmlFor={`${idPrefix}-consumed`}>Consumed fee of old course{form.manualConsumed && ' *'}</label>
+                        <label className="cs-label" htmlFor={`${idPrefix}-consumed`}>Consumed fee of old {L.courseLower}{form.manualConsumed && ' *'}</label>
                         {form.manualConsumed ? (
                             <input id={`${idPrefix}-consumed`} className="cs-input" type="number" min="0" step="0.01" value={form.consumedAmount}
                                 onChange={e => onChange({ consumedAmount: e.target.value })} placeholder="Enter after checking records" />
@@ -205,6 +207,7 @@ export function CreditReviewFields({ form, onChange, currency, idPrefix, unusedC
 export function FeePlanFields({ form, onChange, currency, idPrefix, tuition, courseId, templates, availableCredit, period }: FieldProps & {
     tuition: number; courseId: string; templates: FeePlanTemplate[]; availableCredit: number; period?: CoursePeriod | null;
 }) {
+    const L = useLabels();
     const usable = templates.filter(t => t.isActive !== false && (!t.courseId || t.courseId === courseId));
     const netFee = planFee(tuition, usable.find(t => t.planId === form.templatePlanId));
     const maxCredit = Math.min(availableCredit, netFee);
@@ -237,20 +240,20 @@ export function FeePlanFields({ form, onChange, currency, idPrefix, tuition, cou
 
     return (
         <div style={box}>
-            <div style={heading}>New course fee plan</div>
+            <div style={heading}>New {L.courseLower} fee plan</div>
             {period?.startDate && (
                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
-                    Course {formatDate(period.startDate)} – {period.lastDueDate ? formatDate(period.lastDueDate) : 'no end date'}{period.durationMonths ? ` (${period.durationMonths} months)` : ''}
+                    {L.course} {formatDate(period.startDate)} – {period.lastDueDate ? formatDate(period.lastDueDate) : 'no end date'}{period.durationMonths ? ` (${period.durationMonths} months)` : ''}
                 </div>
             )}
             <div style={grid(150)}>
-                <Metric label="New course fee" value={formatMoney(netFee, currency, 2)} note={netFee < tuition ? `After discount on ${formatMoney(tuition, currency, 2)}` : 'From course catalogue'} />
+                <Metric label={`New ${L.courseLower} fee`} value={formatMoney(netFee, currency, 2)} note={netFee < tuition ? `After discount on ${formatMoney(tuition, currency, 2)}` : `From ${L.courseLower} catalogue`} />
                 <Metric label="Credit applied" value={formatMoney(credit, currency, 2)} note={`Available: ${formatMoney(availableCredit, currency, 2)}`} tone="#15803D" />
                 <Metric label="Payable by guardian" value={formatMoney(netFee - credit, currency, 2)} tone="var(--cs-primary)" />
                 {availableCredit - credit > 0 && <Metric label="Credit kept in ledger" value={formatMoney(availableCredit - credit, currency, 2)} note="Not refunded or forfeited" />}
             </div>
             <div role="radiogroup" aria-label="Payment option" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                {([['one_time', 'One-Time Payment', 'One payable amount and due date'], ['installment', 'Installment Payment', 'Split the payable fee over the course']] as const).map(([paymentMode, title, text]) => (
+                {([['one_time', 'One-Time Payment', 'One payable amount and due date'], ['installment', 'Installment Payment', `Split the payable fee over the ${L.courseLower}`]] as const).map(([paymentMode, title, text]) => (
                     <label key={paymentMode} style={{
                         display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '8px', cursor: 'pointer',
                         border: form.paymentMode === paymentMode ? '2px solid #4F46E5' : '1px solid #E2E8F0', background: form.paymentMode === paymentMode ? '#EEF2FF' : '#FFFFFF',
@@ -268,7 +271,7 @@ export function FeePlanFields({ form, onChange, currency, idPrefix, tuition, cou
                 <div>
                     <label className="cs-label" htmlFor={`${idPrefix}-template`}>Fee plan / discount</label>
                     <select id={`${idPrefix}-template`} className="cs-input" value={form.templatePlanId} onChange={e => onChange({ templatePlanId: e.target.value })}>
-                        <option value="">Standard course fee</option>
+                        <option value="">Standard {L.courseLower} fee</option>
                         {usable.map(t => <option key={t.planId} value={t.planId}>{t.name}{t.discountPercent ? ` (${t.discountPercent}% off)` : ''}</option>)}
                     </select>
                 </div>
@@ -287,7 +290,7 @@ export function FeePlanFields({ form, onChange, currency, idPrefix, tuition, cou
                         <div>
                             <label className="cs-label" htmlFor={`${idPrefix}-count`}>Number of installments</label>
                             <input id={`${idPrefix}-count`} className="cs-input" type="number" min="1" max={fits || 36} value={form.installmentCount} onChange={e => onChange({ installmentCount: e.target.value, rows: [] })} />
-                            {fits !== null && <div style={hint}>{fits} fit in the course</div>}
+                            {fits !== null && <div style={hint}>{fits} fit in the {L.courseLower}</div>}
                         </div>
                         <div>
                             <label className="cs-label" htmlFor={`${idPrefix}-freq`}>Frequency</label>
@@ -342,9 +345,9 @@ export function FeePlanFields({ form, onChange, currency, idPrefix, tuition, cou
                 <div style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #FDE68A', background: '#FFFBEB', color: '#92400E', fontSize: '12.5px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                         <input type="checkbox" checked={form.allowBeyond} onChange={e => onChange({ allowBeyond: e.target.checked })} />
-                        The due date ({formatDate(lastDue)}) is after the course ends ({formatDate(period!.lastDueDate)}). I authorize this.
+                        The due date ({formatDate(lastDue)}) is after the {L.courseLower} ends ({formatDate(period!.lastDueDate)}). I authorize this.
                     </label>
-                    {form.allowBeyond && <input className="cs-input" aria-label="Reason for going beyond the course" placeholder="Authorization reason *" value={form.beyondReason} onChange={e => onChange({ beyondReason: e.target.value })} />}
+                    {form.allowBeyond && <input className="cs-input" aria-label={`Reason for going beyond the ${L.courseLower}`} placeholder="Authorization reason *" value={form.beyondReason} onChange={e => onChange({ beyondReason: e.target.value })} />}
                 </div>
             )}
             {problem && <div role="alert" style={{ fontSize: '12px', color: '#B91C1C' }}>{problem}</div>}

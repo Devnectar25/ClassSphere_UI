@@ -23,6 +23,9 @@ export function dateInDays(days = 0) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** Today as YYYY-MM-DD on the viewer's clock. Use this rather than `new Date().toISOString()`, which is the UTC date. */
+export const localToday = () => dateInDays(0);
+
 /** Same day of a later month; the last day when that month is shorter. */
 export function addMonths(date: string, months: number) {
     const [y, m, d] = date.split('-').map(Number);

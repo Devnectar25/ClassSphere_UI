@@ -49,6 +49,8 @@
   --cs-surface-dim: #F1F5F9;
   --cs-surface-container: #F8FAFC;
   --cs-surface-container-low: #F2F3FF;
+  /* Alias used by many components (was undefined, so those backgrounds rendered transparent) */
+  --cs-surface-2: var(--cs-surface-container);
   --cs-surface-container-high: #E2E7FF;
 
   /* ─── Borders ─── */
@@ -145,6 +147,15 @@ body {
 }
 
 .no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Put on a page's .page-body to hide the dashboard's scrollbar on that page; it still scrolls */
+main:has(.hide-page-scrollbar:not([style*="display: none"])) {
+  scrollbar-width: none;
+}
+
+main:has(.hide-page-scrollbar:not([style*="display: none"]))::-webkit-scrollbar {
   display: none;
 }
 
@@ -550,27 +561,29 @@ body {
    Form Inputs (40px height, 8px radius per spec)
    ═══════════════════════════════════════════════════ */
 
-.cs-input {
-  background: var(--cs-surface);
-  border: 1px solid var(--cs-border);
-  border-radius: var(--cs-radius);
-  color: var(--cs-text-primary);
-  padding: 10px 14px;
-  font-size: 14px;
-  width: 100%;
-  height: 40px;
-  transition: all 0.2s ease;
-  outline: none;
-  font-family: 'Inter', sans-serif;
-}
+@layer components {
+  .cs-input {
+    background: var(--cs-surface);
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius);
+    color: var(--cs-text-primary);
+    padding: 10px 14px;
+    font-size: 14px;
+    width: 100%;
+    height: 40px;
+    transition: all 0.2s ease;
+    outline: none;
+    font-family: 'Inter', sans-serif;
+  }
 
-.cs-input::placeholder {
-  color: var(--cs-text-placeholder);
-}
+  .cs-input::placeholder {
+    color: var(--cs-text-placeholder);
+  }
 
-.cs-input:focus {
-  border-color: var(--cs-primary);
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+  .cs-input:focus {
+    border-color: var(--cs-primary);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+  }
 }
 
 .cs-label {
@@ -708,6 +721,23 @@ body {
 
 .sidebar-link.active svg {
   color: white;
+}
+
+/* Clicked, page still opening */
+.sidebar-link:has(.sidebar-pending) {
+  color: var(--cs-primary);
+  background: rgba(79, 70, 229, 0.12);
+}
+
+.sidebar-pending {
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(79, 70, 229, 0.25);
+  border-top-color: var(--cs-primary);
+  animation: spin 0.7s linear infinite;
 }
 
 
@@ -1498,20 +1528,19 @@ html:has(.modal-overlay, .scroll-lock) main {
   position: relative;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  padding: clamp(24px, 4vh, 36px) 44px clamp(20px, 3.5vh, 30px);
+  overflow: hidden;
+  padding: clamp(22px, 3.2vh, 32px) clamp(28px, 3.5vw, 40px) clamp(18px, 2.6vh, 24px);
   background:
     radial-gradient(rgba(79, 70, 229, 0.10) 1px, transparent 1px) 0 0 / 22px 22px,
     linear-gradient(160deg, #C7D2FE 0%, #E0E7FF 30%, #EEF2FF 60%, #E0F2FE 100%);
 }
-.reg-aside::-webkit-scrollbar { display: none; }
 
 /* Left-panel text scales with screen height so it fits inside the card */
-.reg-aside-title { font-size: clamp(28px, min(3.6vw, 5.4vh), 46px); margin-bottom: clamp(14px, 2.6vh, 22px); }
-.reg-aside-intro { font-size: clamp(14px, 2vh, 16px); max-width: 420px; margin-bottom: clamp(38px, calc(3vh + 20px), 46px); }
-.reg-aside-point { padding: clamp(6px, 1.1vh, 9px) 0; }
+.reg-aside-title { font-size: clamp(26px, min(3.2vw, 4.4vh), 38px); margin-bottom: clamp(10px, 1.8vh, 16px); }
+.reg-aside-intro { font-size: clamp(13px, 1.8vh, 15px); max-width: 420px; margin-bottom: clamp(16px, 2.4vh, 24px); }
+.reg-aside-point { padding: clamp(5px, 0.9vh, 8px) 0; }
 
 @media (max-height: 640px) {
   .reg-aside-foot { display: none !important; }
@@ -1648,7 +1677,7 @@ html:has(.modal-overlay, .scroll-lock) main {
   width: 100%;
   max-width: 940px;
   height: auto;
-  min-height: min(540px, calc(100dvh - 48px));
+  min-height: min(580px, calc(100dvh - 48px));
   max-height: calc(100dvh - 48px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1910,3 +1939,67 @@ pre, code { overflow-wrap: anywhere; }
   :is([style*="position: absolute"], [style*="position:absolute"]):is([style*="width: 280px"], [style*="width:280px"]),
   :is([style*="position: absolute"], [style*="position:absolute"]):is([style*="width: 220px"], [style*="width:220px"]) { max-width: calc(100vw - 24px); }
 }
+
+/* Button rows in dialogs: wrap as a group, never break a label over two lines */
+.cs-modal-actions > * { white-space: nowrap; }
+
+/* SweetAlert dialogs must sit above .modal-overlay (z-index 9999): confirmations opened from a modal (QA S-001) */
+.swal2-container.cs-swal-container { z-index: 10050 !important; }
+.swal2-popup.cs-swal-popup {
+  width: min(380px, calc(100vw - 32px)) !important;
+  padding: 20px 22px !important;
+  border-radius: 16px !important;
+  box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.22) !important;
+}
+.cs-swal-popup .swal2-icon {
+  transform: scale(0.65);
+  margin: -6px auto 2px !important;
+}
+.cs-swal-popup .swal2-title {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+  padding: 0 !important;
+  color: var(--cs-text-primary) !important;
+}
+.cs-swal-popup .swal2-html-container {
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+  margin: 8px 0 0 !important;
+  padding: 0 !important;
+  color: var(--cs-text-muted) !important;
+}
+.cs-swal-actions {
+  margin: 16px 0 0 !important;
+  gap: 10px !important;
+}
+.cs-swal-actions button {
+  font-size: 12.5px !important;
+  padding: 8px 16px !important;
+  min-height: 36px !important;
+}
+
+/* Salary pop-up: form beside a live summary; only the form scrolls, so Save is always visible */
+.salary-modal { display: flex; flex-direction: column; overflow: hidden; }
+.salary-modal-body { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 220px; gap: 20px; min-height: 0; flex: 1; }
+.salary-form { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 3px; }
+.salary-form > * { flex-shrink: 0; }
+.salary-form::-webkit-scrollbar { display: none; }
+.salary-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.salary-avatar { width: 40px; height: 40px; border-radius: 50%; background: #EEF2FF; color: #4F46E5; font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.salary-pay-types { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.salary-pay-types button { padding: 9px 6px; border: 1px solid var(--cs-border); border-radius: 10px; background: var(--cs-surface); font-size: 13px; font-weight: 500; color: var(--cs-text-secondary); cursor: pointer; }
+.salary-pay-types button:hover { border-color: #A5B4FC; }
+.salary-pay-types button[aria-pressed="true"] { border-color: #4F46E5; background: #EEF2FF; color: #4338CA; font-weight: 600; }
+.salary-summary { align-self: start; display: flex; flex-direction: column; gap: 12px; background: var(--cs-surface-2); border: 1px solid var(--cs-border); border-radius: 14px; padding: 14px; font-size: 13px; }
+.salary-net { background: #4F46E5; color: #FFFFFF; border-radius: 12px; padding: 14px 16px; }
+.salary-line { display: flex; justify-content: space-between; gap: 12px; color: var(--cs-text-secondary); }
+.salary-line > :last-child { font-weight: 600; color: var(--cs-text-primary); text-align: right; }
+.salary-hint { font-size: 12px; line-height: 1.5; color: var(--cs-text-muted); border-top: 1px solid var(--cs-border); padding-top: 10px; }
+.salary-modal-foot { border-top: 1px solid var(--cs-border); margin-top: 16px; padding-top: 16px; }
+@media (max-width: 760px) {
+  .salary-modal-body { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; scrollbar-width: none; }
+  .salary-form { overflow: visible; flex-shrink: 0; }
+  .salary-summary { align-self: stretch; flex-shrink: 0; }
+}
+@media (max-width: 420px) { .salary-pair { grid-template-columns: 1fr; } }

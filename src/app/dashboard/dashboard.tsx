@@ -6,7 +6,7 @@ import React from 'react';
 import {
     CreditCard, TrendingUp, AlertCircle, ArrowUpRight,
     ArrowDownRight, CheckCircle, Clock, BookOpen, Calendar,
-    GraduationCap, Zap, Activity, Bell, ClipboardList
+    GraduationCap, Zap, Activity, Bell, ClipboardList, Trophy, Wallet, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import {
     AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -14,6 +14,10 @@ import {
 } from 'recharts';
 import { useApi, formatMoney, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import { useLabels } from '@/academy-categories/labels';
+import { useAcademyCategory } from '@/academy-categories/CategoryContext';
+import { ActivityAnalyticsView, useActivitySummary } from '@/academy-categories/modules/ActivityAnalytics';
+import { dateInDays } from '@/lib/installments';
 
 interface DashboardSummary {
     stats: {
@@ -33,6 +37,11 @@ interface DashboardSummary {
     batchCapacity: Array<{ name: string; students: number; capacity: number }>;
     recentActivity: Array<{ action: string; entityType: string; details: Record<string, string | number> | null; createdAt: string }>;
     upcoming: Array<{ eventId: string; title: string; eventType: string; startsAt: string }>;
+    /** Tournaments not yet ended and their entry fees (added by GET /reports?type=dashboard) */
+    tournaments?: {
+        upcoming: number; inProgress: number; entries: number; completedThisYear: number; pendingRegistrations?: number; upcomingMatches?: number;
+        fees: { invoiced: number; collected: number; outstanding: number; unpaidInvoices: number };
+    };
 }
 
 interface Aging {
@@ -40,7 +49,17 @@ interface Aging {
 }
 
 const PIE_COLORS = ['#4F46E5', '#06B6D4', '#F59E0B', '#10B981', '#EC4899'];
-const EVENT_COLORS: Record<string, string> = { test: '#6C63FF', session: '#06B6D4', fee: '#F59E0B', event: '#10B981' };
+const EVENT_COLORS: Record<string, string> = { test: '#6C63FF', session: '#06B6D4', fee: '#F59E0B', event: '#10B981', match: '#EF4444', tournament: '#8B5CF6' };
+
+/** One row of the "Upcoming" panel: core events (tests, fees, …) and scheduled activity events (matches, tournaments, …). */
+interface UpcomingItem { key: string; title: string; type: string; date: Date; sortKey: string; detail?: string; href?: string }
+
+/** Builds a local Date from YYYY-MM-DD (+ optional HH:MM) so the day isn't shifted by time zone. */
+function localDateTime(day: string, time?: string | null): Date {
+    const [y, m, d] = day.slice(0, 10).split('-').map(Number);
+    const [hh, mm] = (time ?? '').split(':').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1, Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0);
+}
 
 function describeActivity(a: DashboardSummary['recentActivity'][0], money: (v: number) => string) {
     const d = a.details ?? {};
@@ -68,20 +87,22 @@ interface StatCardProps {
     trend?: string;
     icon: React.ElementType;
     color: string;
+    /** Six cards in one row: smaller figure and icon so long amounts fit */
+    compact?: boolean;
 }
 
-function StatCard({ label, value, sub, trend, icon: Icon, color }: StatCardProps) {
+function StatCard({ label, value, sub, trend, icon: Icon, color, compact }: StatCardProps) {
     const isUp = trend?.startsWith('+');
     return (
-        <div className="stat-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
+        <div className="stat-card" style={compact ? { padding: '18px', minWidth: 0 } : undefined}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: compact ? '12px' : '16px' }}>
                 <div style={{
-                    width: 44, height: 44, borderRadius: '12px',
+                    width: compact ? 38 : 44, height: compact ? 38 : 44, borderRadius: '12px',
                     background: `${color}20`,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     border: `1px solid ${color}30`
                 }}>
-                    <Icon size={22} color={color} />
+                    <Icon size={compact ? 19 : 22} color={color} />
                 </div>
                 {trend && (
                     <div style={{
@@ -97,7 +118,7 @@ function StatCard({ label, value, sub, trend, icon: Icon, color }: StatCardProps
                 )}
             </div>
             <div>
-                <div style={{ fontSize: '28px', fontWeight: 800, color: 'var(--cs-text-primary)', fontFamily: "'Plus Jakarta Sans', sans-serif", letterSpacing: '-0.5px' }}>
+                <div style={{ fontSize: compact ? '22px' : '28px', fontWeight: 800, color: 'var(--cs-text-primary)', fontFamily: "'Plus Jakarta Sans', sans-serif", letterSpacing: '-0.5px', whiteSpace: 'nowrap' }}>
                     {value}
                 </div>
                 <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', marginTop: '2px' }}>{label}</div>
@@ -143,7 +164,17 @@ const CustomTooltip = ({ active, payload, label, money }: CustomTooltipProps) =>
 
 export default function DashboardPage() {
     const { workspace, currency } = useWorkspace();
+    const L = useLabels();
+    const { category, config } = useAcademyCategory();
     const { data, error } = useApi<DashboardSummary>('/reports?type=dashboard');
+    // Tournament cards: only for academy types that have tournaments (e.g. Sports)
+    // Upcoming panel: two events at a time, moved with the arrows
+    const [upcomingPage, setUpcomingPage] = React.useState(0);
+    const showTournamentCards = config.sidebar.some(g => g.items.some(i => i.section === 'tournaments'));
+    // Sports (and other non-tuition) academies: matches, tournaments, memberships and bookings from GET /reports?type=activities.
+    // The hook only fetches when the academy type has activity modules.
+    const activity = useActivitySummary();
+    const showActivity = category !== 'tuition' && activity.modules.size > 0;
     const { data: aging } = useApi<Aging>('/reports?type=aging');
     const money = (v: number) => formatMoney(v, currency);
 
@@ -163,6 +194,34 @@ export default function DashboardPage() {
         value: modesTotal > 0 ? Math.round((m.value / modesTotal) * 100) : 0,
         color: PIE_COLORS[i % PIE_COLORS.length],
     })) ?? [];
+
+    // "Upcoming · Next 30 days": core events plus the activity events scheduled in that window
+    const until = dateInDays(30);
+    const activityRoute = (kind: string) => kind === 'match'
+        ? activity.modules.get('matches')?.route
+        : activity.modules.get('events')?.route;
+    const upcomingItems: UpcomingItem[] = [
+        ...(data?.upcoming ?? []).map(ev => ({
+            key: ev.eventId, title: ev.title, type: ev.eventType, date: new Date(ev.startsAt), sortKey: new Date(ev.startsAt).toISOString(),
+        })),
+        ...(showActivity ? (activity.data?.events.upcoming ?? []) : [])
+            .filter(ev => ev.eventDate.slice(0, 10) <= until)
+            .map(ev => {
+                const date = localDateTime(ev.eventDate, ev.startTime);
+                const vs = ev.kind === 'match' && ev.opponent ? `${ev.teamName ? `${ev.teamName} ` : ''}vs ${ev.opponent}` : null;
+                return {
+                    key: `act-${ev.eventId}`, title: ev.title, type: ev.kind, date, sortKey: date.toISOString(),
+                    detail: [vs, ev.startTime ? ev.startTime.slice(0, 5) : null, ev.venue].filter(Boolean).join(' · ') || undefined,
+                    href: activityRoute(ev.kind),
+                };
+            }),
+    ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    const UPCOMING_PER_PAGE = 2;
+    const upcomingPages = Math.max(1, Math.ceil(upcomingItems.length / UPCOMING_PER_PAGE));
+    const upcomingAt = Math.min(upcomingPage, upcomingPages - 1);
+    const upcomingShown = upcomingItems.slice(upcomingAt * UPCOMING_PER_PAGE, upcomingAt * UPCOMING_PER_PAGE + UPCOMING_PER_PAGE);
+    const classesTodayLabel = category === 'tuition' ? L.dashClassesToday : `${L.batches} Today`;
+    const classesTodaySub = category === 'tuition' ? L.dashScheduledBatchSessions : `Sessions scheduled across ${L.batchesLower}`;
 
     return (
         <>
@@ -191,11 +250,6 @@ export default function DashboardPage() {
                             }} />
                             <div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                                    {workspace?.subscription && (
-                                        <div style={{ padding: '4px 10px', background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: '9999px', fontSize: '12px', color: 'rgba(255,255,255,0.9)', fontWeight: 600 }}>
-                                            Active Plan — {workspace.subscription.planTier}
-                                        </div>
-                                    )}
                                     <div className="badge badge-success">● Live</div>
                                 </div>
                                 <h2 style={{ fontFamily: "'Inter', sans-serif", fontSize: '24px', fontWeight: 700, color: 'white', marginBottom: '8px', letterSpacing: '-0.015em' }}>
@@ -209,7 +263,7 @@ export default function DashboardPage() {
                             <div style={{ display: 'flex', gap: '12px', flexShrink: 0 }}>
                                 <div style={{ background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', padding: '20px 24px', textAlign: 'center' }}>
                                     <div style={{ fontSize: '28px', fontWeight: 700, color: 'white', fontFamily: "'Inter', sans-serif", letterSpacing: '-0.015em' }}>{s.activeStudents}</div>
-                                    <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>Active Students</div>
+                                    <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', marginTop: '2px' }}>{L.dashActiveStudents}</div>
                                 </div>
                                 <div style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '14px', padding: '20px 24px', textAlign: 'center' }}>
                                     <div style={{ fontSize: '28px', fontWeight: 700, color: '#10B981', fontFamily: "'Inter', sans-serif", letterSpacing: '-0.015em' }}>{s.collectionRate}%</div>
@@ -219,12 +273,28 @@ export default function DashboardPage() {
                         </div>
 
                         {/* Stats row */}
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px' }}>
-                            <StatCard label="Collected This Month" value={money(s.revenueThisMonth)} trend={revenueTrend} icon={TrendingUp} color="#4F46E5" sub={`vs ${money(s.revenueLastMonth)} last month`} />
-                            <StatCard label="Outstanding Dues" value={money(s.outstandingAmount)} icon={AlertCircle} color="#EF4444" sub={`${s.outstandingCount} invoices pending`} />
-                            <StatCard label="Active Students" value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
-                            <StatCard label="Classes Today" value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub="Scheduled batch sessions" />
+                        {/* With the tournament cards: all six in one row; two rows of three on smaller screens */}
+                        <style>{`.dash-stats-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); } @media (max-width: 1300px) { .dash-stats-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }`}</style>
+                        <div className={showTournamentCards ? 'dash-stats-6' : undefined} style={{ display: 'grid', ...(showTournamentCards ? {} : { gridTemplateColumns: 'repeat(4, 1fr)' }), gap: showTournamentCards ? '12px' : '16px' }}>
+                            <StatCard compact={showTournamentCards} label="Collected This Month" value={money(s.revenueThisMonth)} trend={revenueTrend} icon={TrendingUp} color="#4F46E5" sub={`vs ${money(s.revenueLastMonth)} last month`} />
+                            <StatCard compact={showTournamentCards} label="Outstanding Dues" value={money(s.outstandingAmount)} icon={AlertCircle} color="#EF4444" sub={`${s.outstandingCount} invoices pending`} />
+                            <StatCard compact={showTournamentCards} label={L.dashActiveStudents} value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
+                            <StatCard compact={showTournamentCards} label={classesTodayLabel} value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub={classesTodaySub} />
+                            {showTournamentCards && (() => {
+                                const t = data.tournaments ?? { upcoming: 0, inProgress: 0, entries: 0, completedThisYear: 0, fees: { invoiced: 0, collected: 0, outstanding: 0, unpaidInvoices: 0 } };
+                                return (
+                                    <>
+                                        <StatCard compact={showTournamentCards} label="Upcoming Tournaments" value={String(t.upcoming + t.inProgress)} icon={Trophy} color="#8B5CF6"
+                                            sub={`${t.inProgress} ongoing · ${t.completedThisYear} completed · ${t.entries} registered${t.pendingRegistrations ? ` · ${t.pendingRegistrations} pending` : ''}${t.upcomingMatches ? ` · ${t.upcomingMatches} matches ahead` : ''}`} />
+                                        <StatCard compact={showTournamentCards} label="Tournament Fees Paid" value={money(t.fees.collected)} icon={Wallet} color="#0EA5E9"
+                                            sub={`${money(t.fees.outstanding)} still due`} />
+                                    </>
+                                );
+                            })()}
                         </div>
+
+                        {/* Sports / activity overview: upcoming matches & tournaments, results due, expiring memberships, today's bookings */}
+                        {showActivity && <ActivityAnalyticsView variant="dashboard" {...activity} />}
 
                         {/* Charts row */}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: '20px' }}>
@@ -292,7 +362,7 @@ export default function DashboardPage() {
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
                             {/* Batch fill */}
                             <div className="cs-card" style={{ padding: '24px' }}>
-                                <div className="section-title" style={{ marginBottom: '4px' }}>Batch Capacity</div>
+                                <div className="section-title" style={{ marginBottom: '4px' }}>{L.dashBatchCapacity}</div>
                                 <div className="section-subtitle" style={{ marginBottom: '20px' }}>Enrollment vs capacity</div>
                                 <ResponsiveContainer width="100%" height={180}>
                                     <BarChart data={data.batchCapacity} layout="vertical" barCategoryGap="20%">
@@ -340,52 +410,47 @@ export default function DashboardPage() {
                             </div>
                         </div>
 
-                        {/* Activity + Upcoming */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: '20px' }}>
-                            {/* Recent activity */}
-                            <div className="cs-card" style={{ padding: '24px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                                    <div>
-                                        <div className="section-title">Recent Activity</div>
-                                        <div className="section-subtitle">Latest audited actions across your academy</div>
-                                    </div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#10B981', fontSize: '12px', fontWeight: 600 }}>
-                                        <Activity size={14} />
-                                        Audit log
-                                    </div>
-                                </div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                    {data.recentActivity.map(item => {
-                                        const view = describeActivity(item, money);
-                                        return (
-                                            <div key={`${item.action}-${item.createdAt}`} className="timeline-item">
-                                                <div className="timeline-dot" style={{ background: view.color }}>
-                                                    <view.icon size={8} color="white" style={{ margin: '3px' }} />
-                                                </div>
-                                                <div style={{ background: '#F8FAFC', borderRadius: '8px', padding: '10px 12px', border: '1px solid #E2E8F0' }}>
-                                                    <div style={{ fontSize: '13px', color: 'var(--cs-text-primary)' }}>{view.text}</div>
-                                                    <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '2px' }}>{timeAgo(item.createdAt)}</div>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
+                        {/* Upcoming + Quick Actions */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px', alignItems: 'start' }}>
                             {/* Upcoming events */}
                             <div className="cs-card" style={{ padding: '24px' }}>
-                                <div className="section-title" style={{ marginBottom: '4px' }}>Upcoming</div>
-                                <div className="section-subtitle" style={{ marginBottom: '16px' }}>Next 30 days</div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                    {data.upcoming.length === 0 && <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>Nothing scheduled.</div>}
-                                    {data.upcoming.map(ev => {
-                                        const color = EVENT_COLORS[ev.eventType] ?? '#10B981';
-                                        const date = new Date(ev.startsAt);
-                                        return (
-                                            <div key={ev.eventId} style={{
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                                    <div>
+                                        <div className="section-title" style={{ marginBottom: '2px' }}>Upcoming</div>
+                                        <div className="section-subtitle">Next 30 days</div>
+                                    </div>
+                                    {upcomingItems.length > 0 && (
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>
+                                                {upcomingItems.length > UPCOMING_PER_PAGE
+                                                    ? `${upcomingAt * UPCOMING_PER_PAGE + 1}–${upcomingAt * UPCOMING_PER_PAGE + upcomingShown.length} of ${upcomingItems.length}`
+                                                    : `${upcomingItems.length} scheduled`}
+                                            </span>
+                                            {upcomingItems.length > UPCOMING_PER_PAGE && (['prev', 'next'] as const).map(dir => {
+                                                const disabled = dir === 'prev' ? upcomingAt === 0 : upcomingAt >= upcomingPages - 1;
+                                                return (
+                                                    <button key={dir} type="button" disabled={disabled} aria-label={dir === 'prev' ? 'Previous events' : 'Next events'}
+                                                        onClick={() => setUpcomingPage(upcomingAt + (dir === 'prev' ? -1 : 1))}
+                                                        style={{ width: 30, height: 30, borderRadius: '8px', border: '1px solid var(--cs-border)', background: 'var(--cs-surface, #fff)',
+                                                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: disabled ? 'not-allowed' : 'pointer',
+                                                            color: disabled ? '#CBD5E1' : 'var(--cs-text-secondary)' }}>
+                                                        {dir === 'prev' ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '10px' }}>
+                                    {upcomingItems.length === 0 && <div style={{ fontSize: '13px', color: 'var(--cs-text-muted)' }}>Nothing scheduled.</div>}
+                                    {upcomingShown.map(ev => {
+                                        const color = EVENT_COLORS[ev.type] ?? '#10B981';
+                                        const date = ev.date;
+                                        const row = (
+                                            <div key={ev.key} style={{
                                                 display: 'flex', alignItems: 'center', gap: '12px',
-                                                background: '#F8FAFC', borderRadius: '8px', padding: '12px 14px',
-                                                border: '1px solid #E2E8F0'
+                                                background: '#F8FAFC', borderRadius: '10px', padding: '12px 14px',
+                                                border: '1px solid #E2E8F0', height: '100%'
                                             }}>
                                                 <div style={{
                                                     width: 44, height: 44, borderRadius: '10px',
@@ -397,34 +462,36 @@ export default function DashboardPage() {
                                                         {date.toLocaleDateString(undefined, { month: 'short' })}
                                                     </div>
                                                 </div>
-                                                <div>
+                                                <div style={{ minWidth: 0, flex: 1 }}>
                                                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--cs-text-primary)', lineHeight: 1.3 }}>{ev.title}</div>
-                                                    <span className={`badge badge-${ev.eventType === 'fee' ? 'warning' : ev.eventType === 'test' ? 'primary' : ev.eventType === 'event' ? 'success' : 'info'}`} style={{ marginTop: '4px', fontSize: '10px', padding: '2px 8px' }}>
-                                                        {ev.eventType}
+                                                    {ev.detail && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ev.detail}</div>}
+                                                    <span className={`badge badge-${ev.type === 'fee' ? 'warning' : ev.type === 'test' ? 'primary' : ev.type === 'event' ? 'success' : ev.type === 'match' ? 'danger' : 'info'}`} style={{ marginTop: '4px', fontSize: '10px', padding: '2px 8px' }}>
+                                                        {ev.type}
                                                     </span>
                                                 </div>
                                             </div>
                                         );
+                                        return ev.href ? <Link key={ev.key} href={ev.href} style={{ textDecoration: 'none' }}>{row}</Link> : row;
                                     })}
                                 </div>
+                            </div>
 
-                                {/* Quick actions */}
-                                <div style={{ marginTop: '16px' }}>
-                                    <hr className="cs-divider" />
-                                    <div className="section-title" style={{ fontSize: '14px', marginBottom: '12px' }}>Quick Actions</div>
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                                        {[
-                                            { label: 'Add Student', icon: GraduationCap, color: '#4F46E5', href: '/dashboard/students' },
-                                            { label: 'Collect Fee', icon: CreditCard, color: '#10B981', href: '/dashboard/invoices' },
-                                            { label: 'Mark Attend.', icon: Calendar, color: '#06B6D4', href: '/dashboard/attendance' },
-                                            { label: 'Send Notice', icon: Zap, color: '#F59E0B', href: '/dashboard/notices' },
-                                        ].map(action => (
-                                            <Link key={action.label} href={action.href} className="btn-secondary" style={{ flexDirection: 'column', gap: '6px', padding: '12px 8px', fontSize: '11px', alignItems: 'center' }}>
-                                                <action.icon size={16} color={action.color} />
-                                                {action.label}
-                                            </Link>
-                                        ))}
-                                    </div>
+                            {/* Quick actions */}
+                            <div className="cs-card" style={{ padding: '24px' }}>
+                                <div className="section-title" style={{ marginBottom: '4px' }}>Quick Actions</div>
+                                <div className="section-subtitle" style={{ marginBottom: '16px' }}>Common daily shortcuts</div>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                                    {[
+                                        { label: 'Add Student', icon: GraduationCap, color: '#4F46E5', href: '/dashboard/students' },
+                                        { label: 'Collect Fee', icon: CreditCard, color: '#10B981', href: '/dashboard/invoices' },
+                                        { label: 'Mark Attend.', icon: Calendar, color: '#06B6D4', href: '/dashboard/attendance' },
+                                        { label: 'Send Notice', icon: Zap, color: '#F59E0B', href: '/dashboard/notices' },
+                                    ].map(action => (
+                                        <Link key={action.label} href={action.href} className="btn-secondary" style={{ flexDirection: 'column', gap: '8px', padding: '16px 10px', fontSize: '12px', alignItems: 'center', fontWeight: 600 }}>
+                                            <action.icon size={18} color={action.color} />
+                                            {action.label}
+                                        </Link>
+                                    ))}
                                 </div>
                             </div>
                         </div>

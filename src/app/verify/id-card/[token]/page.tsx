@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { CheckCircle2, XCircle, AlertTriangle, Shield, Building2, Calendar, UserCheck } from 'lucide-react';
 
@@ -22,7 +22,16 @@ interface VerificationResult {
     academicSession: string;
 }
 
+// The token comes from the URL, which is only known at request time
 export default function VerifyIdCardPage() {
+    return (
+        <Suspense fallback={null}>
+            <VerifyIdCard />
+        </Suspense>
+    );
+}
+
+function VerifyIdCard() {
     const params = useParams<{ token: string }>();
     const token = params?.token || '';
     const [loading, setLoading] = useState(true);

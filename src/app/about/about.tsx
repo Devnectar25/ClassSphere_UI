@@ -171,7 +171,6 @@ export default function AboutUsPage() {
       <PublicNav links={[
           { label: 'Categories', href: '/#categories' },
           { label: 'Features', href: '/#features' },
-          { label: 'Pricing', href: '/pricing' },
         ]} />
 
       <main style={{ flex: 1 }}>
@@ -457,7 +456,7 @@ export default function AboutUsPage() {
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                 <Link href="/register" style={{ textDecoration: 'none' }}>
                   <button style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', height: '48px', padding: '0 24px', borderRadius: '12px', border: 'none', cursor: 'pointer', background: '#FFFFFF', color: '#3730A3', fontSize: '15px', fontWeight: 700, boxShadow: '0 10px 24px -10px rgba(0,0,0,0.35)' }}>
-                    Start Free Trial <ArrowRight size={16} />
+                    Get Started <ArrowRight size={16} />
                   </button>
                 </Link>
                 <Link href="/login" style={{ textDecoration: 'none' }}>

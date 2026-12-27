@@ -2,11 +2,14 @@
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
-import React, { useEffect, useRef, useState } from 'react';
+import FieldError from '@/components/FieldError';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, Pencil, Trash2, Sparkles } from 'lucide-react';
+import { Bell, Send, Calendar, Users, Globe, AlertTriangle, Info, Megaphone, Clock, CheckCircle2, FileText, Video, MapPin, Link2, X, UserCheck, Search, Check, ChevronLeft, ChevronRight, ChevronDown, Pencil, Trash2 } from 'lucide-react';
+import { confirmDialog, errorDialog } from '@/lib/dialogs';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, useSession } from '@/lib/session';
+import { useLabels } from '@/academy-categories/labels';
 
 interface Notice {
     noticeId: string;
@@ -21,6 +24,8 @@ interface Notice {
     authorName: string | null;
     publishedAt: string;
     expiresAt: string | null;
+    /** Days before expiry the audience is reminded (1–7); null = no reminder */
+    expiryReminderDays?: number | null;
     eventStartAt: string | null;
     eventEndAt: string | null;
     venue: string | null;
@@ -29,7 +34,7 @@ interface Notice {
     targetBatchName: string | null;
 }
 
-const typeConfig: Record<string, { icon: React.ElementType; color: string; label: string; hint: string }> = {
+const typeConfigBase: Record<string, { icon: React.ElementType; color: string; label: string; hint: string }> = {
     announcement: { icon: Megaphone, color: '#6C63FF', label: 'Announcement', hint: 'General news for everyone, such as new batches or results.' },
     notice: { icon: Info, color: '#06B6D4', label: 'Notice', hint: 'Official information or instructions, such as holidays or timetable changes.' },
     alert: { icon: AlertTriangle, color: '#EF4444', label: 'Alert', hint: 'Something that needs attention right away, such as a class cancellation.' },
@@ -39,6 +44,17 @@ const typeConfig: Record<string, { icon: React.ElementType; color: string; label
 
 const fmtDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const toIso = (v: string) => (v ? new Date(v).toISOString() : null);
+/** A saved instant as a datetime-local value in the user's own time zone (YYYY-MM-DDTHH:MM). */
+const toLocalInput = (iso: string | Date | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+// Same limits as the API
+const TITLE_MAX = 200;
+const CONTENT_MAX = 5000;
 
 const statusConfig: Record<string, { label: string; cls: string }> = {
     published: { label: 'Published', cls: 'badge-success' },
@@ -53,18 +69,174 @@ const priorityConfig: Record<string, { label: string; color: string }> = {
     low: { label: '⚪ Low', color: 'var(--cs-text-muted)' },
 };
 
-const audienceLabel: Record<string, string> = { all: 'All Users', guardians: 'Guardians', students: 'Students', staff: 'Staff', batch: 'Batch', individual: 'Particular Student(s)' };
-
 type PickedStudent = { studentId: string; name: string; enrollmentNumber: string | null };
+
+/** Custom batch dropdown that always opens below the trigger. */
+function BatchTargetDropdown({
+    value,
+    onChange,
+    batches,
+    batchLabelLower,
+    batchesLabel,
+    studentsLabelLower,
+}: {
+    value: string;
+    onChange: (next: string) => void;
+    batches: Array<{ batchId: string; name: string; courseTitle?: string; enrolledCount?: number }>;
+    batchLabelLower: string;
+    batchesLabel: string;
+    studentsLabelLower: string;
+}) {
+    const [open, setOpen] = useState(false);
+    const [pos, setPos] = useState<{ left: number; top: number; width: number; maxHeight: number }>({ left: 0, top: 0, width: 320, maxHeight: 220 });
+    const btnRef = useRef<HTMLButtonElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
+
+    const updatePos = () => {
+        if (!btnRef.current) return;
+        const r = btnRef.current.getBoundingClientRect();
+        const avail = Math.max(150, window.innerHeight - r.bottom - 12);
+        setPos({ left: r.left, top: r.bottom + 4, width: r.width, maxHeight: Math.min(240, avail) });
+    };
+
+    useEffect(() => {
+        if (!open) return;
+        const onDocClick = (e: MouseEvent) => {
+            if (btnRef.current?.contains(e.target as Node) || menuRef.current?.contains(e.target as Node)) return;
+            setOpen(false);
+        };
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+        const onScrollResize = () => updatePos();
+        document.addEventListener('mousedown', onDocClick);
+        document.addEventListener('keydown', onKey);
+        window.addEventListener('resize', onScrollResize);
+        window.addEventListener('scroll', onScrollResize, true);
+        return () => {
+            document.removeEventListener('mousedown', onDocClick);
+            document.removeEventListener('keydown', onKey);
+            window.removeEventListener('resize', onScrollResize);
+            window.removeEventListener('scroll', onScrollResize, true);
+        };
+    }, [open]);
+
+    const options = [
+        { value: 'all-batches', label: `All ${batchesLabel} (Every enrolled ${studentsLabelLower.replace(/s$/, '')})` },
+        ...batches.map(b => ({
+            value: b.batchId,
+            label: `${b.name}${b.courseTitle ? ` — ${b.courseTitle}` : ''}${b.enrolledCount !== undefined ? ` (${b.enrolledCount} ${studentsLabelLower})` : ''}`,
+        })),
+    ];
+    const selected = options.find(o => o.value === value);
+
+    return (
+        <>
+            <button
+                ref={btnRef}
+                type="button"
+                className="cs-input"
+                onClick={() => { updatePos(); setOpen(o => !o); }}
+                style={{
+                    background: 'var(--cs-surface)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    width: '100%',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    color: selected ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)',
+                }}
+                aria-expanded={open}
+            >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {selected ? selected.label : `Choose a ${batchLabelLower}…`}
+                </span>
+                <ChevronDown size={15} style={{ flexShrink: 0, color: 'var(--cs-text-muted)' }} />
+            </button>
+            {open && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={menuRef}
+                    style={{
+                        position: 'fixed',
+                        left: pos.left,
+                        top: pos.top,
+                        width: pos.width,
+                        maxHeight: pos.maxHeight,
+                        overflowY: 'auto',
+                        zIndex: 10050,
+                        background: '#FFFFFF',
+                        border: '1px solid #E2E8F0',
+                        borderRadius: '10px',
+                        padding: '4px',
+                        boxShadow: '0 14px 32px -6px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.08)',
+                    }}
+                >
+                    {options.map(opt => {
+                        const active = opt.value === value;
+                        return (
+                            <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => { onChange(opt.value); setOpen(false); }}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '8px',
+                                    width: '100%',
+                                    padding: '8px 10px',
+                                    border: 'none',
+                                    borderRadius: '7px',
+                                    background: active ? '#EEF2FF' : 'transparent',
+                                    color: active ? '#4F46E5' : '#0F172A',
+                                    fontWeight: active ? 600 : 500,
+                                    fontSize: '13px',
+                                    textAlign: 'left',
+                                    cursor: 'pointer',
+                                }}
+                                onMouseEnter={e => { if (!active) e.currentTarget.style.background = '#F8FAFC'; }}
+                                onMouseLeave={e => { if (!active) e.currentTarget.style.background = 'transparent'; }}
+                            >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{opt.label}</span>
+                                {active && <Check size={14} style={{ flexShrink: 0 }} />}
+                            </button>
+                        );
+                    })}
+                </div>,
+                document.body
+            )}
+        </>
+    );
+}
 
 /** Search-and-pick for sending a notice to particular students. */
 function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: (next: PickedStudent[]) => void }) {
+    const L = useLabels();
+    const { data: branches } = useApi<Array<{ branchId: string; name: string }>>('/branches');
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; branchId?: string | null }>>('/courses?branchId=all');
+    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId?: string; branchId?: string | null }>>('/batches?branchId=all');
+    const [branchId, setBranchId] = useState('all');
+    const [courseId, setCourseId] = useState('all');
+    const [batchId, setBatchId] = useState('all');
     const [search, setSearch] = useState('');
     const [results, setResults] = useState<PickedStudent[]>([]);
     const [loading, setLoading] = useState(false);
     const [open, setOpen] = useState(false);
     const [menuPos, setMenuPos] = useState<{ left: number; width: number; top?: number; bottom?: number }>({ left: 0, width: 320 });
     const wrapRef = useRef<HTMLDivElement>(null);
+
+    const courseOptions = useMemo(
+        () => (courses ?? []).filter(c => branchId === 'all' || !c.branchId || c.branchId === branchId),
+        [courses, branchId]
+    );
+    const batchOptions = useMemo(
+        () => (batches ?? []).filter(b => {
+            if (branchId !== 'all' && b.branchId && b.branchId !== branchId) return false;
+            if (courseId !== 'all' && b.courseId !== courseId) return false;
+            return true;
+        }),
+        [batches, branchId, courseId]
+    );
 
     const updatePosition = () => {
         if (!wrapRef.current) return;
@@ -88,7 +260,12 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
         setLoading(true);
         const timer = setTimeout(async () => {
             try {
-                const base = q ? `/students?q=${encodeURIComponent(q)}&limit=200` : '/students?limit=200';
+                const qs = new URLSearchParams({ limit: '200' });
+                if (q) qs.set('q', q);
+                if (branchId !== 'all') qs.set('branchId', branchId);
+                if (courseId !== 'all') qs.set('courseId', courseId);
+                if (batchId !== 'all') qs.set('batchId', batchId);
+                const base = `/students?${qs.toString()}`;
                 const first = await api<{ students: Array<{ studentId: string; firstName: string; lastName: string; enrollmentNumber?: string | null }>; total?: number }>(base);
                 let all = [...first.students];
                 const total = first.total ?? all.length;
@@ -105,21 +282,66 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
             }
         }, q ? 200 : 0);
         return () => { active = false; clearTimeout(timer); };
-    }, [search, open]);
+    }, [search, open, branchId, courseId, batchId]);
 
     const add = (s: PickedStudent) => {
         if (!value.some(v => v.studentId === s.studentId)) onChange([...value, s]);
         setSearch('');
-        setResults([]);
+        setOpen(false);
     };
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                <select
+                    className="cs-input"
+                    value={branchId}
+                    onChange={e => {
+                        setBranchId(e.target.value);
+                        setCourseId('all');
+                        setBatchId('all');
+                    }}
+                    style={{ background: '#FFFFFF', height: '38px', padding: '0 28px 0 10px', lineHeight: '38px', fontSize: '12.5px' }}
+                    aria-label="Filter by Branch"
+                >
+                    <option value="all">All Branches</option>
+                    {(branches ?? []).map(b => (
+                        <option key={b.branchId} value={b.branchId}>{b.name}</option>
+                    ))}
+                </select>
+                <select
+                    className="cs-input"
+                    value={courseId}
+                    onChange={e => {
+                        setCourseId(e.target.value);
+                        setBatchId('all');
+                    }}
+                    style={{ background: '#FFFFFF', height: '38px', padding: '0 28px 0 10px', lineHeight: '38px', fontSize: '12.5px' }}
+                    aria-label={`Filter by ${L.course}`}
+                >
+                    <option value="all">All {L.courses}</option>
+                    {courseOptions.map(c => (
+                        <option key={c.courseId} value={c.courseId}>{c.title}</option>
+                    ))}
+                </select>
+                <select
+                    className="cs-input"
+                    value={batchId}
+                    onChange={e => setBatchId(e.target.value)}
+                    style={{ background: '#FFFFFF', height: '38px', padding: '0 28px 0 10px', lineHeight: '38px', fontSize: '12.5px' }}
+                    aria-label={`Filter by ${L.batch}`}
+                >
+                    <option value="all">All {L.batches}</option>
+                    {batchOptions.map(b => (
+                        <option key={b.batchId} value={b.batchId}>{b.name}</option>
+                    ))}
+                </select>
+            </div>
             <div ref={wrapRef} style={{ position: 'relative' }}>
                 <Search size={14} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#64748B', pointerEvents: 'none' }} />
                 <input
                     className="cs-input"
-                    placeholder="Click to browse or type student name / ID…"
+                    placeholder={`Click to browse or type ${L.studentLower} name / ID…`}
                     value={search}
                     onChange={e => {
                         setSearch(e.target.value);
@@ -135,7 +357,8 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
                 />
                 {open && typeof document !== 'undefined' && createPortal(
                     <div
-                        onMouseDown={e => e.preventDefault()}
+                        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+                        onClick={e => e.stopPropagation()}
                         style={{
                             position: 'fixed',
                             left: menuPos.left,
@@ -151,8 +374,8 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
                             boxShadow: '0 16px 36px -6px rgba(15, 23, 42, 0.16), 0 6px 14px -4px rgba(15, 23, 42, 0.08)',
                         }}
                     >
-                        {loading && <div style={{ padding: '12px', fontSize: '12px', color: '#64748B', textAlign: 'center' }}>Loading students…</div>}
-                        {!loading && results.length === 0 && <div style={{ padding: '12px', fontSize: '12px', color: '#64748B', textAlign: 'center' }}>No students found.</div>}
+                        {loading && <div style={{ padding: '12px', fontSize: '12px', color: '#64748B', textAlign: 'center' }}>Loading {L.studentsLower}…</div>}
+                        {!loading && results.length === 0 && <div style={{ padding: '12px', fontSize: '12px', color: '#64748B', textAlign: 'center' }}>No {L.studentsLower} found.</div>}
                         {!loading && results.map(s => {
                             const picked = value.some(v => v.studentId === s.studentId);
                             return (
@@ -245,9 +468,29 @@ function StudentPicker({ value, onChange }: { value: PickedStudent[]; onChange: 
 const CHANNELS = ['in-app', 'email', 'sms', 'whatsapp'];
 const channelIcons: Record<string, string> = { 'in-app': '📱', email: '✉️', sms: '💬', whatsapp: '💚' };
 
-const emptyForm = { title: '', content: '', noticeType: 'notice', priority: 'normal', targetAudience: 'all', targetBatchId: '', channels: ['in-app'], status: 'published', scheduledAt: '', expiresAt: '', eventStartAt: '', eventEndAt: '', venue: '', meetingLink: '', targetStudents: [] as PickedStudent[] };
+const emptyForm = { title: '', content: '', noticeType: 'notice', priority: 'normal', targetAudience: 'all', targetBatchId: '', channels: ['in-app'], status: 'published', scheduledAt: '', expiresAt: '', expiryReminderDays: '1', eventStartAt: '', eventEndAt: '', venue: '', meetingLink: '', targetStudents: [] as PickedStudent[] };
 
 export default function NoticesPage() {
+    const L = useLabels();
+    const audienceLabel: Record<string, string> = {
+        all: 'All Users',
+        guardians: 'Guardians',
+        students: L.students,
+        staff: 'Staff',
+        batch: L.batch,
+        individual: `Particular ${L.student}(s)`,
+    };
+    const typeConfig: Record<string, { icon: React.ElementType; color: string; label: string; hint: string }> = {
+        ...typeConfigBase,
+        announcement: { ...typeConfigBase.announcement, hint: `General news for everyone, such as new ${L.batchesLower} or results.` },
+        notice: {
+            ...typeConfigBase.notice,
+            hint: L.sessionLower === 'class'
+                ? typeConfigBase.notice.hint
+                : `Official information or instructions, such as holidays or ${L.sessionLower} schedule changes.`,
+        },
+        alert: { ...typeConfigBase.alert, hint: `Something that needs attention right away, such as a ${L.sessionLower} cancellation.` },
+    };
     const session = useSession();
     const canPublish = can(session, 'notices.write');
     const { data: notices, error, reload } = useApi<Notice[]>('/notices');
@@ -259,9 +502,11 @@ export default function NoticesPage() {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [form, setForm] = useState(emptyForm);
     const [formError, setFormError] = useState<string | null>(null);
+    const [timeErrors, setTimeErrors] = useState<{ scheduledAt?: string; expiresAt?: string }>({});
+    // The send time and expiry the edited notice already has: the API lets an edit keep them even once passed
+    const [savedTimes, setSavedTimes] = useState({ scheduledAt: '', expiresAt: '' });
+    const nowInput = toLocalInput(new Date());
     const [saving, setSaving] = useState(false);
-    const [generatingMeet, setGeneratingMeet] = useState(false);
-    const { data: googleMeetStatus, reload: reloadGoogleMeet } = useApi<{ configured: boolean; connected: boolean; authUrl: string | null }>('/notices/google-meet');
 
     const filtered = notices?.filter(n => activeTab === 'all' || n.status === activeTab) ?? [];
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -282,18 +527,24 @@ export default function NoticesPage() {
         e.preventDefault();
         setSaving(true);
         setFormError(null);
+        setTimeErrors({});
         if (!form.title.trim() || !form.content.trim()) {
             setFormError('Title and message are required.');
             setSaving(false);
             return;
         }
+        if (form.title.trim().length > TITLE_MAX || form.content.trim().length > CONTENT_MAX) {
+            setFormError(`Title can be at most ${TITLE_MAX} characters and the message at most ${CONTENT_MAX}.`);
+            setSaving(false);
+            return;
+        }
         if (form.targetAudience === 'students' && !form.targetBatchId) {
-            setFormError('Please select which batch students you want to send this notice to.');
+            setFormError(`Please select which ${L.batchLower} ${L.studentsLower} you want to send this notice to.`);
             setSaving(false);
             return;
         }
         if (form.targetAudience === 'individual' && form.targetStudents.length === 0) {
-            setFormError('Please choose at least one student to send this notice to.');
+            setFormError(`Please choose at least one ${L.studentLower} to send this notice to.`);
             setSaving(false);
             return;
         }
@@ -315,18 +566,41 @@ export default function NoticesPage() {
             setSaving(false);
             return;
         }
+        // Send time and expiry (datetime-local values in local time compare as strings)
+        const now = toLocalInput(new Date());
+        const errs: typeof timeErrors = {};
+        if (form.status === 'scheduled' && form.scheduledAt <= now && !(editingId && form.scheduledAt === savedTimes.scheduledAt)) {
+            errs.scheduledAt = 'Scheduled send time must be in the future.';
+        }
+        if (form.expiresAt) {
+            const eventEnd = isEvent || isMeeting ? form.eventEndAt || form.eventStartAt : '';
+            if (form.expiresAt <= now && !(editingId && form.expiresAt === savedTimes.expiresAt)) errs.expiresAt = 'Expiry must be in the future.';
+            else if (form.status === 'scheduled' && form.scheduledAt && form.expiresAt <= form.scheduledAt) errs.expiresAt = 'Expiry must be after the scheduled send time.';
+            else if (eventEnd && form.expiresAt <= eventEnd) errs.expiresAt = `Expiry must be after the ${isMeeting ? 'meeting' : 'event'} ${form.eventEndAt ? 'ends' : 'starts'}.`;
+        }
+        if (errs.scheduledAt || errs.expiresAt) {
+            setTimeErrors(errs);
+            // A draft shows no expiry field, so its message goes to the form's banner
+            if (form.status === 'draft') setFormError(errs.expiresAt ?? null);
+            setSaving(false);
+            return;
+        }
         try {
             const { targetStudents, ...rest } = form;
             const payload = {
                 ...rest,
+                title: form.title.trim(),
+                content: form.content.trim(),
                 targetStudentIds: form.targetAudience === 'individual' ? targetStudents.map(s => s.studentId) : null,
                 eventStartAt: isEvent || isMeeting ? toIso(form.eventStartAt) : null,
                 eventEndAt: isEvent || isMeeting ? toIso(form.eventEndAt) : null,
                 venue: isEvent ? form.venue.trim() : null,
                 meetingLink: isMeeting ? form.meetingLink.trim() : null,
                 targetBatchId: form.targetAudience === 'students' && form.targetBatchId !== 'all-batches' ? form.targetBatchId : null,
-                scheduledAt: form.status === 'scheduled' ? form.scheduledAt : null,
-                expiresAt: form.expiresAt || null,
+                // Sent as instants (with the offset) so the server reads the user's local time correctly
+                scheduledAt: form.status === 'scheduled' ? toIso(form.scheduledAt) : null,
+                expiresAt: toIso(form.expiresAt),
+                expiryReminderDays: form.expiresAt && form.expiryReminderDays ? Number(form.expiryReminderDays) : null,
             };
             if (editingId) {
                 await api('/notices', { method: 'PUT', body: JSON.stringify({ ...payload, noticeId: editingId }) });
@@ -346,7 +620,7 @@ export default function NoticesPage() {
 
     return (
         <>
-            <Topbar title="Notices & Announcements" subtitle="Communicate with batches, branches, and individuals" />
+            <Topbar title={L.noticesPageTitle} subtitle={L.noticesPageSubtitle} />
             <div className="page-body">
 
                 {/* Stats */}
@@ -434,8 +708,12 @@ export default function NoticesPage() {
                                                                     className="btn-secondary"
                                                                     style={{ padding: '4px 10px', fontSize: '11px', height: 'auto' }}
                                                                     onClick={async () => {
-                                                                        await api('/notices', { method: 'PUT', body: JSON.stringify({ noticeId: n.noticeId, action: 'publish' }) });
-                                                                        reload();
+                                                                        try {
+                                                                            await api('/notices', { method: 'PUT', body: JSON.stringify({ noticeId: n.noticeId, action: 'publish' }) });
+                                                                            reload();
+                                                                        } catch (err) {
+                                                                            void errorDialog((err as Error).message, 'Could not publish');
+                                                                        }
                                                                     }}
                                                                 >
                                                                     <Send size={11} /> Publish Now
@@ -445,14 +723,12 @@ export default function NoticesPage() {
                                                                 type="button"
                                                                 className="btn-ghost"
                                                                 title="Edit Notice"
-                                                                style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '6px' }}
+                                                                style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: 'var(--cs-primary)', background: 'rgba(108,99,255,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                                                 onClick={() => {
-                                                                    const toLocal = (iso: string | null) => {
-                                                                        if (!iso) return '';
-                                                                        const d = new Date(iso);
-                                                                        return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-                                                                    };
+                                                                    const toLocal = toLocalInput;
                                                                     setEditingId(n.noticeId);
+                                                                    setSavedTimes({ scheduledAt: n.status === 'scheduled' ? toLocal(n.publishedAt) : '', expiresAt: toLocal(n.expiresAt) });
+                                                                    setTimeErrors({});
                                                                     setForm({
                                                                         title: n.title,
                                                                         content: n.content,
@@ -463,7 +739,9 @@ export default function NoticesPage() {
                                                                         channels: n.channels?.length ? n.channels : ['in-app'],
                                                                         status: n.status,
                                                                         scheduledAt: n.status === 'scheduled' ? toLocal(n.publishedAt) : '',
-                                                                        expiresAt: n.expiresAt ? n.expiresAt.slice(0, 10) : '',
+                                                                        // datetime-local needs date and time; a date-only value showed as blank
+                                                                        expiresAt: toLocal(n.expiresAt),
+                                                                        expiryReminderDays: n.expiresAt ? (n.expiryReminderDays ? String(n.expiryReminderDays) : '') : '1',
                                                                         eventStartAt: toLocal(n.eventStartAt),
                                                                         eventEndAt: toLocal(n.eventEndAt),
                                                                         venue: n.venue || '',
@@ -474,20 +752,28 @@ export default function NoticesPage() {
                                                                     setComposing(true);
                                                                 }}
                                                             >
-                                                                <Pencil size={11} />
+                                                                <Pencil size={13} /> Edit
                                                             </button>
                                                             <button
                                                                 type="button"
                                                                 className="btn-ghost"
                                                                 title="Delete Notice"
-                                                                style={{ padding: '4px 8px', fontSize: '11px', color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '6px' }}
+                                                                style={{ padding: '5px 10px', fontSize: '12px', fontWeight: 600, color: '#DC2626', background: 'rgba(239,68,68,0.08)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                                                 onClick={async () => {
-                                                                    if (!confirm(`Delete "${n.title}"?`)) return;
-                                                                    await api(`/notices?noticeId=${encodeURIComponent(n.noticeId)}`, { method: 'DELETE' });
-                                                                    reload();
+                                                                    const what = n.noticeType === 'event' ? 'event' : n.noticeType === 'meeting' ? 'meeting' : 'notice';
+                                                                    const ok = await confirmDialog(`Delete this ${what}?`,
+                                                                        `"${n.title}" will be removed for everyone${n.status === 'published' ? ', including parents who can see it in their portal' : ''}. This can't be undone.`,
+                                                                        'Delete', { icon: 'warning', cancelText: 'Keep it' });
+                                                                    if (!ok) return;
+                                                                    try {
+                                                                        await api(`/notices?noticeId=${encodeURIComponent(n.noticeId)}`, { method: 'DELETE' });
+                                                                        reload();
+                                                                    } catch (err) {
+                                                                        void errorDialog((err as Error).message, 'Could not delete');
+                                                                    }
                                                                 }}
                                                             >
-                                                                <Trash2 size={11} />
+                                                                <Trash2 size={13} /> Delete
                                                             </button>
                                                         </div>
                                                     )}
@@ -532,6 +818,7 @@ export default function NoticesPage() {
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--cs-text-muted)' }}>
                                                         <Calendar size={12} /> {n.status === 'scheduled' ? 'Scheduled' : 'Published'}: {formatDate(n.publishedAt)}
                                                         {n.expiresAt && ` • Expires: ${formatDate(n.expiresAt)}`}
+                                                        {n.expiresAt && n.expiryReminderDays ? ` • Reminder ${n.expiryReminderDays === 7 ? '1 week' : `${n.expiryReminderDays} day${n.expiryReminderDays > 1 ? 's' : ''}`} before` : ''}
                                                         {n.authorName && ` • by ${n.authorName}`}
                                                     </div>
                                                 </div>
@@ -607,11 +894,11 @@ export default function NoticesPage() {
                     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div>
                             <label className="cs-label">Title <span style={{ color: '#EF4444' }}>*</span></label>
-                            <input className="cs-input" required maxLength={255} placeholder="e.g. Holiday on Monday" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+                            <input className="cs-input" required maxLength={TITLE_MAX} placeholder="e.g. Holiday on Monday" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
                         </div>
                         <div>
                             <label className="cs-label">Message <span style={{ color: '#EF4444' }}>*</span></label>
-                            <textarea className="cs-input" required rows={3} value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} style={{ resize: 'vertical' }} />
+                            <textarea className="cs-input" required rows={3} maxLength={CONTENT_MAX} value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} style={{ resize: 'vertical' }} />
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
                             <div>
@@ -653,7 +940,7 @@ export default function NoticesPage() {
                             }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' }}>
                                     <label className="cs-label" style={{ marginBottom: 0, fontWeight: 700, color: 'var(--cs-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <UserCheck size={14} color="#6C63FF" /> Which students should receive this? <span style={{ color: '#EF4444' }}>*</span>
+                                        <UserCheck size={14} color="#6C63FF" /> Which {L.studentsLower} should receive this? <span style={{ color: '#EF4444' }}>*</span>
                                     </label>
                                     {form.targetStudents.length > 0 && (
                                         <span style={{ fontSize: '11px', color: '#6C63FF', fontWeight: 600 }}>{form.targetStudents.length} selected</span>
@@ -663,8 +950,8 @@ export default function NoticesPage() {
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <Info size={13} color="var(--cs-text-muted)" />
                                     {form.targetStudents.length === 0
-                                        ? 'Search and add one or more students.'
-                                        : 'Only the selected students and their parents will see this notice.'}
+                                        ? `Search and add one or more ${L.studentsLower}.`
+                                        : `Only the selected ${L.studentsLower} and their parents will see this notice.`}
                                 </div>
                             </div>
                         )}
@@ -725,62 +1012,8 @@ export default function NoticesPage() {
                                             <label className="cs-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                                 <Link2 size={13} /> Meeting link <span style={{ color: '#EF4444' }}>*</span>
                                             </label>
-                                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                                <input type="url" className="cs-input" required maxLength={500} placeholder="https://meet.google.com/… or https://meet.jit.si/..." value={form.meetingLink}
-                                                    onChange={e => setForm({ ...form, meetingLink: e.target.value })} style={{ background: 'var(--cs-surface)', flex: '1 1 220px' }} />
-                                                <button
-                                                    type="button"
-                                                    className="btn-secondary"
-                                                    disabled={generatingMeet}
-                                                    onClick={async () => {
-                                                        setFormError(null);
-                                                        if (!googleMeetStatus?.configured) {
-                                                            setFormError('Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to ClassSphere_api/.env to use Google Meet, or use Free Jitsi Link.');
-                                                            return;
-                                                        }
-                                                        if (!googleMeetStatus.connected) {
-                                                            if (googleMeetStatus.authUrl) {
-                                                                window.location.href = googleMeetStatus.authUrl;
-                                                            }
-                                                            return;
-                                                        }
-                                                        setGeneratingMeet(true);
-                                                        try {
-                                                            const res = await api<{ meetingLink: string }>('/notices/google-meet', {
-                                                                method: 'POST',
-                                                                body: JSON.stringify({
-                                                                    action: 'create_meeting',
-                                                                    title: form.title || 'ClassSphere Meeting',
-                                                                    startAt: toIso(form.eventStartAt),
-                                                                    endAt: toIso(form.eventEndAt),
-                                                                }),
-                                                            });
-                                                            setForm(f => ({ ...f, meetingLink: res.meetingLink }));
-                                                            reloadGoogleMeet();
-                                                        } catch (err) {
-                                                            setFormError((err as Error).message);
-                                                        } finally {
-                                                            setGeneratingMeet(false);
-                                                        }
-                                                    }}
-                                                    style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', padding: '0 12px', height: '40px' }}
-                                                >
-                                                    <Video size={13} />
-                                                    {generatingMeet ? 'Creating…' : googleMeetStatus?.connected ? 'Google Meet' : 'Connect Google Meet'}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="btn-secondary"
-                                                    onClick={() => {
-                                                        const slug = (form.title || 'meeting').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'meeting';
-                                                        const code = Math.random().toString(36).slice(2, 8);
-                                                        setForm({ ...form, meetingLink: `https://meet.jit.si/ClassSphere-${slug}-${code}` });
-                                                    }}
-                                                    style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', padding: '0 12px', height: '40px' }}
-                                                >
-                                                    <Sparkles size={13} /> Free Jitsi Link
-                                                </button>
-                                            </div>
+                                            <input type="url" className="cs-input" required maxLength={500} placeholder="https://meet.google.com/... or https://zoom.us/..." value={form.meetingLink}
+                                                onChange={e => setForm({ ...form, meetingLink: e.target.value })} style={{ background: 'var(--cs-surface)' }} />
                                         </div>
                                     )}
                                 </div>
@@ -800,32 +1033,25 @@ export default function NoticesPage() {
                             }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' }}>
                                     <label className="cs-label" style={{ marginBottom: 0, fontWeight: 700, color: 'var(--cs-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <Users size={14} color="#6C63FF" /> Which batch students do you want to send to?
+                                        <Users size={14} color="#6C63FF" /> Which {L.batchLower} {L.studentsLower} do you want to send to?
                                     </label>
-                                    <span style={{ fontSize: '11px', color: '#6C63FF', fontWeight: 600 }}>Batch Target</span>
+                                    <span style={{ fontSize: '11px', color: '#6C63FF', fontWeight: 600 }}>{L.batch} Target</span>
                                 </div>
-                                <select
-                                    className="cs-input"
-                                    required
+                                <BatchTargetDropdown
                                     value={form.targetBatchId}
-                                    onChange={e => setForm({ ...form, targetBatchId: e.target.value })}
-                                    style={{ background: 'var(--cs-surface)' }}
-                                >
-                                    <option value="">Choose a batch…</option>
-                                    <option value="all-batches">All Batches (Every enrolled student)</option>
-                                    {batches?.map(b => (
-                                        <option key={b.batchId} value={b.batchId}>
-                                            {b.name} {b.courseTitle ? `— ${b.courseTitle}` : ''} {b.enrolledCount !== undefined ? `(${b.enrolledCount} students)` : ''}
-                                        </option>
-                                    ))}
-                                </select>
+                                    onChange={next => setForm({ ...form, targetBatchId: next })}
+                                    batches={batches ?? []}
+                                    batchLabelLower={L.batchLower}
+                                    batchesLabel={L.batches}
+                                    studentsLabelLower={L.studentsLower}
+                                />
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <Info size={13} color="var(--cs-text-muted)" />
                                     {form.targetBatchId === 'all-batches'
-                                        ? 'Notice will be broadcast to all students across every batch.'
+                                        ? `Notice will be broadcast to all ${L.studentsLower} across every ${L.batchLower}.`
                                         : form.targetBatchId
-                                        ? `Notice will be delivered to students enrolled in "${batches?.find(b => b.batchId === form.targetBatchId)?.name ?? 'the selected batch'}".`
-                                        : 'Please select which batch students you want to send to.'}
+                                        ? `Notice will be delivered to ${L.studentsLower} enrolled in "${batches?.find(b => b.batchId === form.targetBatchId)?.name ?? `the selected ${L.batchLower}`}".`
+                                        : `Please select which ${L.batchLower} ${L.studentsLower} you want to send to.`}
                                 </div>
                             </div>
                         )}
@@ -943,10 +1169,12 @@ export default function NoticesPage() {
                                             className="cs-input"
                                             required={form.status === 'scheduled'}
                                             value={form.scheduledAt}
-                                            min={new Date().toISOString().slice(0, 16)}
-                                            onChange={e => setForm({ ...form, scheduledAt: e.target.value })}
+                                            min={nowInput}
+                                            aria-invalid={!!timeErrors.scheduledAt}
+                                            onChange={e => { setForm({ ...form, scheduledAt: e.target.value }); setTimeErrors(t => ({ ...t, scheduledAt: undefined })); }}
                                             style={{ background: 'var(--cs-surface)' }}
                                         />
+                                        <FieldError message={timeErrors.scheduledAt} />
                                     </div>
                                     <div>
                                         <label className="cs-label" style={{ fontWeight: 500, color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -956,10 +1184,12 @@ export default function NoticesPage() {
                                             type="datetime-local"
                                             className="cs-input"
                                             value={form.expiresAt}
-                                            min={form.scheduledAt || new Date().toISOString().slice(0, 16)}
-                                            onChange={e => setForm({ ...form, expiresAt: e.target.value })}
+                                            min={form.scheduledAt || nowInput}
+                                            aria-invalid={!!timeErrors.expiresAt}
+                                            onChange={e => { setForm({ ...form, expiresAt: e.target.value }); setTimeErrors(t => ({ ...t, expiresAt: undefined })); }}
                                             style={{ background: 'var(--cs-surface)' }}
                                         />
+                                        <FieldError message={timeErrors.expiresAt} />
                                     </div>
                                 </div>
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -981,10 +1211,34 @@ export default function NoticesPage() {
                                     type="datetime-local"
                                     className="cs-input"
                                     value={form.expiresAt}
-                                    min={new Date().toISOString().slice(0, 16)}
-                                    onChange={e => setForm({ ...form, expiresAt: e.target.value })}
+                                    min={nowInput}
+                                    aria-invalid={!!timeErrors.expiresAt}
+                                    onChange={e => { setForm({ ...form, expiresAt: e.target.value }); setTimeErrors(t => ({ ...t, expiresAt: undefined })); }}
                                     style={{ maxWidth: '300px' }}
                                 />
+                                <FieldError message={timeErrors.expiresAt} />
+                            </div>
+                        )}
+
+                        {/* Reminder before the notice expires (sent once to the same audience) */}
+                        {form.expiresAt && (
+                            <div>
+                                <label className="cs-label" style={{ fontSize: '12px', color: 'var(--cs-text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <Bell size={13} /> Reminder before expiry
+                                </label>
+                                <select className="cs-input" aria-label="Reminder before expiry" style={{ maxWidth: '300px' }}
+                                    value={form.expiryReminderDays} onChange={e => setForm({ ...form, expiryReminderDays: e.target.value })}>
+                                    <option value="">No reminder</option>
+                                    <option value="1">1 day before</option>
+                                    <option value="2">2 days before</option>
+                                    <option value="3">3 days before</option>
+                                    <option value="7">1 week before</option>
+                                </select>
+                                <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)', marginTop: '4px' }}>
+                                    {form.expiryReminderDays
+                                        ? 'Everyone who receives this notice gets one reminder notification at that time (parents in their portal).'
+                                        : 'No reminder will be sent before this notice expires.'}
+                                </div>
                             </div>
                         )}
 
