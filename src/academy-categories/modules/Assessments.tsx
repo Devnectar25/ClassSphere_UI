@@ -25,18 +25,107 @@ interface Assessment {
 }
 
 const LABEL: Record<AssessmentKind, string> = {
-    skill: 'Assessment', 'belt-grading': 'Grading', 'grade-exam': 'Exam', practice: 'Practice Log', video: 'Video Review', portfolio: 'Portfolio Entry',
+    skill: 'Assessment', 'belt-grading': 'Grading', 'grade-exam': 'Exam', practice: 'Practice Review', video: 'Performance Review', portfolio: 'Portfolio Entry',
 };
+/** Placeholders for the title and the current → target level, in each academy type's own words (QA BUG-C09) */
+const HINTS: Record<AssessmentKind, { title: string; from: string; to: string }> = {
+    skill: { title: 'e.g. Monthly batting review', from: 'e.g. Intermediate', to: 'e.g. Competitive' },
+    'belt-grading': { title: 'e.g. Kyu grading – March', from: 'e.g. White Belt', to: 'e.g. Yellow Belt' },
+    'grade-exam': { title: 'e.g. Trinity Grade 1 Piano', from: 'e.g. Initial', to: 'e.g. Grade 1' },
+    practice: { title: 'e.g. Weekly practice review', from: 'e.g. Grade 1', to: 'e.g. Grade 2' },
+    video: { title: 'e.g. Performance review – March', from: 'e.g. Beginner', to: 'e.g. Intermediate' },
+    portfolio: { title: 'e.g. Term portfolio review', from: 'e.g. Beginner', to: 'e.g. Intermediate' },
+};
+/** A grade exam can be booked up to a year ahead; it stays Pending until it has taken place (QA BUG-C03) */
+const BOOK_AHEAD_DAYS = 365;
 /** Suggested skills per kind; any skill can be typed instead */
 const SUGGESTED: Partial<Record<AssessmentKind, string[]>> = {
     skill: ['Technique', 'Fitness', 'Speed', 'Agility', 'Game Sense', 'Teamwork', 'Discipline'],
     'belt-grading': ['Kihon', 'Kata', 'Kumite', 'Discipline'],
     'grade-exam': ['Theory', 'Practical', 'Expression'],
+    practice: ['Scales', 'Pieces', 'Sight-reading', 'Rhythm'],
 };
 const RESULT_TONE: Record<Result, 'green' | 'red' | 'blue' | 'slate'> = { pass: 'green', fail: 'red', reviewed: 'blue', pending: 'slate' };
 const PAGE_SIZE = 5;
 
 export default function Assessments({ kind }: { kind: AssessmentKind }) {
+    const [view, setView] = useState<'reviews' | 'home'>('reviews');
+    // Practice Log: the instructors' reviews, and the home practice parents log in the portal (QA BUG-C02)
+    if (kind !== 'practice') return <AssessmentList kind={kind} />;
+    return (
+        <div className="space-y-4">
+            <Tabs value={view} onChange={setView} options={[
+                { id: 'reviews', label: 'Instructor reviews' },
+                { id: 'home', label: 'Home practice (from parents)' },
+            ]} />
+            {view === 'reviews' ? <AssessmentList kind={kind} /> : <HomePractice />}
+        </div>
+    );
+}
+
+interface HomeLog {
+    logId: string; studentId: string; studentName: string; studentCode: string; branchId: string | null;
+    date: string; hours: number; piece: string | null; notes: string | null; loggedBy: string | null;
+}
+
+/** Home practice logged by parents (last 90 days), read-only: per learner totals and every entry. */
+function HomePractice() {
+    const { t } = useAcademyCategory();
+    const { data, error } = useApi<HomeLog[]>('/practice-logs');
+    const [studentId, setStudentId] = useState('');
+    const [search, setSearch] = useState('');
+    if (error) return <LoadError error={`Could not load home practice: ${error}`} />;
+    if (!data) return <Loading />;
+    if (data.length === 0) {
+        return <Empty title="No home practice logged yet" text={`Parents log their child's daily practice in the parent portal; the last 90 days appear here.`} />;
+    }
+    const learners = [...new Map(data.map(l => [l.studentId, `${l.studentName} (${l.studentCode})`])).entries()]
+        .sort((x, y) => x[1].localeCompare(y[1])).map(([value, label]) => ({ value, label }));
+    const q = search.trim().toLowerCase();
+    const rows = data.filter(l => (!studentId || l.studentId === studentId)
+        && (!q || `${l.studentName} ${l.studentCode} ${l.piece ?? ''} ${l.notes ?? ''}`.toLowerCase().includes(q)));
+    const totalHours = Math.round(rows.reduce((s, l) => s + l.hours, 0) * 10) / 10;
+    const days = new Set(rows.map(l => `${l.studentId}|${l.date}`)).size;
+    return (
+        <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="w-64">
+                    <SelectMenu label={t('student')} placeholder={`All ${t('studentPlural').toLowerCase()}`} value={studentId} options={learners} onChange={setStudentId} />
+                </div>
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input className="cs-input pl-8 text-xs w-full" placeholder="Search learner, piece or notes…" value={search} onChange={e => setSearch(e.target.value)} />
+                </div>
+            </div>
+            <div className="text-xs text-slate-600">
+                <strong className="text-slate-900">{totalHours} h</strong> over <strong className="text-slate-900">{days}</strong> practice day{days === 1 ? '' : 's'} · last 90 days · logged by parents in the portal
+            </div>
+            {rows.length === 0 ? (
+                <div className="cs-card px-4 py-10 text-center text-sm text-slate-500">Nothing matches this filter.</div>
+            ) : (
+                <div className="cs-card overflow-x-auto">
+                    <table className="cs-table w-full text-xs">
+                        <thead><tr><th>Date</th><th>{t('student')}</th><th><div className="text-right">Hours</div></th><th>Piece / exercise</th><th>Notes</th><th>Logged by</th></tr></thead>
+                        <tbody>
+                            {rows.map(l => (
+                                <tr key={l.logId}>
+                                    <td className="whitespace-nowrap">{formatDate(l.date)}</td>
+                                    <td><div className="font-semibold text-slate-900">{l.studentName}</div><div className="text-[11px] text-slate-500">{l.studentCode}</div></td>
+                                    <td className="text-right font-bold text-slate-900">{l.hours}</td>
+                                    <td>{l.piece || '—'}</td>
+                                    <td className="max-w-[260px] break-words text-slate-600">{l.notes || '—'}</td>
+                                    <td className="text-slate-600">{l.loggedBy || 'Parent'}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+}
+
+function AssessmentList({ kind }: { kind: AssessmentKind }) {
     const { t } = useAcademyCategory();
     const label = LABEL[kind];
     const canWrite = useCan('tests.write');
@@ -267,7 +356,10 @@ function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: Assessm
         const err = firstError(
             f.studentId ? '' : `Choose a ${t('student').toLowerCase()}.`,
             check.text(f.title, 'Title', 2, 160),
-            !f.assessedOn ? 'Date is required.' : f.assessedOn > localDate() ? 'Date cannot be in the future.' : '',
+            !f.assessedOn ? 'Date is required.'
+                : f.assessedOn > localDate() && kind !== 'grade-exam' ? 'Date cannot be in the future.'
+                    : f.assessedOn > localDate(BOOK_AHEAD_DAYS) ? 'An exam can be booked at most one year ahead.'
+                        : f.assessedOn > localDate() && f.result !== 'pending' ? 'An upcoming exam stays Pending. Record the result once it has taken place.' : '',
             filled.some(s => !s.skill.trim()) ? 'Each score needs a skill name.' : '',
             filled.length !== valid.length ? `Score for ${filled.find(s => !valid.includes(s))?.skill.trim() || 'a skill'} must be 1–10 (one decimal allowed).` : '',
             new Set(names).size !== names.length ? 'A skill is scored twice.' : '',
@@ -287,14 +379,14 @@ function AssessmentModal({ kind, assessment, onClose, onSaved }: { kind: Assessm
                 {!assessment && <StudentPicker value={f.studentId} onChange={studentId => setF(v => ({ ...v, studentId }))} />}
                 <div className={assessment ? 'grid grid-cols-2 gap-3' : undefined}>
                     {assessment && <Field label={t('student')} required><input className="cs-input" value={assessment.studentName} disabled /></Field>}
-                    <Field label="Date" required><input type="date" className="cs-input" max={localDate()} value={f.assessedOn} onChange={set('assessedOn')} /></Field>
+                    <Field label={kind === 'grade-exam' ? 'Exam date' : 'Date'} required><input type="date" className="cs-input" max={kind === 'grade-exam' ? localDate(BOOK_AHEAD_DAYS) : localDate()} value={f.assessedOn} onChange={set('assessedOn')} /></Field>
                 </div>
                 <Field label="Title" required>
-                    <input className="cs-input" maxLength={160} placeholder={kind === 'skill' ? 'e.g. Monthly batting review' : `e.g. ${label} – March`} value={f.title} onChange={set('title')} />
+                    <input className="cs-input" maxLength={160} placeholder={HINTS[kind].title} value={f.title} onChange={set('title')} />
                 </Field>
                 <div className="grid grid-cols-2 gap-3">
-                    <Field label="Current level"><input className="cs-input" maxLength={60} placeholder="e.g. Intermediate" value={f.currentLevel} onChange={set('currentLevel')} /></Field>
-                    <Field label="Target level"><input className="cs-input" maxLength={60} placeholder="e.g. Competitive" value={f.targetLevel} onChange={set('targetLevel')} /></Field>
+                    <Field label="Current level"><input className="cs-input" maxLength={60} placeholder={HINTS[kind].from} value={f.currentLevel} onChange={set('currentLevel')} /></Field>
+                    <Field label="Target level"><input className="cs-input" maxLength={60} placeholder={HINTS[kind].to} value={f.targetLevel} onChange={set('targetLevel')} /></Field>
                 </div>
                 <Field label={`Skill scores (1–10)${kind === 'skill' ? '' : ' — optional'}`} required={kind === 'skill'}>
                     <div className="space-y-2">

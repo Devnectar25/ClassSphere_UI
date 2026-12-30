@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
     Bell, Plus, ChevronDown, LogOut, User, Shield, ShieldCheck, Menu,
-    CheckCircle2, XCircle, ExternalLink, Megaphone, Info, AlertTriangle, Calendar, X, BookOpen
+    CheckCircle2, XCircle, ExternalLink, Megaphone, Info, AlertTriangle, Calendar, X, BookOpen, Building2
 } from 'lucide-react';
 import { useWorkspace } from '@/lib/workspace';
 import { SIDEBAR_TOGGLE_EVENT } from '@/components/Sidebar';
@@ -14,6 +14,7 @@ import Modal from '@/components/Modal';
 import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import NotificationCenter from '@/components/NotificationCenter';
 import { useLabels } from '@/academy-categories/labels';
+import { routeHiddenForRole } from '@/lib/route-permissions';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 
 interface TopbarProps {
@@ -49,10 +50,9 @@ const ALL_PAGES = [
     { name: 'Settings', path: '/dashboard/settings', permission: 'settings.write', group: 'Administration' },
 ];
 
-export default function Topbar({ title: pageTitle, subtitle, action, actions }: TopbarProps) {
-    const pathname = usePathname();
-    const L = useLabels();
-    const navLabelMap: Record<string, string> = {
+/** Sidebar names of the shared pages in the academy's own words (also used by the Pages access list, QA-A-18). */
+function navLabels(L: ReturnType<typeof useLabels>): Record<string, string> {
+    return {
         '/dashboard': L.navDashboard,
         '/dashboard/branches': L.navBranches,
         '/dashboard/courses': L.navCourses,
@@ -71,6 +71,12 @@ export default function Topbar({ title: pageTitle, subtitle, action, actions }: 
         '/dashboard/reports': L.navReports,
         '/dashboard/settings': L.navSettings,
     };
+}
+
+export default function Topbar({ title: pageTitle, subtitle, action, actions }: TopbarProps) {
+    const pathname = usePathname();
+    const L = useLabels();
+    const navLabelMap = navLabels(L);
     const navLabel = SHARED_PAGE_TITLES.has(pageTitle) && pathname ? navLabelMap[pathname] : undefined;
     const title = navLabel ?? pageTitle;
 
@@ -198,6 +204,7 @@ export function DashboardHeader() {
     const userName = session?.user.fullName ?? '';
     const userEmail = session?.user.email ?? '';
     const userRole = session?.session.role ?? '';
+    const pageLabels = navLabels(useLabels());
     const branchView = session?.session.branchId ?? session?.selectedBranchId;
     const scope = branchView ? workspace?.branches.find(b => b.branchId === branchView)?.name : 'All branches';
     // Sports academies call instructors coaches
@@ -336,6 +343,15 @@ export function DashboardHeader() {
                 </div>
 
                 <div className="cs-dashboard-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                    {/* Staff and role users see the branch they work in (academy admins choose a branch view in the profile menu) */}
+                    {userRole && userRole !== 'TenantAdmin' && userRole !== 'PlatformAdmin' && scope && (
+                        <span className="cs-branch-chip" title={`Branch: ${scope}`}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', maxWidth: '200px', padding: '8px 12px', borderRadius: '999px',
+                                border: '1px solid var(--cs-border)', background: 'var(--cs-surface, #fff)', color: 'var(--cs-text-secondary)', fontSize: '13px', fontWeight: 600 }}>
+                            <Building2 size={15} style={{ flexShrink: 0, color: 'var(--cs-primary, #4F46E5)' }} />
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{scope}</span>
+                        </span>
+                    )}
                     {/* Notifications */}
                     <NotificationCenter />
 
@@ -538,7 +554,8 @@ export function DashboardHeader() {
 
                         <div style={{ maxHeight: '360px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '4px' }}>
                             {ALL_PAGES.map(page => {
-                                const hasAccess = can(session, page.permission);
+                                // A page hidden from the role is not "Authorized", and pages carry the academy's own names (QA-A-18 / QA-A-19)
+                                const hasAccess = can(session, page.permission) && !routeHiddenForRole(page.path, userRole);
                                 return (
                                     <div
                                         key={page.path}
@@ -560,7 +577,7 @@ export function DashboardHeader() {
                                             )}
                                             <div>
                                                 <div style={{ fontSize: '13px', fontWeight: 600, color: hasAccess ? 'var(--cs-text-primary)' : 'var(--cs-text-muted)' }}>
-                                                    {page.name}
+                                                    {pageLabels[page.path] ?? page.name}
                                                 </div>
                                                 <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
                                                     {page.group} • <code>{page.path}</code>

@@ -27,6 +27,16 @@ interface Item {
 }
 
 const NOUN: Record<InventoryKind, string> = { equipment: 'Equipment', uniform: 'Uniform', costume: 'Costume', instrument: 'Instrument', kit: 'Kit' };
+/** Placeholders for the item form in each academy type's own words (QA BUG-C09: instruments showed "Training Jersey", "Cricket") */
+const ITEM_HINTS: Record<InventoryKind, { name: string; category: string; size: string }> = {
+    equipment: { name: 'e.g. Cricket Bat', category: 'e.g. Cricket', size: 'e.g. Size 6, M, 150cm' },
+    uniform: { name: 'e.g. Karate Gi', category: 'e.g. Training wear', size: 'e.g. 150cm, M' },
+    costume: { name: 'e.g. Kathak Lehenga', category: 'e.g. Classical', size: 'e.g. S, M, Age 8–10' },
+    instrument: { name: 'e.g. Yamaha Violin', category: 'e.g. Strings', size: 'e.g. 4/4, 3/4, 61 keys' },
+    kit: { name: 'e.g. Watercolour Kit', category: 'e.g. Painting', size: 'e.g. 12 colours, A4' },
+};
+/** Instruments are rented out; everything else is issued (QA BUG-C07) */
+const isRental = (kind: InventoryKind) => kind === 'instrument';
 const CONDITION_TONE: Record<Condition, 'green' | 'blue' | 'amber' | 'red'> = { new: 'green', good: 'blue', fair: 'amber', damaged: 'red' };
 type Show = 'all' | 'available' | 'issued' | 'overdue' | 'damaged';
 const shows = (i: Item, show: Show) => show === 'all' || (show === 'available' ? i.availableQuantity > 0 && i.condition !== 'damaged' : show === 'issued' ? i.issues.length > 0
@@ -92,8 +102,8 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {([
                     ['Items in stock', totals.total, `${data.length} item${data.length === 1 ? '' : 's'} · ${totals.total - totals.issued} on the shelf`],
-                    ['Issued now', totals.issued, `${openLoans} active loan${openLoans === 1 ? '' : 's'}`],
-                    ['Overdue returns', overdue, overdue > 0 ? 'Past their return date' : 'All loans on time'],
+                    [isRental(kind) ? 'Rented out' : 'Issued now', totals.issued, `${openLoans} active ${isRental(kind) ? 'rental' : 'loan'}${openLoans === 1 ? '' : 's'}`],
+                    ['Overdue returns', overdue, overdue > 0 ? 'Past their return date' : `All ${isRental(kind) ? 'rentals' : 'loans'} on time`],
                     ['Stock value', money(totals.value), 'Quantity × unit cost'],
                 ] as const).map(([label, value, sub]) => (
                     <div key={label} className="cs-card p-4">
@@ -119,7 +129,7 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
                         <button key={id} type="button" role="tab" aria-selected={show === id} onClick={() => { setShow(id); setPage(1); }}
                             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${show === id ? 'text-white' : 'text-slate-600 hover:bg-slate-100'}`}
                             style={show === id ? { backgroundColor: config.accentColor } : undefined}>
-                            {label}
+                            {id === 'issued' && isRental(kind) ? 'Rented out' : label}
                             <span className={`rounded-md px-1.5 text-[10.5px] ${show === id ? 'bg-white/20 text-white' : id === 'overdue' && counts.overdue > 0 ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-500'}`}>{counts[id]}</span>
                         </button>
                     ))}
@@ -140,7 +150,7 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
                                     <th className="px-4 py-3">Item</th>
                                     <th className="px-3 py-3 hidden md:table-cell">Category</th>
                                     <th className="px-3 py-3 whitespace-nowrap">Available</th>
-                                    <th className="px-3 py-3">On loan</th>
+                                    <th className="px-3 py-3">{isRental(kind) ? 'Rented to' : 'On loan'}</th>
                                     <th className="px-3 py-3 text-right whitespace-nowrap hidden sm:table-cell">Unit cost</th>
                                     <th className="px-3 py-3">Condition</th>
                                     <th className="px-4 py-3 text-right">Actions</th>
@@ -196,8 +206,8 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
                                                     <div className="flex items-center justify-end gap-1.5">
                                                         <button type="button" className={`${ICON_BTN} w-auto px-3 gap-1.5 text-xs font-semibold text-slate-700`} onClick={() => setIssuing(item)}
                                                             disabled={!manage || item.availableQuantity < 1 || item.condition === 'damaged'}
-                                                            title={!manage ? 'Managed by an administrator' : item.condition === 'damaged' ? 'Damaged items cannot be issued' : item.availableQuantity < 1 ? 'None available' : 'Issue'}>
-                                                            <PackageCheck size={14} /> Issue
+                                                            title={!manage ? 'Managed by an administrator' : item.condition === 'damaged' ? `Damaged items cannot be ${isRental(kind) ? 'rented out' : 'issued'}` : item.availableQuantity < 1 ? 'None available' : isRental(kind) ? 'Rent out' : 'Issue'}>
+                                                            <PackageCheck size={14} /> {isRental(kind) ? 'Rent out' : 'Issue'}
                                                         </button>
                                                         <button type="button" className={ICON_BTN} onClick={() => setEditing(item)} disabled={!manage} title={manage ? 'Edit' : 'Managed by an administrator'} aria-label="Edit"><Pencil size={14} /></button>
                                                         <button type="button" className={ICON_BTN} onClick={() => setHistoryOf(item)} disabled={!hasHistory} title={hasHistory ? 'Return history' : 'No return history yet'} aria-label="Return history"><History size={14} /></button>
@@ -242,7 +252,7 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
             {editing && <ItemModal kind={kind} item={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
             {closing && <CloseIssueModal {...closing} onClose={() => setClosing(null)} onSaved={() => { setClosing(null); reload(); }} />}
             {historyOf && <ReturnHistoryModal item={historyOf} onClose={() => setHistoryOf(null)} />}
-            {issuing && <IssueModal item={issuing} onClose={() => setIssuing(null)} onSaved={() => { setIssuing(null); reload(); }} />}
+            {issuing && <IssueModal kind={kind} item={issuing} onClose={() => setIssuing(null)} onSaved={() => { setIssuing(null); reload(); }} />}
         </div>
     );
 }
@@ -333,10 +343,10 @@ function ItemModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; item
     return (
         <Modal title={item ? `Edit ${item.name}` : `Add ${noun}`} onClose={onClose} maxWidth="500px">
             <form className="space-y-3" onSubmit={save} noValidate>
-                <Field label="Name" required><input className="cs-input" maxLength={120} placeholder={kind === 'equipment' ? 'e.g. Cricket Bat' : 'e.g. Training Jersey'} value={f.name} onChange={set('name')} /></Field>
+                <Field label="Name" required><input className="cs-input" maxLength={120} placeholder={ITEM_HINTS[kind].name} value={f.name} onChange={set('name')} /></Field>
                 <div className="grid grid-cols-2 gap-3">
-                    <Field label="Category"><input className="cs-input" maxLength={80} placeholder="e.g. Cricket" value={f.category} onChange={set('category')} /></Field>
-                    <Field label="Size / spec" hint="Each size is a separate item"><input className="cs-input" maxLength={80} placeholder="e.g. Size 6, M, 150cm" value={f.sizeSpec} onChange={set('sizeSpec')} /></Field>
+                    <Field label="Category"><input className="cs-input" maxLength={80} placeholder={ITEM_HINTS[kind].category} value={f.category} onChange={set('category')} /></Field>
+                    <Field label="Size / spec" hint="Each size is a separate item"><input className="cs-input" maxLength={80} placeholder={ITEM_HINTS[kind].size} value={f.sizeSpec} onChange={set('sizeSpec')} /></Field>
                 </div>
                 <div className="grid grid-cols-3 gap-3">
                     <Field label="Total quantity" required hint={issued ? `${issued} issued now` : undefined}>
@@ -370,8 +380,10 @@ function ItemModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; item
     );
 }
 
-function IssueModal({ item, onClose, onSaved }: { item: Item; onClose: () => void; onSaved: () => void }) {
+function IssueModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; item: Item; onClose: () => void; onSaved: () => void }) {
     const { t } = useAcademyCategory();
+    const rental = isRental(kind);
+    const [rentalFee, setRentalFee] = useState('');
     const submit = useSubmit();
     // Coaches of the item's branch (the same list a team's coach is chosen from)
     const [to, setTo] = useState<'student' | 'coach'>('student');
@@ -387,15 +399,17 @@ function IssueModal({ item, onClose, onSaved }: { item: Item; onClose: () => voi
             check.int(f.quantity, 'Quantity', 1, 1000),
             Number(f.quantity) > item.availableQuantity ? `Only ${item.availableQuantity} available.` : '',
             f.dueOn && f.dueOn < localDate() ? 'Return date cannot be in the past.' : '',
+            rental && to === 'student' && rentalFee ? check.money(rentalFee, 'Rental charge', 100000) : '',
         );
         if (err) { submit.setError(err); return; }
-        if (await submit.run('/inventory', 'POST', { action: 'issue', itemId: item.itemId, ...f, ...(to === 'coach' ? { studentId: null, staffUserId } : {}), dueOn: f.dueOn || null })) {
-            void successDialog('Item issued');
+        if (await submit.run('/inventory', 'POST', { action: 'issue', itemId: item.itemId, ...f, ...(to === 'coach' ? { studentId: null, staffUserId } : {}), dueOn: f.dueOn || null,
+            ...(rental && to === 'student' && Number(rentalFee) > 0 ? { rentalFee } : {}) })) {
+            void successDialog(rental ? (to === 'student' && Number(rentalFee) > 0 ? 'Instrument rented out · invoice raised' : 'Instrument rented out') : 'Item issued');
             onSaved();
         }
     };
     return (
-        <Modal title={`Issue ${item.name}${item.sizeSpec ? ` (${item.sizeSpec})` : ''}`} onClose={onClose} maxWidth="460px">
+        <Modal title={`${rental ? 'Rent out' : 'Issue'} ${item.name}${item.sizeSpec ? ` (${item.sizeSpec})` : ''}`} onClose={onClose} maxWidth="460px">
             <form className="space-y-3" onSubmit={save} noValidate>
                 <p className="text-xs text-slate-500">{item.availableQuantity} available</p>
                 {item.history && (
@@ -424,9 +438,14 @@ function IssueModal({ item, onClose, onSaved }: { item: Item; onClose: () => voi
                         <input type="date" className="cs-input" min={localDate()} value={f.dueOn} onChange={set('dueOn')} />
                     </Field>
                 </div>
+                {rental && to === 'student' && (
+                    <Field label="Rental charge (₹)" hint="Optional. Invoiced to the learner now; it appears under Dues and Invoices.">
+                        <input className="cs-input" inputMode="decimal" placeholder="0" value={rentalFee} onChange={e => setRentalFee(e.target.value.replace(/[^\d.]/g, ''))} />
+                    </Field>
+                )}
                 <Field label="Notes"><input className="cs-input" maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
                 <FormError error={submit.error} />
-                <ModalActions busy={submit.busy} onCancel={onClose} submitLabel="Issue" />
+                <ModalActions busy={submit.busy} onCancel={onClose} submitLabel={rental ? 'Rent out' : 'Issue'} />
             </form>
         </Modal>
     );

@@ -517,7 +517,7 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
         board: 'Exam Board',
         syllabus: 'Syllabus',
         exam: 'Grade Exam',
-        exams: 'Grade Exams',
+        exams: 'Assessments',
         marks: 'Exam Result',
         homework: 'Practice Routine',
         tuitionFee: 'Class Fee',
@@ -545,7 +545,7 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
         board: 'Exam Board',
         syllabus: 'Syllabus',
         exam: 'Grade Exam',
-        exams: 'Grade Exams',
+        exams: 'Assessments',
         marks: 'Exam Result',
         homework: 'Practice Task',
         tuitionFee: 'Lesson Fee',
@@ -594,10 +594,12 @@ export function useLabels(): CategoryLabels {
 export function formatFeeDesignation(designation: string | null | undefined, category?: string, fallback?: string): string {
     const raw = (designation ?? '').trim();
     if (!raw) return fallback || 'Tuition Fee';
-    if (category === 'sports') {
-        return raw
-            .replace(/\bTuition\s+Fee\b/gi, 'Training Fee')
-            .replace(/\bTuition\b/gi, 'Training');
-    }
-    return raw;
+    // The academy's own fee word, as on invoices and receipts (lib/fee-documents docDesignation): a music academy's
+    // installment reads "… Lesson" everywhere, not "… Lesson" on the receipt and "… Tuition" on the Dues page (QA B-17)
+    const fee = (category && CATEGORY_LABELS[category as CategoryKey]?.tuitionFee) || 'Tuition Fee';
+    const word = fee.replace(/\s*fee$/i, '') || 'Tuition';
+    if (word.toLowerCase() === 'tuition') return raw;
+    return raw
+        .replace(/\bTuition\s+Fee\b/gi, fee)
+        .replace(/\bTuition\b/gi, word);
 }

@@ -7,12 +7,12 @@ import {
     Megaphone, Info, Calendar, CreditCard, GraduationCap,
     ClipboardList, ExternalLink, Clock, RefreshCw,
     Building2, BookOpen, Layers, IdCard, Package, FileCheck2, AlertCircle,
-    Trophy, Users, Shield, MapPin, Star, Dumbbell, Wallet, Banknote, UserCog, Medal
+    Trophy, Users, Shield, MapPin, Star, Dumbbell, Wallet, Banknote, UserCog, Medal, X
 } from 'lucide-react';
 import { MODULE_LABELS as SHARED_MODULE_LABELS, notificationTime, scopeForPath } from '@/lib/notification-scopes';
 import { useLabels } from '@/academy-categories/labels';
 import { api } from '@/lib/api';
-import { NOTIFICATIONS_EVENT, NOTIFICATIONS_READ_EVENT } from '@/lib/api';
+import { NOTIFICATIONS_EVENT, NOTIFICATIONS_READ_EVENT, NOTIFICATIONS_SYNC_EVENT } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
 export interface NotificationItem {
@@ -145,8 +145,12 @@ export default function NotificationCenter() {
     const [unreadCount, setUnreadCount] = useState(0);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [toastItem, setToastItem] = useState<NotificationItem | null>(null);
 
     const containerRef = useRef<HTMLDivElement>(null);
+    const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const isOpenRef = useRef(isOpen);
+    isOpenRef.current = isOpen;
     // Ids already seen, so newly arrived notifications can be announced to the open page (null = first load)
     const seenIds = useRef<Set<string> | null>(null);
     const seenScope = useRef<string | null>(null);
@@ -176,6 +180,15 @@ export default function NotificationCenter() {
             seenIds.current = new Set(items.map(i => i.notificationId));
             if (fresh.length > 0) {
                 window.dispatchEvent(new CustomEvent(NOTIFICATIONS_EVENT, { detail: { modules: [...new Set(fresh.map(i => i.module))] } }));
+                const freshUnread = fresh.filter(i => !i.isRead);
+                if (freshUnread.length > 0 && !isOpenRef.current) {
+                    setToastItem(freshUnread[0]);
+                    if (toastTimer.current) clearTimeout(toastTimer.current);
+                    toastTimer.current = setTimeout(() => {
+                        setToastItem(null);
+                        toastTimer.current = null;
+                    }, 3000);
+                }
             }
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Failed to load notifications');
@@ -200,11 +213,19 @@ export default function NotificationCenter() {
                 fetchNotifications(false);
             }
         };
+        const onSync = () => {
+            if (document.visibilityState === 'visible') {
+                fetchNotifications(false);
+            }
+        };
         window.addEventListener('focus', onFocus);
+        window.addEventListener(NOTIFICATIONS_SYNC_EVENT, onSync);
 
         return () => {
             clearInterval(interval);
             window.removeEventListener('focus', onFocus);
+            window.removeEventListener(NOTIFICATIONS_SYNC_EVENT, onSync);
+            if (toastTimer.current) clearTimeout(toastTimer.current);
         };
     }, [session?.user, fetchNotifications]);
 
@@ -777,6 +798,83 @@ export default function NotificationCenter() {
                             Close
                         </button>
                     </div>
+                </div>
+            )}
+
+            {/* Temporary 3-second toast when a new notification arrives */}
+            {toastItem && !isOpen && (
+                <div
+                    role="status"
+                    aria-live="polite"
+                    onClick={() => {
+                        setToastItem(null);
+                        if (toastTimer.current) { clearTimeout(toastTimer.current); toastTimer.current = null; }
+                        setIsOpen(true);
+                    }}
+                    style={{
+                        position: 'fixed',
+                        top: '72px',
+                        right: '20px',
+                        zIndex: 9999,
+                        width: '360px',
+                        maxWidth: 'calc(100vw - 32px)',
+                        background: '#FFFFFF',
+                        border: '1px solid #C7D2FE',
+                        borderLeft: '4px solid #6C63FF',
+                        borderRadius: '12px',
+                        boxShadow: '0 14px 32px -4px rgba(15, 23, 42, 0.16), 0 4px 10px -2px rgba(15, 23, 42, 0.06)',
+                        padding: '12px 14px',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '10px',
+                        cursor: 'pointer',
+                    }}
+                >
+                    <div
+                        style={{
+                            width: '32px',
+                            height: '32px',
+                            borderRadius: '8px',
+                            background: 'rgba(108, 99, 255, 0.1)',
+                            color: '#6C63FF',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <Bell size={16} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--cs-text-primary)', lineHeight: 1.3, marginBottom: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {toastItem.title}
+                        </div>
+                        <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                            {toastItem.message}
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        aria-label="Dismiss notification"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setToastItem(null);
+                            if (toastTimer.current) { clearTimeout(toastTimer.current); toastTimer.current = null; }
+                        }}
+                        style={{
+                            background: 'none',
+                            border: 'none',
+                            color: 'var(--cs-text-muted)',
+                            cursor: 'pointer',
+                            padding: '2px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <X size={14} />
+                    </button>
                 </div>
             )}
         </div>

@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useApi, formatDate, formatMoney } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
-import { useSession } from '@/lib/session';
+import { can, useSession } from '@/lib/session';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
 import { welcomeKitService } from './service';
@@ -69,6 +69,8 @@ export default function WelcomeKitsPage() {
     const L = useLabels();
     const { workspace, currency } = useWorkspace();
     const session = useSession();
+    // Issuing a kit writes to the learner's record: not for roles without learner write access, e.g. Finance (QA-A-19)
+    const canIssue = can(session, 'students.write');
 
     const branches = workspace?.branches ?? [];
     const { data: studentsRes } = useApi<{ students: ApiStudent[] }>('/students?limit=200');
@@ -510,10 +512,10 @@ export default function WelcomeKitsPage() {
             <Topbar
                 title="Welcome Kits"
                 subtitle={`Issue welcome kits to new ${L.studentsLower} and track pending items`}
-                action={{
+                action={canIssue ? {
                     label: 'Issue Kit',
                     onClick: () => setIssueTargetStudent(null),
-                }}
+                } : undefined}
             />
 
             <div className="page-body space-y-5">
@@ -677,9 +679,9 @@ export default function WelcomeKitsPage() {
                                                 <td className="text-xs text-slate-600">{st.branchName || 'Main Campus'}</td>
                                                 <td><span className="inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-600 border-slate-200">Not Assigned</span></td>
                                                 <td style={{ textAlign: 'right' }}>
-                                                    <button type="button" className="btn-primary text-xs" style={{ padding: '5px 12px' }} onClick={() => setIssueTargetStudent(st)}>
+                                                    {canIssue && <button type="button" className="btn-primary text-xs" style={{ padding: '5px 12px' }} onClick={() => setIssueTargetStudent(st)}>
                                                         Issue Kit
-                                                    </button>
+                                                    </button>}
                                                 </td>
                                             </tr>
                                         ))}

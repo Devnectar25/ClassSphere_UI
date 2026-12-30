@@ -224,7 +224,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                     { label: 'Tournaments', icon: 'Trophy', route: '/dashboard/tournaments', section: 'tournaments' },
                     { label: 'Attendance', icon: 'ClipboardList', route: '/dashboard/attendance', section: 'attendance' },
                     { label: 'Uniforms & Gear', icon: 'Package', route: '/dashboard/uniforms', section: 'uniforms' },
-                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates' },
+                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates', hidden: true },
                 ],
             },
             {
@@ -299,11 +299,11 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                 label: 'STUDIO',
                 items: [
                     { label: 'Performances & Shows', icon: 'Sparkles', route: '/dashboard/performances', section: 'performances' },
-                    { label: 'Video Assignments', icon: 'Video', route: '/dashboard/video-assignments', section: 'video-assignments' },
+                    { label: 'Performance Reviews', icon: 'Video', route: '/dashboard/video-assignments', section: 'video-assignments' },
                     { label: 'Grade Exams', icon: 'Award', route: '/dashboard/grade-exams', section: 'grade-exams' },
                     { label: 'Costumes', icon: 'Package', route: '/dashboard/costumes', section: 'costumes' },
                     { label: 'Attendance', icon: 'ClipboardList', route: '/dashboard/attendance', section: 'attendance' },
-                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates' },
+                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates', hidden: true },
                 ],
             },
             {
@@ -318,13 +318,13 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
         ],
         dashboard: {
             heroText: 'Annual Show rehearsals start Monday',
-            heroSub: 'Track stage participants, costume readiness, and pending video clips',
+            heroSub: 'Track stage participants, costume readiness, and pending performance reviews',
             heroStats: ['118 Active Students', '6 Batches Today'],
             chart1Title: 'Fee Collection Trend (6 Months)',
             chart2Title: 'Students by Dance Style',
             chart2Type: 'pie',
             list1Title: 'Upcoming Performances & Shows',
-            list2Title: 'Video Assignments Pending Review',
+            list2Title: 'Performance Reviews Pending',
         },
         programFields: [
             { name: 'style', label: 'Dance Style', type: 'select', options: ['Bharatanatyam', 'Kathak', 'Bollywood', 'Hip-Hop', 'Contemporary', 'Garba'], required: true },
@@ -382,7 +382,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                     { label: 'Recitals', icon: 'Sparkles', route: '/dashboard/recitals', section: 'recitals' },
                     { label: 'Instrument Rental', icon: 'Package', route: '/dashboard/instrument-rental', section: 'instrument-rental' },
                     { label: 'Attendance', icon: 'ClipboardList', route: '/dashboard/attendance', section: 'attendance' },
-                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates' },
+                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates', hidden: true },
                 ],
             },
             {
@@ -461,7 +461,7 @@ export const CATEGORIES: Record<CategoryKey, CategoryConfig> = {
                     { label: 'Exhibitions', icon: 'Sparkles', route: '/dashboard/exhibitions', section: 'exhibitions' },
                     { label: 'Material Kits', icon: 'Package', route: '/dashboard/material-kits', section: 'material-kits' },
                     { label: 'Attendance', icon: 'ClipboardList', route: '/dashboard/attendance', section: 'attendance' },
-                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates' },
+                    { label: 'Certificates', icon: 'FileCheck', route: '/dashboard/certificates', section: 'certificates', hidden: true },
                 ],
             },
             {

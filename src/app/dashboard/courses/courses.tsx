@@ -2796,7 +2796,7 @@ function SubjectFeeAllocator({
             <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                     className="cs-input"
-                    placeholder={`Type a ${L.subjectLower} and press Enter`}
+                    placeholder={`Type ${/^[aeiou]/i.test(L.subjectLower) ? 'an' : 'a'} ${L.subjectLower} and press Enter`} // "an instrument" (QA-A-11)
                     maxLength={SUBJECT_NAME_MAX}
                     value={input}
                     onChange={e => onInputChange(e.target.value)}
