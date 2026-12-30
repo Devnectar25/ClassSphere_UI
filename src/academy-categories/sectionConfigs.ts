@@ -425,8 +425,8 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                 createLabel: 'Add Performance',
             },
             videoAssignments: {
-                title: 'Video Assignments',
-                subtitle: 'Student choreography submissions with choreographer feedback & rating',
+                title: 'Performance Reviews',
+                subtitle: 'Student performance evaluations with choreographer feedback & rating',
                 columns: [
                     { key: 'student', label: 'Student' },
                     { key: 'assignment', label: 'Assignment' },
@@ -439,7 +439,7 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     label: 'Approve Review',
                     statusField: 'status',
                     nextStatus: 'Reviewed',
-                    toastMessage: name => `Video assignment reviewed for ${name}`,
+                    toastMessage: name => `Performance review recorded for ${name}`,
                 },
             },
             gradeExams: {

@@ -35,6 +35,7 @@ import {
 import DataTable from './components/DataTable';
 import EditGuardianModal from './components/EditGuardianModal';
 import GuardianPhotoField from './components/GuardianPhotoField';
+import { useAutoClose } from '@/lib/use-auto-close';
 import { RELATIONSHIPS, emailProblem, fieldErrorStyle, mobileProblem, nameProblem, passwordProblem } from './components/guardianValidation';
 
 
@@ -535,7 +536,8 @@ function GuardiansContent() {
 
                         {/* Action buttons on the right */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <button
+                            {/* Import adds parents: only for roles that may add them (QA-A-19) */}
+                            {canManage && <button
                                 type="button"
                                 className="btn-secondary"
                                 onClick={() => { setImportCsv(''); setImportError(null); setImporting(true); }}
@@ -552,7 +554,7 @@ function GuardiansContent() {
                                 }}
                             >
                                 <Upload size={14} /> Import
-                            </button>
+                            </button>}
                             {canManage && (
                                 <button
                                     type="button"
@@ -1196,6 +1198,8 @@ function InviteResultsDialog({ invites, onClose }: { invites: GuardianCredential
     const [status, setStatus] = useState<Record<string, 'sent' | string>>({});
     const [sending, setSending] = useState(false);
     const unsent = invites.filter(c => status[c.email] !== 'sent');
+    // Closes itself a few seconds after every parent was emailed (stays open if any email failed)
+    useAutoClose(!sending && invites.length > 0 && unsent.length === 0, onClose);
 
     const sendAll = async () => {
         setSending(true);
@@ -1254,6 +1258,8 @@ function CredentialsDialog({
     const academy = workspace?.organization.name ?? 'our academy';
     const [sending, setSending] = useState(false);
     const [sent, setSent] = useState(false);
+    // Once the email is sent the pop-up closes itself after a few seconds
+    useAutoClose(sent, onClose);
     const [sendError, setSendError] = useState<string | null>(null);
     const portalUrl = portalLoginUrl();
     const isReset = Boolean(credentials.reset && credentials.password);
@@ -1317,7 +1323,7 @@ function CredentialsDialog({
                 </div>
                 {sent && (
                     <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#065F46', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '8px 12px' }}>
-                        Email sent to {credentials.email}.
+                        Email sent to {credentials.email}. Closing…
                     </div>
                 )}
                 {sendError && (

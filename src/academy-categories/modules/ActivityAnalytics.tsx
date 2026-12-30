@@ -163,7 +163,9 @@ export default function ActivityAnalytics({ variant }: { variant: 'dashboard' | 
 }
 
 export function ActivityAnalyticsView({ variant, modules, data, error }: { variant: 'dashboard' | 'report' } & ReturnType<typeof useActivitySummary>) {
-    const { config, t } = useAcademyCategory();
+    const { config, t, category } = useAcademyCategory();
+    // Sports words only in a sports academy (QA BUG-C09: a music dashboard said "competing" and "podiums")
+    const sporty = category === 'sports' || category === 'karate';
     const money = useMoney();
     if (modules.size === 0) return null;
     if (error) {
@@ -187,7 +189,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
     if (has('matches')) stats.push({ label: 'Match Record', value: `${mt.won}W · ${mt.lost}L · ${mt.drawn}D`, note: mt.played > 0 ? `${mt.winRate}% win rate over ${plural(mt.played, 'match', 'matches')}` : 'No completed matches yet' });
     if (has('events')) {
         const label = modules.get('events')!.label;
-        stats.push({ label: `Upcoming ${label}`, value: String(ev.upcoming.length), note: ev.resultsDue > 0 ? `${ev.resultsDue} past event${ev.resultsDue === 1 ? '' : 's'} need results` : `${plural(ev.entries, 'entry', 'entries')} · ${ev.podiums} podium${ev.podiums === 1 ? '' : 's'}`, tone: ev.resultsDue > 0 ? 'amber' : undefined });
+        stats.push({ label: `Upcoming ${label}`, value: String(ev.upcoming.length), note: ev.resultsDue > 0 ? `${ev.resultsDue} past event${ev.resultsDue === 1 ? '' : 's'} need results` : `${plural(ev.entries, 'entry', 'entries')} · ${ev.podiums} ${sporty ? 'podium' : 'top award'}${ev.podiums === 1 ? '' : 's'}`, tone: ev.resultsDue > 0 ? 'amber' : undefined });
     }
     if (has('facilities')) stats.push({ label: 'Bookings This Month', value: String(fc.bookingsThisMonth), note: `${fc.hoursThisMonth} h · ${money(fc.revenueThisMonth)} · ${fc.bookingsToday} today` });
     if (has('assessments')) stats.push({ label: `${assessLabel} (90 days)`, value: as.averageScore === null ? '—' : `${as.averageScore}/10`, note: `${as.last30Days} in the last 30 days${as.passRate !== null ? ` · ${as.passRate}% pass` : ''}` });
@@ -360,7 +362,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
             <div>
                 <div className="section-title">{full ? `${config.label} Analytics` : 'Activity Overview'}</div>
                 <div className="section-subtitle">
-                    {full ? `Live figures from your ${[...modules.values()].map(m => m.label.toLowerCase()).join(', ')}` : `How your ${students} are training, competing and using the academy`}
+                    {full ? `Live figures from your ${[...modules.values()].map(m => m.label.toLowerCase()).join(', ')}` : sporty ? `How your ${students} are training, competing and using the academy` : `How your ${students} are learning, performing and using the academy`}
                 </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

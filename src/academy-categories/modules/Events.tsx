@@ -5,9 +5,11 @@ import { useSearchParams } from 'next/navigation';
 import { Plus, CalendarDays, MapPin, Users, Trophy, XCircle, Pencil, Search, Trash2 } from 'lucide-react';
 import Modal from '@/components/Modal';
 import Pagination from '@/components/Pagination';
+import SelectMenu from '@/components/SelectMenu';
 import { useApi, formatDate } from '@/lib/api';
 import { confirmDialog, promptDialog, successDialog } from '@/lib/dialogs';
 import { useAcademyCategory } from '../CategoryContext';
+import { useLabels } from '../labels';
 import {
     Empty, Field, FormError, LoadError, Loading, ModalActions, Pill, PrimaryButton, Tabs,
     BranchField, check, firstError, localDate, useCan, useDefaultBranch, useMoney, useStudentChecklist, useSubmit, type ListedStudent,
@@ -26,7 +28,7 @@ export interface EventRow {
     homeAway: 'home' | 'away' | 'neutral' | null; capacity: number | null; entryFee: number; registrationDeadline: string | null;
     status: 'scheduled' | 'completed' | 'cancelled'; ourScore: string | null; opponentScore: string | null;
     result: 'won' | 'lost' | 'draw' | null; notes: string | null; participants: Participant[];
-    branchId?: string | null; canEdit?: boolean;
+    branchId?: string | null; courseId?: string | null; courseTitle?: string | null; batchId?: string | null; batchName?: string | null; canEdit?: boolean;
     /** Tournament Management (migration 043): drafts are hidden from dashboards */
     isDraft?: boolean; code?: string | null;
     /** Belongs to a tournament of Tournament Management: changed only on its page */
@@ -35,6 +37,15 @@ export interface EventRow {
     fixtures?: Fixture[]; winner?: string | null; tournamentId?: string | null; tournamentTitle?: string | null;
 }
 export interface TeamOption { teamId: string; name: string; branchId?: string | null }
+
+/** Wording per kind of event (QA BUG-C08: recitals showed "Sport / discipline", "opponent" and medal suggestions) */
+const DISCIPLINE_LABEL: Partial<Record<EventKind, string>> = { recital: 'Instrument / discipline', performance: 'Dance style', exhibition: 'Medium / discipline', grading: 'Discipline' };
+const RESULT_OPTIONS: Partial<Record<EventKind, string[]>> = {
+    recital: ['Distinction', 'Merit', 'Pass', 'Commended', 'Participated'],
+    performance: ['Distinction', 'Merit', 'Pass', 'Commended', 'Participated'],
+    exhibition: ['Best in Show', 'Highly Commended', 'Commended', 'Participated'],
+};
+const SPORT_RESULTS = ['Gold', 'Silver', 'Bronze', 'Winner', 'Runner-up', 'Participated'];
 
 const NOUN: Record<EventKind, string> = {
     match: 'Match', tournament: 'Tournament', performance: 'Performance', recital: 'Recital', exhibition: 'Exhibition', grading: 'Grading',
@@ -171,7 +182,7 @@ export default function Events({
                             <input
                                 className="cs-input pl-8 text-xs w-full"
                                 style={{ height: '36px' }}
-                                placeholder={`Search ${plural}, venue, or opponent…`}
+                                placeholder={kind === 'match' || kind === 'tournament' ? `Search ${plural}, venue, or opponent…` : `Search ${plural} or venue…`}
                                 value={search}
                                 onChange={e => { setSearch(e.target.value); setPage(1); }}
                             />
@@ -203,6 +214,11 @@ export default function Events({
                             <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
                                     <div className="text-[15px] leading-snug font-extrabold text-slate-900 truncate">{ev.title}</div>
+                                    {kind !== 'match' && (ev.courseTitle || ev.batchName) && (
+                                        <div className="text-xs font-semibold text-indigo-600 truncate">
+                                            {[ev.courseTitle, ev.batchName].filter(Boolean).join(' · ')}
+                                        </div>
+                                    )}
                                     {kind === 'match' && (
                                         <div className="text-xs font-semibold text-slate-600">
                                             {ev.teamName ?? 'Team removed'} vs {ev.opponent}{ev.homeAway ? ` · ${ev.homeAway}` : ''}
@@ -354,6 +370,7 @@ function FixtureModal({ tournament, onClose, onSaved }: { tournament: EventRow; 
 function EventModal({ kind, event, teams, tournament, onClose, onSaved }: {
     kind: EventKind; event: EventRow | null; teams: TeamOption[]; tournament?: EventRow; onClose: () => void; onSaved: () => void;
 }) {
+    const L = useLabels();
     const noun = NOUN[kind];
     const submit = useSubmit();
     const defaultBranch = useDefaultBranch();
@@ -362,10 +379,20 @@ function EventModal({ kind, event, teams, tournament, onClose, onSaved }: {
         startTime: event?.startTime?.slice(0, 5) ?? '', venue: event?.venue ?? tournament?.venue ?? '', teamId: event?.teamId ?? '', opponent: event?.opponent ?? '',
         homeAway: event?.homeAway ?? 'home', capacity: event?.capacity ? String(event.capacity) : '', entryFee: event && Number(event.entryFee) ? String(event.entryFee) : '',
         registrationDeadline: event?.registrationDeadline ?? '', notes: event?.notes ?? '',
-        branchId: event ? (event.branchId ?? '') : defaultBranch, tournamentId: event?.tournamentId ?? tournament?.eventId ?? '',
+        branchId: event ? (event.branchId ?? '') : defaultBranch,
+        courseId: event?.courseId ?? '',
+        batchId: event?.batchId ?? '',
+        tournamentId: event?.tournamentId ?? tournament?.eventId ?? '',
     });
     // A match of a branch's team belongs to that branch; only an academy-wide team leaves the choice open
     const teamBranch = kind === 'match' ? teams.find(t => t.teamId === f.teamId)?.branchId ?? null : null;
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; branchId?: string | null }>>(kind !== 'match' ? '/courses' : null);
+    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; branchId?: string | null }>>(kind !== 'match' ? '/batches?branchId=all' : null);
+    const availableCourses = (courses ?? []).filter(c => !f.branchId || !c.branchId || c.branchId === f.branchId);
+    const availableBatches = (batches ?? []).filter(b =>
+        (!f.branchId || !b.branchId || b.branchId === f.branchId)
+        && (!f.courseId || b.courseId === f.courseId)
+    );
     // Upcoming tournaments this match can be a fixture of (offered once the database supports it)
     const { data: cups } = useApi<EventRow[]>(kind === 'match' ? '/events?kind=tournament' : null);
     const cupOptions = (cups ?? []).filter(c => c.fixtures && (c.status === 'scheduled' || c.eventId === event?.tournamentId) && (!teamBranch || !c.branchId || c.branchId === teamBranch));
@@ -388,9 +415,14 @@ function EventModal({ kind, event, teams, tournament, onClose, onSaved }: {
             kind === 'match' || !event || !f.capacity || Number(f.capacity) >= event.participants.length ? '' : `${event.participants.length} are already entered; capacity cannot be lower.`,
         );
         if (err) { submit.setError(err); return; }
-        const { tournamentId, ...fields } = f;
+        const { tournamentId, courseId, batchId, ...fields } = f;
         const body = {
-            kind, ...fields, branchId: teamBranch || f.branchId || null, ...(kind === 'match' && cups?.some(c => c.fixtures) ? { tournamentId: tournamentId || null } : {}), ...(event ? { eventId: event.eventId } : {}), teamId: kind === 'match' ? f.teamId : null, opponent: kind === 'match' ? f.opponent : null,
+            kind, ...fields, branchId: teamBranch || f.branchId || null,
+            ...(kind !== 'match' ? { courseId: courseId || null, batchId: batchId || null } : {}),
+            ...(kind === 'match' && cups?.some(c => c.fixtures) ? { tournamentId: tournamentId || null } : {}),
+            ...(event ? { eventId: event.eventId } : {}),
+            teamId: kind === 'match' ? f.teamId : null,
+            opponent: kind === 'match' ? f.opponent : null,
             homeAway: kind === 'match' ? f.homeAway : null,
         };
         if (await submit.run('/events', event ? 'PUT' : 'POST', body)) {
@@ -448,12 +480,45 @@ function EventModal({ kind, event, teams, tournament, onClose, onSaved }: {
                 {(event?.fixtures ?? []).some(x => x.status === 'scheduled') && (
                     <p className="text-[11px] text-slate-500">If you move the tournament, upcoming matches that no longer fit its dates move by the same number of days.</p>
                 )}
+                {!teamBranch && <BranchField value={f.branchId} onChange={branchId => setF(v => {
+                    const nextCourses = (courses ?? []).filter(c => !branchId || !c.branchId || c.branchId === branchId);
+                    const keepCourse = !v.courseId || nextCourses.some(c => c.courseId === v.courseId);
+                    const nextCourseId = keepCourse ? v.courseId : '';
+                    const nextBatches = (batches ?? []).filter(b => (!branchId || !b.branchId || b.branchId === branchId) && (!nextCourseId || b.courseId === nextCourseId));
+                    const keepBatch = !v.batchId || nextBatches.some(b => b.batchId === v.batchId);
+                    return { ...v, branchId, courseId: nextCourseId, batchId: keepBatch ? v.batchId : '' };
+                })} hint={kind === 'match' ? 'A match is saved under its team\'s branch.' : undefined} />}
+                {kind !== 'match' && (
+                    <div className="grid grid-cols-2 gap-3">
+                        <Field label={`${L.course} (Optional)`}>
+                            <SelectMenu
+                                label={L.course}
+                                placeholder={`All ${L.courses}`}
+                                value={f.courseId}
+                                options={availableCourses.map(c => ({ value: c.courseId, label: c.title }))}
+                                onChange={courseId => setF(v => {
+                                    const nextBatches = (batches ?? []).filter(b => (!v.branchId || !b.branchId || b.branchId === v.branchId) && (!courseId || b.courseId === courseId));
+                                    const keepBatch = !v.batchId || nextBatches.some(b => b.batchId === v.batchId);
+                                    return { ...v, courseId, batchId: keepBatch ? v.batchId : '' };
+                                })}
+                            />
+                        </Field>
+                        <Field label={`${L.batch} (Optional)`}>
+                            <SelectMenu
+                                label={L.batch}
+                                placeholder={`All ${L.batches}`}
+                                value={f.batchId}
+                                options={availableBatches.map(b => ({ value: b.batchId, label: b.name }))}
+                                onChange={batchId => setF(v => ({ ...v, batchId }))}
+                            />
+                        </Field>
+                    </div>
+                )}
                 <div className="grid grid-cols-2 gap-3">
-                    {!teamBranch && <BranchField value={f.branchId} onChange={branchId => setF(v => ({ ...v, branchId }))} hint={kind === 'match' ? 'A match is saved under its team\'s branch.' : undefined} />}
                     <Field label="Venue">
                         <input className="cs-input" maxLength={160} value={f.venue} onChange={set('venue')} />
                     </Field>
-                    <Field label="Sport / discipline">
+                    <Field label={DISCIPLINE_LABEL[kind] ?? 'Sport / discipline'}>
                         <input className="cs-input" maxLength={80} value={f.discipline} onChange={set('discipline')} />
                     </Field>
                 </div>
@@ -462,7 +527,7 @@ function EventModal({ kind, event, teams, tournament, onClose, onSaved }: {
                         <Field label="Places">
                             <input className="cs-input" inputMode="numeric" placeholder="No limit" value={f.capacity} onChange={e => setF(v => ({ ...v, capacity: e.target.value.replace(/\D/g, '') }))} />
                         </Field>
-                        <Field label="Entry fee (₹)">
+                        <Field label="Entry fee (₹)" hint="Invoiced to each entrant">
                             <input className="cs-input" inputMode="decimal" placeholder="0" value={f.entryFee} onChange={e => setF(v => ({ ...v, entryFee: e.target.value.replace(/[^\d.]/g, '') }))} />
                         </Field>
                         <Field label="Entries close">
@@ -684,12 +749,12 @@ function ResultModal({ event, onClose, onSaved }: { event: EventRow; onClose: ()
                         {event.participants.map(p => (
                             <div key={p.studentId} className="flex items-center gap-3">
                                 <div className="flex-1 text-xs font-bold text-slate-900">{p.name}{p.entryCategory ? ` · ${p.entryCategory}` : ''}</div>
-                                <input className="cs-input text-xs w-44" maxLength={40} list="result-options" placeholder="e.g. Gold, 4th" value={results[p.studentId]}
+                                <input className="cs-input text-xs w-44" maxLength={40} list="result-options" placeholder={`e.g. ${(RESULT_OPTIONS[event.kind] ?? SPORT_RESULTS)[0]}`} value={results[p.studentId]}
                                     onChange={e => setResults(r => ({ ...r, [p.studentId]: e.target.value }))} />
                             </div>
                         ))}
                         <datalist id="result-options">
-                            {['Gold', 'Silver', 'Bronze', 'Winner', 'Runner-up', 'Participated'].map(o => <option key={o} value={o} />)}
+                            {(RESULT_OPTIONS[event.kind] ?? SPORT_RESULTS).map(o => <option key={o} value={o} />)}
                         </datalist>
                     </div>
                 )}

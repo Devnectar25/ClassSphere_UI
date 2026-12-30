@@ -22,6 +22,7 @@ import IssueWelcomeKitModal, { type IssueKitStudentOption } from '@/features/wel
 import StudentWelcomeKitTab, { type StudentWelcomeKitInfo } from '@/features/welcome-kit/StudentWelcomeKitTab';
 import { welcomeKitService } from '@/features/welcome-kit/service';
 import type { KitTemplate } from '@/features/welcome-kit/types';
+import { useAutoClose } from '@/lib/use-auto-close';
 
 interface Student {
     studentId: string;
@@ -1779,8 +1780,9 @@ export default function StudentsPage() {
                     phone: formattedPhone,
                     batchId: editForm.batchId || undefined,
                     branchId: editForm.branchId || undefined,
-                    feeStatus: editFeeLocked ? undefined : editForm.feeStatus,
-                    feeAmount: editFeeLocked ? undefined : editForm.feeAmount || undefined,
+                    // Fees are changed by roles that may record payments (QA-A-01)
+                    feeStatus: editFeeLocked || !canFinance ? undefined : editForm.feeStatus,
+                    feeAmount: editFeeLocked || !canFinance ? undefined : editForm.feeAmount || undefined,
                 }),
             });
             setEditingStudent(null);
@@ -3725,6 +3727,7 @@ export default function StudentsPage() {
                                         <label className="cs-label">{L.course} Fee (₹)</label>
                                         <input
                                             className="cs-input"
+                                            disabled={!canFinance} // the course's own fee unless the role may set fees (QA-A-01)
                                             type="number"
                                             min="0"
                                             value={feePlanForm.courseFee}
@@ -3746,6 +3749,7 @@ export default function StudentsPage() {
                                             min="0"
                                             max={feePlanForm.courseFee}
                                             placeholder="0"
+                                            disabled={!canFinance}
                                             value={feePlanForm.discountAmount || ''}
                                             style={feePlanForm.discountAmount > feePlanForm.courseFee ? { borderColor: '#EF4444', background: '#FEF2F2' } : undefined}
                                             onChange={e => {
@@ -4041,8 +4045,8 @@ export default function StudentsPage() {
                                     </div>
                                 )}
 
-                                {/* Initial Payment Collection (Optional) */}
-                                <div style={{ padding: '12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                {/* Initial Payment Collection (Optional): only roles that may record payments (QA-A-01) */}
+                                {canFinance && <div style={{ padding: '12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                     <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
                                         <input
                                             type="checkbox"
@@ -4101,7 +4105,7 @@ export default function StudentsPage() {
                                             </div>
                                         </div>
                                     )}
-                                </div>
+                                </div>}
 
                                 {formError && (
                                     <div style={{
@@ -4583,7 +4587,7 @@ export default function StudentsPage() {
                                                 onChange={e => setAddCourseForm(f => ({ ...f, feeStatus: e.target.value }))}
                                             >
                                                 <option value="pending">Generate Pending Invoice (Default)</option>
-                                                <option value="paid">Mark as Paid (Generate Receipt)</option>
+                                                {canFinance && <option value="paid">Mark as Paid (Generate Receipt)</option>}
                                                 <option value="none">No Initial Invoice / Waived</option>
                                             </select>
                                         </div>
@@ -5949,7 +5953,7 @@ export default function StudentsPage() {
                                     <label className="cs-label">Fee Status</label>
                                     <select
                                         className="cs-input"
-                                        disabled={editFeeLocked}
+                                        disabled={editFeeLocked || !canFinance}
                                         value={editForm.feeStatus}
                                         onChange={e => {
                                             const status = e.target.value;
@@ -5975,7 +5979,7 @@ export default function StudentsPage() {
                                         min="0"
                                         step="1"
                                         placeholder={editForm.feeStatus === 'none' ? '—' : 'e.g. 5000'}
-                                        disabled={editFeeLocked || editForm.feeStatus === 'none'}
+                                        disabled={editFeeLocked || !canFinance || editForm.feeStatus === 'none'}
                                         value={editForm.feeAmount}
                                         onChange={e => setEditForm({ ...editForm, feeAmount: e.target.value })}
                                         style={{
@@ -5989,6 +5993,11 @@ export default function StudentsPage() {
                             {editFeeLocked && (
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
                                     This student has an installment schedule or recorded payments. Manage the fees under Fees &amp; Plans.
+                                </div>
+                            )}
+                            {!editFeeLocked && !canFinance && (
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
+                                    Fees and payments are recorded by Finance or an administrator.
                                 </div>
                             )}
 
@@ -6110,6 +6119,8 @@ function CredentialsDialog({
     const [sendingEmail, setSendingEmail] = useState(false);
     const [emailSent, setEmailSent] = useState(false);
     const [emailError, setEmailError] = useState<string | null>(null);
+    // Once the email is sent the pop-up closes itself after a few seconds
+    useAutoClose(emailSent, onClose);
     const { workspace } = useWorkspace();
     const academy = workspace?.organization.name ?? 'our academy';
     const portalUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
@@ -6190,7 +6201,7 @@ function CredentialsDialog({
                 </div>
                 {emailSent && (
                     <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#065F46', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '8px 12px' }}>
-                        Email sent directly to {credentials.email}.
+                        Email sent directly to {credentials.email}. Closing…
                     </div>
                 )}
                 {emailError && (

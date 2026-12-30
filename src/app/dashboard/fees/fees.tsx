@@ -857,7 +857,8 @@ export default function FeesPage() {
                     {([
                         { key: 'overdue', label: 'Overdue', icon: <AlertCircle size={14} color="#EF4444" />, count: overdueData?.items?.length ?? 0 },
                         { key: 'collection', label: 'Collect Payment', icon: <DollarSign size={14} /> },
-                        // { key: 'plans', label: 'Fee Setup', icon: <Layers size={14} /> },
+                        // Fee heads, plan templates and discounts/scholarships can be set up from the panel again (QA B-06)
+                        { key: 'plans', label: 'Fee Setup', icon: <Layers size={14} /> },
                         { key: 'transfers', label: `${L.course} Changes`, icon: <ArrowRight size={14} /> },
                     ] as const).map(t => (
                         <button
@@ -1318,7 +1319,7 @@ export default function FeesPage() {
                                                         <td style={{ whiteSpace: 'nowrap', color: '#475569' }}>{formatDate(p.paidAt)}</td>
                                                         <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{p.receiptNumber}</td>
                                                         <td>
-                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{p.designation}</div>
+                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{formatFeeDesignation(p.designation, category)}</div>
                                                             <div style={{ fontSize: '11px', color: '#64748B' }}>{p.courseTitle} {p.invoiceNumber ? `• ${p.invoiceNumber}` : ''}</div>
                                                         </td>
                                                         <td><span className="badge badge-secondary">{p.paymentMethod || 'Cash'}</span></td>
@@ -2099,7 +2100,7 @@ export default function FeesPage() {
                                                         ) : (
                                                             overdueList.map(inv => {
                                                                 const hasLateFee = Number(inv.late_fee_amount || 0) > 0;
-                                                                const cleanDesignation = inv.designation ? inv.designation.replace(/\s*\(undefined\)/gi, '') : '';
+                                                                const cleanDesignation = inv.designation ? formatFeeDesignation(inv.designation.replace(/\s*\(undefined\)/gi, ''), category) : '';
                                                                 return (
                                                                     <tr key={inv.invoice_id}>
                                                                         <td style={{ padding: '10px 8px 10px 14px', verticalAlign: 'middle', textAlign: 'left' }}>

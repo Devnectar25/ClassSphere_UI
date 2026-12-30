@@ -10,7 +10,7 @@ import { rules, useFormValidation, invalidStyle, type Validator } from '@/lib/va
 import {
     Mail, Phone, Shield, Users, ShieldCheck, CheckCircle2, Eye, Lock,
     MapPin, Plus, Trash2, RotateCcw, Search, Sliders, X, ChevronLeft, ChevronRight,
-    UserCheck, UserX, Loader2, RefreshCw, Copy, Check, KeyRound, Send
+    UserCheck, UserX, Loader2, RefreshCw, Copy, Check, KeyRound, Send, Pencil, EyeOff, Circle
 } from 'lucide-react';
 import { api, useApi, formatDate, initials } from '@/lib/api';
 import { can, ROLE_LABELS, useSession } from '@/lib/session';
@@ -20,6 +20,7 @@ import AssignBatchesModal from '@/components/AssignBatchesModal';
 import PhotoUploadField from '@/components/PhotoUploadField';
 import SalaryAllocationFields, { emptySalary, salaryError, salaryPayload, type SalaryDraft } from '@/components/SalaryAllocationFields';
 import { useLabels } from '@/academy-categories/labels';
+import { useAutoClose } from '@/lib/use-auto-close';
 
 interface StaffMember {
     /** A photo (image data URL), when one was uploaded */
@@ -699,11 +700,17 @@ export default function StaffPage() {
     const [message, setMessage] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [togglingId, setTogglingId] = useState<string | null>(null);
-    const [resettingId, setResettingId] = useState<string | null>(null);
     const [accessOf, setAccessOf] = useState<StaffMember | null>(null);
     // "Assign Batches" for an instructor, separate from creating the instructor
     const [assignBatchesOf, setAssignBatchesOf] = useState<StaffMember | null>(null);
-    const [staffCredentials, setStaffCredentials] = useState<{ fullName: string; email: string; role: string; password: string } | null>(null);
+    const [emailOf, setEmailOf] = useState<StaffMember | null>(null);
+    const [resetOf, setResetOf] = useState<StaffMember | null>(null);
+    const resettingId = resetOf?.membershipId ?? null;
+    const [staffCredentials, setStaffCredentials] = useState<{ membershipId?: string; fullName: string; email: string; role: string; password: string; reset?: boolean } | null>(null);
+    // Emailing the sign-in details through the server's SMTP settings: idle, sending, sent, or the error to show
+    const [credMail, setCredMail] = useState<{ state: 'idle' | 'sending' | 'sent' } | { state: 'error'; message: string }>({ state: 'idle' });
+    // Once the email is sent the credentials pop-up closes itself after a few seconds
+    useAutoClose(Boolean(staffCredentials) && credMail.state === 'sent', () => setStaffCredentials(null));
     const [copiedCreds, setCopiedCreds] = useState(false);
     const canManage = can(session, 'staff.write');
 
@@ -911,12 +918,14 @@ export default function StaffPage() {
             });
             const assignedPassword = created?.temporaryPassword || form.password;
             setStaffCredentials({
+                membershipId: created?.membershipId,
                 fullName: form.fullName,
                 email: form.email,
                 role: form.role,
                 password: assignedPassword,
             });
             setCopiedCreds(false);
+            setCredMail({ state: 'idle' });
             setAdding(false);
             setForm(emptyUser);
             setSalary(emptySalary());
@@ -930,27 +939,8 @@ export default function StaffPage() {
         }
     };
 
-    const resetStaffPassword = async (member: StaffMember) => {
-        setResettingId(member.membershipId);
-        try {
-            const res = await api<{ temporaryPassword: string; email: string; role: string; fullName: string }>('/staff', {
-                method: 'PUT',
-                body: JSON.stringify({ action: 'reset_password', membershipId: member.membershipId }),
-            });
-            setStaffCredentials({
-                fullName: res.fullName || member.fullName,
-                email: res.email || member.email,
-                role: res.role || member.role,
-                password: res.temporaryPassword,
-            });
-            setCopiedCreds(false);
-        } catch (err) {
-            setToastMessage({ text: (err as Error).message, type: 'danger' });
-            setTimeout(() => setToastMessage(null), 4000);
-        } finally {
-            setResettingId(null);
-        }
-    };
+    // Opens the Reset password window (generate a password, or type one)
+    const resetStaffPassword = (member: StaffMember) => setResetOf(member);
 
     const toggleActive = async (member: StaffMember) => {
         const nextState = !member.isActive;
@@ -1105,8 +1095,7 @@ export default function StaffPage() {
                                     <thead>
                                         <tr>
                                             <th>User</th>
-                                            <th>Role</th>
-                                            <th>Branch</th>
+                                            <th>Role &amp; branch</th>
                                             <th>{L.batches}</th>
                                             <th>Status</th>
                                             {canManage && <th>Access</th>}
@@ -1115,7 +1104,7 @@ export default function StaffPage() {
                                     <tbody>
                                         {paginatedStaff.length === 0 ? (
                                             <tr>
-                                                <td colSpan={canManage ? 6 : 5} style={{ textAlign: 'center', padding: '40px', color: 'var(--cs-text-muted)' }}>
+                                                <td colSpan={canManage ? 5 : 4} style={{ textAlign: 'center', padding: '40px', color: 'var(--cs-text-muted)' }}>
                                                     No user accounts found. Click &quot;+ Add User&quot; above to create one.
                                                 </td>
                                             </tr>
@@ -1133,13 +1122,23 @@ export default function StaffPage() {
                                                             <div>
                                                                 <div className="cell-nowrap" style={{ fontWeight: 600, fontSize: '13px' }}>{s.fullName}</div>
                                                                 {s.title && <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>{s.title}</div>}
-                                                                <div className="cell-nowrap" style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '2px' }}><Mail size={10} style={{ marginRight: 4 }} />{s.email}</div>
+                                                                <div className="cell-nowrap" style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '2px', display: 'flex', alignItems: 'center' }}>
+                                                                    <Mail size={10} style={{ marginRight: 4 }} />{s.email}
+                                                                    {canManage && s.email !== session?.user.email && (
+                                                                        <button type="button" onClick={() => setEmailOf(s)} title="Change sign-in email" aria-label={`Change sign-in email of ${s.fullName}`}
+                                                                            style={{ marginLeft: 6, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, borderRadius: 6, border: '1px solid var(--cs-border)', background: '#fff', color: 'var(--cs-primary)', cursor: 'pointer' }}>
+                                                                            <Pencil size={10} />
+                                                                        </button>
+                                                                    )}
+                                                                </div>
                                                                 {s.phone && <div className="cell-nowrap" style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}><Phone size={10} style={{ marginRight: 4 }} />{s.phone}</div>}
                                                             </div>
                                                         </div>
                                                     </td>
-                                                    <td><span className={`badge ${roleColors[s.role] ?? 'badge-secondary'}`}><Shield size={10} /> {roleLabel(s.role)}</span></td>
-                                                    <td style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>{s.branchName ?? 'All Branches'}</td>
+                                                    <td>
+                                                        <span className={`badge ${roleColors[s.role] ?? 'badge-secondary'}`}><Shield size={10} /> {roleLabel(s.role)}</span>
+                                                        <div className="cell-nowrap" style={{ fontSize: '12px', color: 'var(--cs-text-secondary)', marginTop: '5px', display: 'flex', alignItems: 'center', gap: '4px' }}><MapPin size={11} />{s.branchName ?? 'All Branches'}</div>
+                                                    </td>
                                                     <td>
                                                         {s.role !== 'Staff' && s.role !== 'Instructor' ? <BadgeList value={s.batches} className="badge-secondary" /> : (() => {
                                                             const batchItems = s.batches ? s.batches.split(', ').map(b => b.trim()).filter(Boolean) : [];
@@ -1153,7 +1152,7 @@ export default function StaffPage() {
                                                                         ? (s.role === 'Instructor'
                                                                             ? <span className="badge badge-warning" title={`No ${L.batchesLower} assigned yet`}>No {L.batchesLower} yet</span>
                                                                             : <span className={`badge ${s.branchName ? 'badge-warning' : 'badge-secondary'}`}>{s.branchName ? 'None assigned' : `All ${L.coursesLower}`}</span>)
-                                                                        : items.slice(0, 4).map(item => <span key={item} className="badge badge-secondary" title={item}>{item}</span>)}
+                                                                        : items.slice(0, 4).map(item => <span key={item} className="badge badge-secondary" title={item} style={{ whiteSpace: 'normal', maxWidth: '230px', textAlign: 'left', lineHeight: 1.35, borderRadius: '8px', padding: '4px 10px' }}>{item}</span>)}
                                                                     {items.length > 4 && <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }} title={items.slice(4).join(', ')}>+ {items.length - 4} more</span>}
                                                                     {s.role === 'Instructor' && (
                                                                         <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>
@@ -1192,17 +1191,17 @@ export default function StaffPage() {
                                                                     <Shield size={11} /> You
                                                                 </span>
                                                             ) : (
-                                                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                                                <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch', gap: '6px', minWidth: '138px' }}>
                                                                     <button
                                                                         type="button"
                                                                         className="btn-secondary"
                                                                         onClick={() => resetStaffPassword(s)}
                                                                         disabled={resettingId === s.membershipId}
-                                                                        title={`Generate a new ${ROLE_LABELS[s.role] ?? s.role} sign-in password`}
-                                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: 600, padding: '6px 10px', borderRadius: '8px', height: 'auto' }}
+                                                                        title={`Create a new sign-in password for ${s.fullName}`}
+                                                                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', fontSize: '12px', fontWeight: 600, padding: '6px 10px', borderRadius: '8px', height: 'auto' }}
                                                                     >
                                                                         {resettingId === s.membershipId ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <KeyRound size={13} />}
-                                                                        <span>Password</span>
+                                                                        <span>Reset password</span>
                                                                     </button>
                                                                     <button
                                                                         type="button"
@@ -1975,15 +1974,46 @@ export default function StaffPage() {
                 </Modal>
             )}
 
+            {resetOf && (
+                <ResetPasswordModal member={resetOf} onClose={() => setResetOf(null)}
+                    onDone={res => {
+                        setResetOf(null);
+                        setStaffCredentials({ membershipId: resetOf.membershipId, fullName: res.fullName || resetOf.fullName, email: res.email || resetOf.email, role: res.role || resetOf.role, password: res.temporaryPassword, reset: true });
+                        setCopiedCreds(false);
+                        setCredMail({ state: 'idle' });
+                    }} />
+            )}
+            {emailOf && (
+                <ChangeEmailModal member={emailOf} onClose={() => setEmailOf(null)}
+                    onSaved={email => {
+                        setEmailOf(null);
+                        void reload();
+                        setToastMessage({ text: `Sign-in email changed to ${email}.`, type: 'success' });
+                        setTimeout(() => setToastMessage(null), 4000);
+                    }} />
+            )}
             {staffCredentials && (() => {
                 const loginUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
                 const roleName = ROLE_LABELS[staffCredentials.role] ?? staffCredentials.role;
-                const copyText = `Hi ${staffCredentials.fullName},\n\nYour ${roleName} account is ready.\n\nSign in page: ${loginUrl}\nEmail: ${staffCredentials.email}\nPassword: ${staffCredentials.password}`;
+                const emailCredentials = async () => {
+                    if (!staffCredentials.membershipId) return;
+                    setCredMail({ state: 'sending' });
+                    try {
+                        await api('/staff/send-credentials', {
+                            method: 'POST',
+                            body: JSON.stringify({ membershipId: staffCredentials.membershipId, password: staffCredentials.password, reset: Boolean(staffCredentials.reset), loginUrl, roleName }),
+                        });
+                        setCredMail({ state: 'sent' });
+                    } catch (err) {
+                        setCredMail({ state: 'error', message: (err as Error).message || 'The email could not be sent.' });
+                    }
+                };
+                const copyText = `Hi ${staffCredentials.fullName},\n\n${staffCredentials.reset ? `Your ${roleName} password has been reset. Please sign in with this new password and change it.` : `Your ${roleName} account is ready.`}\n\nSign in page: ${loginUrl}\nEmail: ${staffCredentials.email}\nPassword: ${staffCredentials.password}`;
                 return (
-                    <Modal title="Sign-In Credentials" onClose={() => setStaffCredentials(null)} maxWidth="480px">
+                    <Modal title={staffCredentials.reset ? 'Password reset' : 'Sign-In Credentials'} onClose={() => setStaffCredentials(null)} maxWidth="480px">
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                             <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
-                                Share these sign-in details with <strong>{staffCredentials.fullName}</strong> ({roleName}).
+                                {staffCredentials.reset ? <>The old password no longer works. Share this new password with <strong>{staffCredentials.fullName}</strong> ({roleName}).</> : <>Share these sign-in details with <strong>{staffCredentials.fullName}</strong> ({roleName}).</>}
                             </div>
                             <div style={{
                                 background: 'var(--cs-surface-2)',
@@ -2005,6 +2035,16 @@ export default function StaffPage() {
                                 <span style={{ color: 'var(--cs-text-muted)' }}>Password</span>
                                 <code style={{ fontWeight: 700, fontSize: '14px', color: 'var(--cs-primary)' }}>{staffCredentials.password}</code>
                             </div>
+                            {credMail.state === 'sent' && (
+                                <div role="status" style={{ fontSize: '12px', color: '#047857', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '8px 10px' }}>
+                                    Email sent to {staffCredentials.email}. Closing…
+                                </div>
+                            )}
+                            {credMail.state === 'error' && (
+                                <div role="alert" style={{ fontSize: '12px', color: '#991B1B', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '8px 10px' }}>
+                                    {credMail.message}
+                                </div>
+                            )}
                             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
                                 <button
                                     type="button"
@@ -2021,18 +2061,164 @@ export default function StaffPage() {
                                     {copiedCreds ? <Check size={14} color="#10B981" /> : <Copy size={14} />}
                                     {copiedCreds ? 'Copied' : 'Copy credentials'}
                                 </button>
-                                <a
+                                <button
+                                    type="button"
                                     className="btn-primary"
-                                    href={`mailto:${staffCredentials.email}?subject=${encodeURIComponent(`Your ${roleName} sign-in credentials`)}&body=${encodeURIComponent(copyText)}`}
-                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textDecoration: 'none' }}
+                                    onClick={emailCredentials}
+                                    disabled={!staffCredentials.membershipId || credMail.state === 'sending' || credMail.state === 'sent'}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                 >
-                                    <Send size={14} /> Email to user
-                                </a>
+                                    {credMail.state === 'sending' ? <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <Send size={14} />}
+                                    {credMail.state === 'sending' ? 'Sending…' : credMail.state === 'sent' ? 'Email sent' : 'Email to user'}
+                                </button>
                             </div>
                         </div>
                     </Modal>
                 );
             })()}
         </>
+    );
+}
+
+/** Changes a staff member's sign-in email (their password stays the same; Forgot password codes then go to the new address). */
+function ChangeEmailModal({ member, onClose, onSaved }: { member: StaffMember; onClose: () => void; onSaved: (email: string) => void }) {
+    const [email, setEmail] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const next = email.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(next)) { setError('Enter a valid email address.'); return; }
+        if (next === member.email.toLowerCase()) { setError('This is already their sign-in email.'); return; }
+        setBusy(true); setError(null);
+        try {
+            await api('/staff', { method: 'PUT', body: JSON.stringify({ action: 'update_email', membershipId: member.membershipId, email: next }) });
+            onSaved(next);
+        } catch (err) {
+            setError((err as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    };
+    return (
+        <Modal title="Change sign-in email" onClose={onClose} maxWidth="480px">
+            <form onSubmit={submit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
+                    <strong>{member.fullName}</strong> will sign in with the new email. Their password stays the same, and <em>Forgot password</em> codes go to the new address.
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: '6px 12px', fontSize: '13px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '12px 14px' }}>
+                    <span style={{ color: 'var(--cs-text-muted)' }}>Current email</span><span style={{ fontWeight: 600, wordBreak: 'break-all' }}>{member.email}</span>
+                </div>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
+                    <span>New email <span style={{ color: '#DC2626' }}>*</span></span>
+                    <input className="cs-input" type="email" autoFocus autoComplete="off" maxLength={254} value={email} placeholder="name@example.com"
+                        onChange={e => { setEmail(e.target.value); setError(null); }} style={error ? { borderColor: '#FCA5A5' } : undefined} />
+                    {error && <span style={{ fontSize: '12px', fontWeight: 600, color: '#DC2626' }}>{error}</span>}
+                </label>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid var(--cs-border)', paddingTop: '12px' }}>
+                    <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+                    <button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Change email'}</button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+const PASSWORD_RULES: Array<{ label: string; test: (p: string) => boolean }> = [
+    { label: '8 to 64 characters', test: p => p.length >= 8 && p.length <= 64 },
+    { label: 'An uppercase and a lowercase letter', test: p => /[A-Z]/.test(p) && /[a-z]/.test(p) },
+    { label: 'A number', test: p => /[0-9]/.test(p) },
+    { label: 'A special character (e.g. @ # !)', test: p => /[^a-zA-Z0-9\s]/.test(p) },
+    { label: 'No spaces', test: p => p.length > 0 && !/\s/.test(p) },
+];
+
+/** Reset a staff member's password: generate a strong one, or type the new password. The old one stops working at once. */
+function ResetPasswordModal({ member, onClose, onDone }: {
+    member: StaffMember; onClose: () => void; onDone: (res: { temporaryPassword: string; email: string; role: string; fullName: string }) => void;
+}) {
+    const [mode, setMode] = useState<'generate' | 'set'>('generate');
+    const [password, setPassword] = useState('');
+    const [confirm, setConfirm] = useState('');
+    const [show, setShow] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+    const roleName = ROLE_LABELS[member.role] ?? member.role;
+    const allOk = PASSWORD_RULES.every(r => r.test(password));
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (mode === 'set') {
+            if (!allOk) { setError('The password does not meet all the rules below.'); return; }
+            if (password !== confirm) { setError('The two passwords do not match.'); return; }
+        }
+        setBusy(true); setError(null);
+        try {
+            const res = await api<{ temporaryPassword: string; email: string; role: string; fullName: string }>('/staff', {
+                method: 'PUT', body: JSON.stringify({ action: 'reset_password', membershipId: member.membershipId, ...(mode === 'set' ? { password } : {}) }),
+            });
+            onDone(res);
+        } catch (err) {
+            setError((err as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    };
+    const option = (id: 'generate' | 'set', title: string, text: string) => (
+        <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+            border: `1px solid ${mode === id ? 'var(--cs-primary)' : 'var(--cs-border)'}`, background: mode === id ? 'var(--cs-primary-soft, #EEF2FF)' : '#fff' }}>
+            <input type="radio" name="reset-mode" checked={mode === id} onChange={() => { setMode(id); setError(null); }} style={{ marginTop: 3 }} />
+            <span><span style={{ display: 'block', fontSize: '13px', fontWeight: 700 }}>{title}</span><span style={{ fontSize: '12px', color: 'var(--cs-text-muted)' }}>{text}</span></span>
+        </label>
+    );
+    return (
+        <Modal title="Reset password" onClose={onClose} maxWidth="500px">
+            <form onSubmit={submit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)' }}>
+                    New sign-in password for <strong>{member.fullName}</strong> ({roleName}, {member.email}). The old password stops working straight away and they are signed out everywhere.
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {option('generate', 'Generate a strong password', 'A random password is created and shown to you to share.')}
+                    {option('set', 'Set a password myself', 'Type the new password you want them to use.')}
+                </div>
+                {mode === 'set' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
+                            <span>New password <span style={{ color: '#DC2626' }}>*</span></span>
+                            <div style={{ position: 'relative' }}>
+                                <input className="cs-input" type={show ? 'text' : 'password'} autoFocus autoComplete="new-password" maxLength={64} value={password}
+                                    onChange={e => { setPassword(e.target.value); setError(null); }} style={{ paddingRight: '40px' }} aria-label="New password" />
+                                <button type="button" onClick={() => setShow(v => !v)} aria-label={show ? 'Hide password' : 'Show password'} title={show ? 'Hide password' : 'Show password'}
+                                    style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', color: 'var(--cs-text-muted)', cursor: 'pointer', display: 'flex' }}>
+                                    {show ? <EyeOff size={16} /> : <Eye size={16} />}
+                                </button>
+                            </div>
+                        </label>
+                        <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
+                            <span>Confirm password <span style={{ color: '#DC2626' }}>*</span></span>
+                            <input className="cs-input" type={show ? 'text' : 'password'} autoComplete="new-password" maxLength={64} value={confirm}
+                                onChange={e => { setConfirm(e.target.value); setError(null); }} aria-label="Confirm password"
+                                style={confirm && confirm !== password ? { borderColor: '#FCA5A5' } : undefined} />
+                            {confirm && confirm !== password && <span style={{ fontSize: '12px', color: '#DC2626' }}>The passwords do not match.</span>}
+                        </label>
+                        <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 12px' }}>
+                            {PASSWORD_RULES.map(r => {
+                                const met = r.test(password);
+                                return (
+                                    <li key={r.label} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: met ? '#059669' : 'var(--cs-text-muted)' }}>
+                                        {met ? <CheckCircle2 size={13} /> : <Circle size={13} />}{r.label}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </div>
+                )}
+                {error && <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#B91C1C', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '8px 10px' }}>{error}</div>}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid var(--cs-border)', paddingTop: '12px' }}>
+                    <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Keep current password</button>
+                    <button type="submit" className="btn-primary" disabled={busy || (mode === 'set' && (!allOk || password !== confirm))}>
+                        {busy ? 'Resetting…' : mode === 'set' ? 'Set new password' : 'Generate & reset'}
+                    </button>
+                </div>
+            </form>
+        </Modal>
     );
 }

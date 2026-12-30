@@ -166,7 +166,10 @@ export function receiptHtml(p: DocPayment & { designation: string; invoiceNumber
     const l = labels ?? DEFAULT_LABELS;
     const money = formatMoney(p.amount, ctx.currency, 2);
     const paidAt = new Date(p.createdAt);
-    const time = Number.isNaN(paidAt.getTime()) || !/T\d/.test(p.createdAt) ? '' : paidAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true });
+    // A back-dated payment has only a date: the API stores it on a whole UTC hour (older ones at midnight UTC, shown as
+    // "5:30 am"), so no time is printed for it (QA B-11)
+    const dateOnly = paidAt.getUTCMinutes() === 0 && paidAt.getUTCSeconds() === 0 && paidAt.getUTCMilliseconds() === 0;
+    const time = Number.isNaN(paidAt.getTime()) || !/T\d/.test(p.createdAt) || dateOnly ? '' : paidAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true });
     const verified = p.status === 'reconciled' || p.status === 'verified';
     const when = `${formatDate(p.createdAt)}${time ? `, ${time}` : ''}`;
     const body = `${hero({ label: 'Amount received', value: money, sub: amountInWords(p.amount, ctx.currency), tone: 'ok', stamp: { text: 'PAID', sub: verified ? 'VERIFIED' : 'RECEIVED' } })}

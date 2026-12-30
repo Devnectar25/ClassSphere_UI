@@ -16,6 +16,8 @@ import {
 interface Booking {
     bookingId: string; bookingDate: string; startTime: string; endTime: string; bookedFor: string;
     studentId: string | null; batchId: string | null; purpose: string | null; amount: number; status: 'booked' | 'cancelled';
+    /** Payment of the booking charge (counts as facility revenue in Finance once paid) */
+    paymentStatus?: 'paid' | 'unpaid'; paidOn?: string | null; paymentMethod?: string | null;
 }
 interface Facility {
     facilityId: string; name: string; facilityType: string; capacity: number; hourlyRate: number; openTime: string; closeTime: string;
@@ -31,6 +33,8 @@ const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)
 export default function Facilities() {
     const money = useMoney();
     const canBook = useCan('attendance.write');
+    const canCollect = useCan('billing.write');
+    const [paying, setPaying] = useState<Booking | null>(null);
     const canManage = useCan('branches.write');
     const [date, setDate] = useState(localDate());
     const { data, error, reload } = useApi<Facility[]>(`/facilities?date=${date}`);
@@ -139,6 +143,10 @@ export default function Facilities() {
                                                 </span>
                                                 <span className="flex-1 truncate text-slate-600">{b.bookedFor}{b.purpose ? ` · ${b.purpose}` : ''}</span>
                                                 {Number(b.amount) > 0 && <span className="text-slate-500">{money(b.amount)}</span>}
+                                                {Number(b.amount) > 0 && b.status === 'booked' && b.paymentStatus === 'paid' && <span className="no-underline"><Pill tone="green">Paid</Pill></span>}
+                                                {Number(b.amount) > 0 && b.status === 'booked' && b.paymentStatus === 'unpaid' && canCollect && f.canEdit !== false && (
+                                                    <button type="button" onClick={() => setPaying(b)} className="rounded border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50" aria-label={`Record payment for ${b.bookedFor}`}>Mark paid</button>
+                                                )}
                                                 <span className="inline-block no-underline"><Pill tone={stateOf(b).tone}>{stateOf(b).label}</Pill></span>
                                                 {canBook && f.canEdit !== false && b.status === 'booked' && !started && (
                                                     <button type="button" onClick={() => cancel(f, b)} disabled={action.busy} className="text-red-500 hover:text-red-700" title="Cancel booking" aria-label="Cancel booking"><XCircle size={14} /></button>
@@ -176,7 +184,38 @@ export default function Facilities() {
 
             {editing && <FacilityModal facility={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
             {booking && <BookingModal facility={booking} date={date} onClose={() => setBooking(null)} onSaved={() => { setBooking(null); reload(); }} />}
+            {paying && <BookingPaymentModal booking={paying} money={money} onClose={() => setPaying(null)} onSaved={() => { setPaying(null); reload(); }} />}
         </div>
+    );
+}
+
+/** Records the payment of a booking charge; Finance then counts it as facility booking revenue. */
+function BookingPaymentModal({ booking, money, onClose, onSaved }: { booking: Booking; money: (v: number) => string; onClose: () => void; onSaved: () => void }) {
+    const action = useSubmit();
+    const today = localDate();
+    const [method, setMethod] = useState('Cash');
+    const [reference, setReference] = useState('');
+    const [paidOn, setPaidOn] = useState(today);
+    const save = async () => {
+        if (await action.run('/finance', 'POST', { action: 'booking_payment', bookingId: booking.bookingId, method, reference: reference.trim() || null, paidOn })) {
+            onSaved();
+            void successDialog('Payment recorded', 'It now counts as facility booking revenue in Finance.');
+        }
+    };
+    return (
+        <Modal title="Record booking payment" onClose={onClose} maxWidth="420px">
+            <div className="flex flex-col gap-3">
+                <p className="m-0 text-sm text-slate-600">{booking.bookedFor} · {money(booking.amount)}</p>
+                <SelectMenu label="Payment method" value={method} onChange={setMethod} placeholder="Method" required options={['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card', 'Other'].map(m => ({ value: m, label: m }))} />
+                <Field label="Reference (optional)"><input className="cs-input" maxLength={100} value={reference} onChange={e => setReference(e.target.value)} placeholder="UPI / transaction no." /></Field>
+                <Field label="Paid on"><input className="cs-input" type="date" max={today} value={paidOn} onChange={e => setPaidOn(e.target.value)} /></Field>
+                <FormError error={action.error} />
+                <div className="flex justify-end gap-2">
+                    <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+                    <button type="button" className="btn-primary" onClick={save} disabled={action.busy || !paidOn || paidOn > today}>{action.busy ? 'Saving…' : 'Record payment'}</button>
+                </div>
+            </div>
+        </Modal>
     );
 }
 

@@ -170,6 +170,11 @@ export default function BranchesPage() {
     const [deletingBranch, setDeletingBranch] = useState<Branch | null>(null);
     const [deleteSaving, setDeleteSaving] = useState(false);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // Active staff of the branch being deleted: they are moved or deactivated first (QA-A-02)
+    const deletingStaff = deletingBranch
+        ? (allStaff ?? []).filter(s => s.branchId === deletingBranch.branchId && (s as { isActive?: boolean }).isActive !== false
+            && s.role !== 'TenantAdmin' && s.role !== 'Guardian')
+        : [];
     const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     const handleDeleteBranch = async () => {
@@ -310,8 +315,7 @@ export default function BranchesPage() {
     };
 
     const handleManageBranch = (b: Branch) => {
-        // Automatically activate this branch view in session
-        selectBranch(b.branchId);
+        // Only opens the details: the workspace changes branch on "Switch To This Branch" (QA-A-17)
         setManagingBranch(b);
     };
 
@@ -774,7 +778,9 @@ export default function BranchesPage() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                 <CheckCircle2 size={16} color="var(--cs-primary)" />
                                 <span style={{ fontSize: '13px', color: 'var(--cs-text-primary)', fontWeight: 600 }}>
-                                    Active Workspace View: {managingBranch.name}
+                                    {session?.selectedBranchId === managingBranch.branchId
+                                        ? `Active Workspace View: ${managingBranch.name}`
+                                        : `Workspace view: ${workspace?.branches.find(x => x.branchId === session?.selectedBranchId)?.name ?? 'All branches'}`}
                                 </span>
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1515,7 +1521,15 @@ export default function BranchesPage() {
                                 <strong>Warning:</strong> Are you sure you want to delete <strong>{deletingBranch.name}</strong> (<code>{deletingBranch.code}</code>)?
                                 <div style={{ marginTop: '6px', fontSize: '12px', color: '#7F1D1D' }}>
                                     This branch currently has <strong>{deletingBranch.studentCount} {deletingBranch.studentCount === 1 ? L.studentLower : L.studentsLower}</strong> and <strong>{deletingBranch.batchCount} {deletingBranch.batchCount === 1 ? L.batchLower : L.batchesLower}</strong>.
-                                    They will be safely moved to your Primary Campus.
+                                    They will be moved to your Primary Campus.
+                                </div>
+                                {/* Staff are never moved into another branch as a side effect (QA-A-02) */}
+                                <div style={{ marginTop: '6px', fontSize: '12px', color: '#7F1D1D' }}>
+                                    {deletingStaff.length > 0 ? (
+                                        <>Its active staff must be moved or deactivated first, otherwise they would get access to the Primary Campus: <strong>{deletingStaff.map(s => `${s.fullName} (${s.role === 'BranchManager' ? 'Branch Manager' : s.role})`).join(', ')}</strong>. Make a Branch Manager the head of another branch, or change them in Instructors &amp; Roles.</>
+                                    ) : (
+                                        <>Staff are not moved with it: active staff of a branch must be moved or deactivated before it can be deleted. Deactivated accounts stay deactivated.</>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -1539,7 +1553,7 @@ export default function BranchesPage() {
                                 type="button"
                                 className="btn-primary"
                                 onClick={handleDeleteBranch}
-                                disabled={deleteSaving}
+                                disabled={deleteSaving || deletingStaff.length > 0}
                                 style={{
                                     background: '#DC2626',
                                     borderColor: '#DC2626',

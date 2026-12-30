@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import { useApi, formatMoney, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { ActivityAnalyticsView, useActivitySummary } from '@/academy-categories/modules/ActivityAnalytics';
@@ -176,6 +177,9 @@ export default function DashboardPage() {
     const activity = useActivitySummary();
     const showActivity = category !== 'tuition' && activity.modules.size > 0;
     const { data: aging } = useApi<Aging>('/reports?type=aging');
+    const session = useSession();
+    // Events and meetings published on Notices & Events also belong in "Upcoming" (QA-A-12)
+    const { data: noticeList } = useApi<Array<{ noticeId: string; title: string; noticeType: string; status: string; eventStartAt?: string | null; venue?: string | null }>>('/notices');
     const money = (v: number) => formatMoney(v, currency);
 
     const now = new Date();
@@ -204,6 +208,16 @@ export default function DashboardPage() {
         ...(data?.upcoming ?? []).map(ev => ({
             key: ev.eventId, title: ev.title, type: ev.eventType, date: new Date(ev.startsAt), sortKey: new Date(ev.startsAt).toISOString(),
         })),
+        ...(noticeList ?? [])
+            .filter(n => (n.noticeType === 'event' || n.noticeType === 'meeting') && n.status === 'published' && n.eventStartAt
+                && new Date(n.eventStartAt).getTime() >= now.getTime() && new Date(n.eventStartAt).getTime() < now.getTime() + 30 * 86400000)
+            .map(n => {
+                const date = new Date(n.eventStartAt as string);
+                return {
+                    key: `notice-${n.noticeId}`, title: n.title, type: n.noticeType, date, sortKey: date.toISOString(),
+                    detail: n.venue || undefined, href: '/dashboard/notices',
+                };
+            }),
         ...(showActivity ? (activity.data?.events.upcoming ?? []) : [])
             .filter(ev => ev.eventDate.slice(0, 10) <= until)
             .map(ev => {
@@ -481,15 +495,16 @@ export default function DashboardPage() {
                                 <div className="section-title" style={{ marginBottom: '4px' }}>Quick Actions</div>
                                 <div className="section-subtitle" style={{ marginBottom: '16px' }}>Common daily shortcuts</div>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                                    {/* The academy's own word for a learner, and only the shortcuts the role can use (QA-A-18 / QA-A-19) */}
                                     {[
-                                        { label: 'Add Student', icon: GraduationCap, color: '#4F46E5', href: '/dashboard/students' },
-                                        { label: 'Collect Fee', icon: CreditCard, color: '#10B981', href: '/dashboard/invoices' },
-                                        { label: 'Mark Attend.', icon: Calendar, color: '#06B6D4', href: '/dashboard/attendance' },
-                                        { label: 'Send Notice', icon: Zap, color: '#F59E0B', href: '/dashboard/notices' },
-                                    ].map(action => (
-                                        <Link key={action.label} href={action.href} className="btn-secondary" style={{ flexDirection: 'column', gap: '8px', padding: '16px 10px', fontSize: '12px', alignItems: 'center', fontWeight: 600 }}>
-                                            <action.icon size={18} color={action.color} />
-                                            {action.label}
+                                        { label: `Add ${L.student}`, icon: GraduationCap, color: '#4F46E5', href: '/dashboard/students', permission: 'students.write' },
+                                        { label: 'Collect Fee', icon: CreditCard, color: '#10B981', href: '/dashboard/invoices', permission: 'billing.write' },
+                                        { label: 'Mark Attend.', icon: Calendar, color: '#06B6D4', href: '/dashboard/attendance', permission: 'attendance.write' },
+                                        { label: 'Send Notice', icon: Zap, color: '#F59E0B', href: '/dashboard/notices', permission: 'notices.write' },
+                                    ].filter(action => can(session, action.permission)).map(action => (
+                                        <Link key={action.label} href={action.href} className="btn-secondary" style={{ justifyContent: 'center', alignItems: 'center', textAlign: 'center', gap: '8px', padding: '0 12px', fontSize: '13px', fontWeight: 600 }}>
+                                            <action.icon size={16} color={action.color} />
+                                            <span>{action.label}</span>
                                         </Link>
                                     ))}
                                 </div>

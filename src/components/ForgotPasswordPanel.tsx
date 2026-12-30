@@ -60,6 +60,9 @@ export default function ForgotPasswordPanel({
     const [otpInput, setOtpInput] = useState('');
     const [otpError, setOtpError] = useState<string | null>(null);
     const [verifiedOtp, setVerifiedOtp] = useState<{ code: string; resetToken: string; identifier: string } | null>(null);
+    // The email has a separate sign-in per academy (each with its own password): the one to reset, picked after the code
+    const [signIns, setSignIns] = useState<{ accountId: string; label: string }[] | null>(null);
+    const [accountId, setAccountId] = useState<string | null>(null);
     const [sendingOtp, setSendingOtp] = useState(false);
     const [verifyingOtp, setVerifyingOtp] = useState(false);
     const [resendIn, setResendIn] = useState(0);
@@ -161,10 +164,12 @@ export default function ForgotPasswordPanel({
         setVerifyingOtp(true);
         setOtpError(null);
         try {
-            await api<{ verified: boolean }>('/auth/forgot-password/verify', {
+            const checked = await api<{ verified: boolean; accounts?: { accountId: string; label: string }[] }>('/auth/forgot-password/verify', {
                 method: 'POST',
                 body: JSON.stringify({ resetToken: challenge.resetToken, otp: code }),
             });
+            setSignIns(checked.accounts && checked.accounts.length > 1 ? checked.accounts : null);
+            setAccountId(checked.accounts?.length === 1 ? checked.accounts[0].accountId : null);
             setVerifiedOtp({ code, resetToken: challenge.resetToken, identifier: trimmedId });
             setChallenge(null);
             setOtpInput('');
@@ -189,13 +194,17 @@ export default function ForgotPasswordPanel({
         setTouched({ newPassword: true, confirmPassword: true });
         setFieldErrors(nextErrors);
         if (nextErrors.newPassword || nextErrors.confirmPassword) return;
+        if (signIns && !accountId) {
+            setError('Choose which sign-in to reset.');
+            return;
+        }
 
         setError(null);
         setBusy(true);
         try {
             await api<{ message: string }>('/auth/forgot-password/reset', {
                 method: 'POST',
-                body: JSON.stringify({ resetToken: verifiedOtp.resetToken, otp: verifiedOtp.code, newPassword, confirmPassword }),
+                body: JSON.stringify({ resetToken: verifiedOtp.resetToken, otp: verifiedOtp.code, newPassword, confirmPassword, ...(accountId ? { accountId } : {}) }),
             });
             onDone(identifier.trim());
         } catch (errObj) {
@@ -344,6 +353,21 @@ export default function ForgotPasswordPanel({
             {/* New password — shown once the OTP is verified */}
             {otpVerified && (
                 <>
+                    {signIns && (
+                        <fieldset style={{ marginTop: '14px', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '10px 14px 12px' }}>
+                            <legend className="cs-label" style={{ padding: '0 4px' }}>Which sign-in? <span className="reg-req">*</span></legend>
+                            <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#64748B', lineHeight: 1.45 }}>
+                                This email has a separate sign-in for each academy. Only the one you choose gets the new password.
+                            </p>
+                            {signIns.map(s => (
+                                <label key={s.accountId} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: '6px 0', fontSize: '13px', color: '#1E293B', cursor: 'pointer' }}>
+                                    <input type="radio" name="fp-account" value={s.accountId} checked={accountId === s.accountId}
+                                        onChange={() => { setAccountId(s.accountId); setError(null); }} style={{ marginTop: '2px', accentColor: accent }} />
+                                    <span style={{ overflowWrap: 'anywhere' }}>{s.label}</span>
+                                </label>
+                            ))}
+                        </fieldset>
+                    )}
                     <div style={{ marginTop: '14px' }}>
                         <label className="cs-label" htmlFor="fp-new">New Password <span className="reg-req">*</span></label>
                         <div style={{ position: 'relative' }}>

@@ -184,7 +184,7 @@ export default function AdvisoryRequestsPage() {
             <div className="page-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                     <div>
-                        <div style={{ fontSize: 20, fontWeight: 750, color: 'var(--cs-text-primary)' }}>Coach inbox</div>
+                        <div style={{ fontSize: 20, fontWeight: 750, color: 'var(--cs-text-primary)' }}>Requests inbox</div>
                         <div style={{ marginTop: 4, fontSize: 13, color: 'var(--cs-text-muted)' }}>
                             {counts.advisory.pending + counts.absence.pending} pending {counts.advisory.pending + counts.absence.pending === 1 ? 'request' : 'requests'} across both categories
                         </div>

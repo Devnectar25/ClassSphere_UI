@@ -2,13 +2,17 @@
 import Link from 'next/link';
 import { Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Eye, EyeOff, ArrowRight, UserRound, Lock, X, CheckCircle } from 'lucide-react';
+import { Eye, EyeOff, ArrowRight, UserRound, Lock, X, CheckCircle, Building2 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { homePath, saveSession, type SessionState } from '@/lib/session';
+import { homePath, saveSession, ROLE_LABELS, type SessionState } from '@/lib/session';
 import AuthBrandPanel from '@/components/AuthBrandPanel';
 import ForgotPasswordPanel from '@/components/ForgotPasswordPanel';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
+
+/** One academy (and portal) an email signs in to, offered when the same password opens several of them. */
+type AcademyChoice = { tenantId: string; tenantName: string; academyType: string; role: string; portal: 'staff' | 'parent' };
+type LoginAnswer = SessionState | { chooseAcademy: true; message: string; academies: AcademyChoice[] };
 
 const iconLeft: React.CSSProperties = {
     position: 'absolute',
@@ -32,6 +36,10 @@ function LoginForm() {
     const [busy, setBusy] = useState(false);
     const [mode, setMode] = useState<'login' | 'forgot'>('login');
     const [notice, setNotice] = useState<string | null>(null);
+    // Several sign-ins of this email opened by the same password: the person picks the academy (no session until then)
+    const [choices, setChoices] = useState<AcademyChoice[] | null>(null);
+    // ?academy=<slug> from the link in a credentials email: only that academy's sign-in is checked
+    const academyFromLink = searchParams.get('academy');
 
     const validateIdentifier = (val: string): string | null => {
         const trimmed = val.trim();
@@ -57,6 +65,7 @@ function LoginForm() {
             val = val.replace(/\D/g, '').slice(0, 10);
         }
         setEmail(val);
+        setChoices(null);
         if (notice) setNotice(null);
         if (identifierError) {
             setIdentifierError(validateIdentifier(val));
@@ -64,8 +73,8 @@ function LoginForm() {
         if (error) setError(null);
     };
 
-    const submit = async (e: React.FormEvent) => {
-        e.preventDefault();
+    const submit = async (e: React.FormEvent | null, pick?: AcademyChoice) => {
+        e?.preventDefault();
         const idErr = validateIdentifier(email);
         if (idErr) {
             setIdentifierError(idErr);
@@ -76,14 +85,23 @@ function LoginForm() {
         setBusy(true);
         setError(null);
         try {
-            const session = await api<SessionState>('/auth/login', {
+            const answer = await api<LoginAnswer>('/auth/login', {
                 method: 'POST',
-                body: JSON.stringify({ identifier: email.trim(), password }),
+                body: JSON.stringify({
+                    identifier: email.trim(), password,
+                    ...(pick ? { tenantId: pick.tenantId, portal: pick.portal } : academyFromLink ? { academy: academyFromLink } : {}),
+                }),
             });
+            if ('chooseAcademy' in answer) {
+                setChoices(answer.academies);
+                setBusy(false);
+                return;
+            }
+            const session = answer;
             saveSession({ ...session, selectedBranchId: null });
             const next = searchParams.get('next');
             const destination = (next && next.startsWith('/')) ? next : homePath(session);
-            window.location.href = destination;
+            window.location.assign(destination);
         } catch (err) {
             setError((err as Error).message);
             setBusy(false);
@@ -205,7 +223,7 @@ function LoginForm() {
                                         placeholder="Enter your password"
                                         required
                                         value={password}
-                                        onChange={e => setPassword(e.target.value)}
+                                        onChange={e => { setPassword(e.target.value); setChoices(null); }}
                                         style={{ paddingLeft: '42px', paddingRight: '44px' }}
                                     />
                                     <button
@@ -265,6 +283,29 @@ function LoginForm() {
                                             )}
                                         </div>
                                     )}
+                                </div>
+                            )}
+
+                            {choices && (
+                                <div role="group" aria-label="Choose the academy to open" style={{ marginTop: '14px', border: '1px solid #C7D2FE', background: '#EEF2FF', borderRadius: '10px', padding: '12px 14px' }}>
+                                    <p style={{ margin: '0 0 10px', fontSize: '13px', color: '#3730A3', fontWeight: 600, lineHeight: 1.45 }}>
+                                        This email signs in to more than one academy. Choose the academy to open.
+                                    </p>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                        {choices.map(c => (
+                                            <button key={`${c.tenantId}|${c.portal}`} type="button" disabled={busy} onClick={() => submit(null, c)}
+                                                style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '100%', textAlign: 'left', background: '#FFFFFF', border: '1px solid #C7D2FE', borderRadius: '8px', padding: '10px 12px', cursor: busy ? 'wait' : 'pointer' }}>
+                                                <Building2 size={18} color="#4F46E5" style={{ flexShrink: 0 }} />
+                                                <span style={{ minWidth: 0, flex: 1 }}>
+                                                    <span style={{ display: 'block', fontSize: '14px', fontWeight: 700, color: '#1E293B', overflowWrap: 'anywhere' }}>{c.tenantName}</span>
+                                                    <span style={{ display: 'block', fontSize: '12px', color: '#64748B' }}>
+                                                        {c.portal === 'parent' ? 'Parent portal' : ROLE_LABELS[c.role] ?? c.role}{c.academyType ? ` · ${c.academyType}` : ''}
+                                                    </span>
+                                                </span>
+                                                <ArrowRight size={16} color="#4F46E5" style={{ flexShrink: 0 }} />
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
                             )}
 

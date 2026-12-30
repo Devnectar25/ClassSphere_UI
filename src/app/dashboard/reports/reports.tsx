@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { jsPDF } from 'jspdf';
-import { getSession } from '@/lib/session';
+import { can, getSession, useSession } from '@/lib/session';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
@@ -85,9 +85,15 @@ const CustomTooltip = ({ active, payload, label, currency }: CustomTooltipProps)
     return null;
 };
 
-function downloadCsv(filename: string, columns: string[], rows: Array<Array<string | number>>) {
+export function downloadCsv(filename: string, columns: string[], rows: Array<Array<string | number>>, money?: (v: number) => string) {
     const esc = (v: string | number) => {
-        const s = String(v ?? '');
+        let s = String(v ?? '');
+        // A formatted amount ("₹6,612.25") is written as a plain number with paise (6612.25) that a spreadsheet can add
+        // up; only a cell that is exactly the page's money format of its own number counts as money (QA B-21)
+        if (money && typeof v === 'string' && s) {
+            const n = Number(s.replace(/[^\d.-]/g, ''));
+            if (Number.isFinite(n) && money(n) === s) s = n.toFixed(2);
+        }
         return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const csv = [columns.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\n');
@@ -102,7 +108,7 @@ function downloadCsv(filename: string, columns: string[], rows: Array<Array<stri
     URL.revokeObjectURL(url);
 }
 
-function downloadPdf(
+export function downloadPdf(
     filename: string,
     title: string,
     columns: string[],
@@ -256,7 +262,11 @@ export default function ReportsPage() {
     const [reportError, setReportError] = useState<string | null>(null);
     const [modalSearch, setModalSearch] = useState('');
 
-    const money = (v: number) => formatMoney(v, currency);
+    // Paise are shown when there are any; CSV exports turn these cells back into plain numbers (QA B-21)
+    const money = (v: number) => formatMoney(v, currency, Math.round(Number(v || 0) * 100) % 100 === 0 ? 0 : 2);
+    // The Audit Report card is shown only to roles that can open it (QA B-22)
+    const session = useSession();
+    const visibleReports = REPORTS.filter(r => r.key !== 'audit' || can(session, 'audit.read'));
     const summary = data ? [
         { label: 'Total Collected', value: money(data.summary.totalCollected), sub: 'All posted payments', color: '#10B981' },
         { label: 'Avg Monthly Collection', value: money(data.summary.collectedLast6Months / 6), sub: 'Last 6 months', color: '#6C63FF' },
@@ -550,7 +560,7 @@ export default function ReportsPage() {
         setLoadingKey(meta.key);
         try {
             const loaded = await fetchReportData(meta);
-            downloadCsv(`${meta.key}-report.csv`, loaded.columns, loaded.rows);
+            downloadCsv(`${meta.key}-report.csv`, loaded.columns, loaded.rows, money);
         } catch (err) {
             setReportError((err as Error).message || `Failed to export ${meta.title}.`);
         } finally {
@@ -683,7 +693,7 @@ export default function ReportsPage() {
                         <div className="section-subtitle">Click any report to generate with filters</div>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
-                        {REPORTS.map(r => {
+                        {visibleReports.map(r => {
                             const isBusy = loadingKey === r.key;
                             return (
                                 <div
@@ -773,7 +783,7 @@ export default function ReportsPage() {
                                     <button
                                         type="button"
                                         className="btn-secondary"
-                                        onClick={() => downloadCsv(`${activeReport.meta.key}-report.csv`, activeReport.columns, filteredRows)}
+                                        onClick={() => downloadCsv(`${activeReport.meta.key}-report.csv`, activeReport.columns, filteredRows, money)}
                                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                     >
                                         <Download size={14} /> Download CSV ({filteredRows.length})

@@ -5,10 +5,11 @@ import Link from 'next/link';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
+import SelectMenu from '@/components/SelectMenu';
 import AssignInstructorModal from '@/components/AssignInstructorModal';
 import FieldError from '@/components/FieldError';
 import { rules, useFormValidation, invalidStyle, type Validator } from '@/lib/validation';
-import { MapPin, ArrowLeft, X, Filter, UserPlus, AlertTriangle, Calendar as CalendarIcon, Plus, Trash2, Pencil, Search, Clock, BookOpen, Building2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { MapPin, ArrowLeft, X, Filter, UserPlus, AlertTriangle, Calendar as CalendarIcon, Plus, Trash2, Pencil, Search, Clock, Building2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { localToday } from '@/lib/installments';
 import { api, useApi, initials } from '@/lib/api';
 import { can, useSession, selectBranch } from '@/lib/session';
@@ -123,7 +124,7 @@ function BatchesContent() {
     // Instructor assignment is separate from creating a batch: filter, remind and assign from here
     const [instructorFilter, setInstructorFilter] = useState<'all' | 'assigned' | 'unassigned'>('all');
     const [assigningBatch, setAssigningBatch] = useState<Batch | null>(null);
-    const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; branchId?: string | null; branchName?: string }>>('/courses?branchId=all');
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; code: string; branchId?: string | null; branchName?: string; startDate?: string | null }>>('/courses?branchId=all');
     const { data: staffList } = useApi<Array<{ userId: string; fullName: string; role: string; branchId?: string | null; branchName?: string | null }>>(
         // Only editors need the teacher picker; read-only roles would just get a 403
         can(session, 'courses.write') ? '/staff' : null);
@@ -295,6 +296,12 @@ function BatchesContent() {
     const branchChoices = workspace?.branches ?? [];
     const branchMismatch = Boolean(courseBranchId && batchForm.branchId && batchForm.branchId !== courseBranchId);
 
+    /** A start date before the chosen program's start moves up to it: a batch cannot start before its program */
+    const fitStart = (courseId: string, start: string) => {
+        const programStart = courses?.find(c => c.courseId === courseId)?.startDate?.slice(0, 10);
+        return programStart && (!start || start < programStart) ? programStart : start;
+    };
+
     const openAddBatch = () => {
         const effectiveBranchId = (branchFilter !== 'all' ? branchFilter : null) || viewBranchId;
         const inView = (courses ?? []).filter(c => !effectiveBranchId || !c.branchId || c.branchId === effectiveBranchId);
@@ -305,7 +312,7 @@ function BatchesContent() {
             batchId: undefined,
             courseId: defaultCourse,
             branchId: defaultBranch,
-            startDate: localToday()
+            startDate: fitStart(defaultCourse, localToday())
         });
         setFormError(null);
         batchV.reset();
@@ -1252,87 +1259,75 @@ function BatchesContent() {
                     )}
                 </div>
             ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', width: '100%' }}>
-                    {WEEKDAYS.map((day, i) => {
+                // Compact timetable: sessions of a day are grouped by time, each is a two-line row, and a long day scrolls
+                // inside its own column instead of making the page very long
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(205px, 1fr))', gap: '12px', width: '100%', alignItems: 'start' }}>
+                    {WEEKDAYS.map(day => {
                         const sessions = filteredBatches
                             .flatMap(b => b.schedules.filter(s => s.weekday === day.num).map(s => ({ ...s, batch: b })))
-                            .sort((a, b) => a.startKey.localeCompare(b.startKey));
+                            .sort((a, b) => a.startKey.localeCompare(b.startKey) || a.batch.name.localeCompare(b.batch.name));
+                        const slots: Array<{ key: string; label: string; items: typeof sessions }> = [];
+                        for (const s of sessions) {
+                            const key = `${s.startTime}-${s.endTime}`;
+                            const last = slots[slots.length - 1];
+                            if (last && last.key === key) last.items.push(s);
+                            else slots.push({ key, label: `${s.startTime} – ${s.endTime}`, items: [s] });
+                        }
                         return (
-                            <div key={day.name} className="cs-card" style={{ padding: '18px', borderRadius: '16px', border: '1px solid var(--cs-border)', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+                            <div key={day.name} className="cs-card" style={{ padding: '14px 14px 10px', borderRadius: '14px', border: '1px solid var(--cs-border)', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
                                     <span style={{ fontSize: '14px', fontWeight: 800, color: 'var(--cs-text-primary)' }}>{day.name}</span>
                                     <span style={{
-                                        fontSize: '11px',
-                                        fontWeight: 600,
-                                        padding: '2px 7px',
-                                        borderRadius: '10px',
+                                        fontSize: '11px', fontWeight: 600, padding: '2px 8px', borderRadius: '10px',
                                         background: sessions.length > 0 ? 'rgba(108, 99, 255, 0.1)' : 'var(--cs-surface-2)',
                                         color: sessions.length > 0 ? 'var(--cs-primary)' : 'var(--cs-text-muted)'
                                     }}>
                                         {sessions.length} {sessions.length === 1 ? 'session' : 'sessions'}
                                     </span>
                                 </div>
-                                {sessions.length === 0 && <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', textAlign: 'center', padding: '16px 0' }}>No scheduled sessions</div>}
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                    {sessions.map(s => (
-                                        <div
-                                            key={`${s.batch.batchId}-${s.startKey}-${s.weekday}`}
-                                            onClick={() => openEditBatch(s.batch)}
-                                            style={{
-                                                background: 'var(--cs-surface-2)',
-                                                border: '1px solid var(--cs-border)',
-                                                borderRadius: '10px',
-                                                padding: '12px',
-                                                cursor: 'pointer',
-                                                transition: 'all 0.15s ease',
-                                                position: 'relative'
-                                            }}
-                                            onMouseEnter={e => {
-                                                e.currentTarget.style.borderColor = 'rgba(108, 99, 255, 0.45)';
-                                                e.currentTarget.style.background = 'rgba(108, 99, 255, 0.05)';
-                                                e.currentTarget.style.transform = 'translateY(-1px)';
-                                            }}
-                                            onMouseLeave={e => {
-                                                e.currentTarget.style.borderColor = 'var(--cs-border)';
-                                                e.currentTarget.style.background = 'var(--cs-surface-2)';
-                                                e.currentTarget.style.transform = 'none';
-                                            }}
-                                            title={`Click to edit ${s.batch.courseTitle} – ${s.batch.name} schedule`}
-                                        >
-                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                                <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                    <Clock size={11} color="var(--cs-primary)" /> {s.startTime} – {s.endTime}
-                                                </span>
-                                                <span style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    justifyContent: 'center',
-                                                    width: '22px',
-                                                    height: '22px',
-                                                    borderRadius: '6px',
-                                                    background: 'rgba(108,99,255,0.12)',
-                                                    color: 'var(--cs-primary)'
-                                                }}>
-                                                    <Pencil size={11} />
-                                                </span>
+                                {sessions.length === 0 && <div style={{ fontSize: '12px', color: 'var(--cs-text-muted)', textAlign: 'center', padding: '10px 0' }}>No sessions</div>}
+                                {sessions.length > 0 && (
+                                    <div className="cs-week-col" style={{ maxHeight: '440px', overflowY: 'auto', scrollbarWidth: 'thin', marginRight: '-6px', paddingRight: '6px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                        {slots.map(slot => (
+                                            <div key={slot.key}>
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '5px', position: 'sticky', top: 0, background: 'var(--cs-surface)', paddingBottom: '2px', zIndex: 1 }}>
+                                                    <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--cs-text-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                        <Clock size={11} color="var(--cs-primary)" /> {slot.label}
+                                                    </span>
+                                                    {slot.items.length > 1 && <span style={{ fontSize: '10.5px', fontWeight: 600, color: 'var(--cs-text-muted)' }}>{slot.items.length}</span>}
+                                                </div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                                    {slot.items.map(s => (
+                                                        <button
+                                                            type="button"
+                                                            key={`${s.batch.batchId}-${s.startKey}-${s.weekday}`}
+                                                            onClick={() => openEditBatch(s.batch)}
+                                                            className="cs-week-item"
+                                                            title={`${s.batch.name} · ${s.batch.courseTitle} · ${s.batch.room ?? s.batch.branchName} · ${s.sessionType} — click to edit`}
+                                                            style={{
+                                                                textAlign: 'left', width: '100%', minWidth: 0, background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)',
+                                                                borderLeft: '3px solid var(--cs-primary)', borderRadius: '8px', padding: '6px 9px', cursor: 'pointer',
+                                                            }}
+                                                        >
+                                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                                                                <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.batch.name}</span>
+                                                                <Pencil size={11} className="cs-week-edit" style={{ flexShrink: 0, color: 'var(--cs-primary)' }} />
+                                                            </div>
+                                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '1px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                                <span style={{ color: 'var(--cs-primary)', fontWeight: 600 }}>{s.batch.courseTitle}</span>
+                                                                {' · '}{s.batch.room ?? s.batch.branchName}
+                                                            </div>
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
-                                            <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--cs-text-secondary)', marginTop: '4px' }}>
-                                                {s.batch.name}
-                                            </div>
-                                            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--cs-primary)', marginTop: '4px', display: 'flex', alignItems: 'flex-start', gap: '4px', overflowWrap: 'anywhere' }}>
-                                                <BookOpen size={11} style={{ flexShrink: 0, marginTop: '2px' }} />
-                                                <span>{s.batch.courseTitle}</span>
-                                            </div>
-                                            <div style={{ fontSize: '11px', color: 'var(--cs-text-muted)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <MapPin size={10} color="var(--cs-primary)" />
-                                                <span>{s.batch.room ?? s.batch.branchName} • {s.sessionType}</span>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         );
                     })}
+                    <style>{`.cs-week-item{transition:border-color .15s,background .15s}.cs-week-item:hover{border-color:rgba(108,99,255,.45)!important;background:rgba(108,99,255,.06)!important}.cs-week-item .cs-week-edit{opacity:0;transition:opacity .15s}.cs-week-item:hover .cs-week-edit,.cs-week-item:focus-visible .cs-week-edit{opacity:1}`}</style>
                 </div>
             )}
 
@@ -1343,7 +1338,8 @@ function BatchesContent() {
             {showAddBatch && (
                 <Modal title={batchForm.batchId ? `Edit ${L.batch}: ${batchForm.name}` : `Add New ${L.batch}`} onClose={() => setShowAddBatch(false)} maxWidth="700px">
                     <form onSubmit={submitBatch} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', alignItems: 'start' }}>
+                        {/* minmax(0, 1fr): a long program name is cut with "…" instead of widening its column over Branch */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px', alignItems: 'start' }}>
                             <div>
                                 <label className="cs-label">Branch <span style={{ color: '#EF4444' }}>*</span></label>
                                 <select
@@ -1367,6 +1363,7 @@ function BatchesContent() {
                                             ...batchForm,
                                             branchId: newBranchId,
                                             courseId: nextCourseId,
+                                            startDate: fitStart(nextCourseId, batchForm.startDate),
                                             instructorUserId: keepTeacher ? batchForm.instructorUserId : '',
                                         });
                                     }}
@@ -1383,28 +1380,26 @@ function BatchesContent() {
                             </div>
                             <div>
                                 <label className="cs-label">{L.course} <span style={{ color: '#EF4444' }}>*</span></label>
-                                <select
-                                    className="cs-input"
+                                {/* Styled menu: opens inside the form at the field's width, long program names wrap (a native list grew past the dialog) */}
+                                <SelectMenu
+                                    label={L.course}
+                                    placeholder={`Select ${L.course}`}
                                     required
                                     value={batchForm.courseId}
-                                    onChange={e => {
-                                        const newCourseId = e.target.value;
+                                    options={courseChoices.map(c => ({ value: c.courseId, label: `${c.title} (${c.code})` }))}
+                                    onChange={newCourseId => {
                                         const nextBranchId = branchOf(newCourseId) ?? (batchForm.branchId || viewBranchId || workspace?.branches?.[0]?.branchId || '');
                                         const currentTeacher = staffList?.find(s => s.userId === batchForm.instructorUserId);
                                         const keepTeacher = !nextBranchId || !currentTeacher?.branchId || currentTeacher.branchId === nextBranchId;
                                         setBatchForm({
                                             ...batchForm,
                                             courseId: newCourseId,
+                                            startDate: fitStart(newCourseId, batchForm.startDate),
                                             branchId: nextBranchId,
                                             instructorUserId: keepTeacher ? batchForm.instructorUserId : '',
                                         });
                                     }}
-                                >
-                                    <option value="">— Select {L.course} —</option>
-                                    {courseChoices.map(c => (
-                                        <option key={c.courseId} value={c.courseId}>{c.title} ({c.code})</option>
-                                    ))}
-                                </select>
+                                />
                             </div>
                         </div>
 
@@ -1473,13 +1468,34 @@ function BatchesContent() {
                             </div>
                             <div>
                                 <label className="cs-label">Start Date <span style={{ color: '#EF4444' }}>*</span></label>
-                                <input
-                                    className="cs-input"
-                                    type="date"
-                                    required
-                                    value={batchForm.startDate}
-                                    onChange={e => setBatchForm({ ...batchForm, startDate: e.target.value })}
-                                />
+                                {(() => {
+                                    // A batch cannot start before its program (the API refuses it too). As in the API, an older batch
+                                    // keeps its saved date: the rule applies when the date or the program is changed (QA-A-22)
+                                    const saved = batchForm.batchId ? batches?.find(b => b.batchId === batchForm.batchId) : undefined;
+                                    const keepsSaved = Boolean(saved && (saved.startDate?.split('T')[0] ?? '') === batchForm.startDate
+                                        && (!saved.courseId || saved.courseId === batchForm.courseId));
+                                    const programStart = keepsSaved ? '' : courses?.find(c => c.courseId === batchForm.courseId)?.startDate?.slice(0, 10) || '';
+                                    const early = Boolean(programStart && batchForm.startDate && batchForm.startDate < programStart);
+                                    return (
+                                        <>
+                                            <input
+                                                className="cs-input"
+                                                type="date"
+                                                required
+                                                min={programStart || undefined}
+                                                value={batchForm.startDate}
+                                                onChange={e => setBatchForm({ ...batchForm, startDate: e.target.value })}
+                                                style={early ? { borderColor: '#EF4444' } : undefined}
+                                            />
+                                            {programStart && (
+                                                <div style={{ fontSize: '11px', marginTop: '3px', color: early ? '#B91C1C' : 'var(--cs-text-muted)' }}>
+                                                    {early ? `Must be on or after ${new Date(`${programStart}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}, when the ${L.courseLower} starts.`
+                                                        : `${L.course} starts ${new Date(`${programStart}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
+                                                </div>
+                                            )}
+                                        </>
+                                    );
+                                })()}
                             </div>
                             <div>
                                 <label className="cs-label">Status</label>
