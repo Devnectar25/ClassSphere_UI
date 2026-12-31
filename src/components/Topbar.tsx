@@ -353,7 +353,8 @@ export function DashboardHeader() {
                         </span>
                     )}
                     {/* Notifications */}
-                    <NotificationCenter />
+                    {/* No unread-count badge on the bell in the academy panel; the parent portal keeps it */}
+                    <NotificationCenter showBadge={false} />
 
                     {/* User profile with dropdown */}
                     <div ref={dropdownRef} style={{ position: 'relative' }}>

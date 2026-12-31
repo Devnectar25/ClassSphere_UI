@@ -94,7 +94,7 @@ function HomePractice() {
                 </div>
                 <div className="relative flex-1 min-w-[200px] max-w-sm">
                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input className="cs-input pl-8 text-xs w-full" placeholder="Search learner, piece or notes…" value={search} onChange={e => setSearch(e.target.value)} />
+                    <input className="cs-input pl-8 text-xs w-full" placeholder={`Search ${t('student').toLowerCase()}, piece or notes…`} value={search} onChange={e => setSearch(e.target.value)} />
                 </div>
             </div>
             <div className="text-xs text-slate-600">

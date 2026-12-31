@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useMemo, useCallback, Suspense } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, Suspense } from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import Topbar from '@/components/Topbar';
 import Modal from '@/components/Modal';
+import Pagination from '@/components/Pagination';
 import { useLabels } from '@/academy-categories/labels';
 import CountryPhoneInput, { COUNTRIES, type CountryOption, validatePhoneNumber } from '@/components/CountryPhoneInput';
 import {
@@ -85,6 +86,8 @@ function GuardiansContent() {
 
     // Initial selected state (empty by default)
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    const [currentPage, setCurrentPage] = useState(1);
+    const PAGE_SIZE = 10;
 
     // URL Query Params state synchronization
     const searchQuery = searchParams.get('q') || '';
@@ -171,6 +174,17 @@ function GuardiansContent() {
             return true;
         });
     }, [guardians, searchQuery, statParam, payerParam, loginParam]);
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchQuery, statParam, payerParam, loginParam]);
+
+    const totalPages = Math.max(1, Math.ceil(filteredGuardians.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const paginatedGuardians = useMemo(() => {
+        const start = (safePage - 1) * PAGE_SIZE;
+        return filteredGuardians.slice(start, start + PAGE_SIZE);
+    }, [filteredGuardians, safePage]);
 
     // Selection handlers
     const handleToggleSelectAll = () => {
@@ -302,12 +316,7 @@ function GuardiansContent() {
         }
     };
 
-    // The API has no endpoint for removing a parent yet: say so instead of reporting a change that did not happen
-
-    const handleRemoveParent = async (g: UIGuardian) => {
-        if (!(await confirmDialog('Remove this parent?', `${g.fullName} will be removed from your academy.`, 'Remove parent', { icon: 'warning', cancelText: 'Keep it' }))) return;
-        await errorDialog(`Removing a parent isn't available yet, so nothing was changed. ${g.fullName} is still in your list.`, 'Parent not removed');
-    };
+    // No "Remove parent" action: the API cannot remove a parent yet, and offering it only ended in an error (QA O-17)
 
     const handleStatCardClick = (target: 'all' | 'overdue' | 'invited' | 'multi_child') => {
         const nextStat = statParam === target ? 'all' : target;
@@ -618,7 +627,7 @@ function GuardiansContent() {
 
                     {/* Table */}
                     <DataTable
-                        guardians={filteredGuardians}
+                        guardians={paginatedGuardians}
                         selectedIds={selectedIds}
                         onToggleSelectAll={handleToggleSelectAll}
                         onToggleSelectRow={handleToggleSelectRow}
@@ -634,10 +643,16 @@ function GuardiansContent() {
                         }}
                         onResetPassword={handleIssueLogin}
                         onDisableLogin={handleDisableLogin}
-                        onRemove={handleRemoveParent}
                         totalCount={filteredGuardians.length}
-                        startIndex={filteredGuardians.length === 0 ? 0 : 1}
-                        endIndex={filteredGuardians.length}
+                        startIndex={filteredGuardians.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}
+                        endIndex={Math.min(safePage * PAGE_SIZE, filteredGuardians.length)}
+                    />
+                    <Pagination
+                        currentPage={safePage}
+                        totalItems={filteredGuardians.length}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setCurrentPage}
+                        recordLabel="guardians"
                     />
                 </div>
             </div>

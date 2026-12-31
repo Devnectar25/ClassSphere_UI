@@ -69,7 +69,7 @@ const PAGE_SCOPES: Array<[prefix: string, scope: PageScope]> = [
     ['/dashboard/instrument-rental', { label: 'Instruments', modules: ['equipment'] }],
     ['/dashboard/material-kits', { label: 'Material Kits', modules: ['equipment'] }],
     ['/dashboard/performances', { label: 'Performances', modules: ['events'] }],
-    ['/dashboard/recitals', { label: 'Recitals', modules: ['events'] }],
+    ['/dashboard/recitals', { label: 'Performances', modules: ['events'] }],
     ['/dashboard/exhibitions', { label: 'Exhibitions', modules: ['events'] }],
     ['/dashboard/belt-grading', { label: 'Gradings', modules: ['events'] }],
 ];

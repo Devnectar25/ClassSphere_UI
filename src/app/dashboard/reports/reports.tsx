@@ -97,7 +97,8 @@ export function downloadCsv(filename: string, columns: string[], rows: Array<Arr
         return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const csv = [columns.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    // The byte-order mark tells Excel the file is UTF-8, so ₹, – and Indian names open correctly instead of as "â‚¹"
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -108,6 +109,25 @@ export function downloadCsv(filename: string, columns: string[], rows: Array<Arr
     URL.revokeObjectURL(url);
 }
 
+/**
+ * Text the PDF's built-in font (Helvetica, Latin-1 only) can draw. "₹" has no glyph there: it printed as a stray mark and
+ * spread the digits after it apart ("'3 5 , 0 0 0"). Amounts read "Rs. 35,000", as on the invoice PDF; dashes, quotes,
+ * arrows and other symbols outside the font become their plain equivalents.
+ */
+export function pdfText(value: unknown): string {
+    return String(value ?? '')
+        .replace(/₹\s*/g, 'Rs. ')
+        .replace(/[\u2012-\u2015\u2212]/g, '-')
+        .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
+        .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+        .replace(/\u2026/g, '...')
+        .replace(/[\u2192\u279D\u27A4]/g, '->')
+        .replace(/\u2190/g, '<-')
+        .replace(/[\u2022\u25CF]/g, '·')
+        .replace(/[\u00A0\u2009\u202F]/g, ' ')
+        .replace(/[^\x00-\xFF]/g, '');
+}
+
 export function downloadPdf(
     filename: string,
     title: string,
@@ -115,6 +135,11 @@ export function downloadPdf(
     rows: Array<Array<string | number>>,
     summary?: Array<{ label: string; value: string }>,
 ) {
+    // Everything drawn goes through pdfText (see above)
+    columns = columns.map(pdfText);
+    rows = rows.map(r => r.map(c => (typeof c === 'number' ? c : pdfText(c))));
+    summary = summary?.map(s => ({ label: pdfText(s.label), value: pdfText(s.value) }));
+    title = pdfText(title);
     const landscape = columns.length > 5;
     const pdf = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
     const pageW = pdf.internal.pageSize.getWidth();
@@ -124,11 +149,14 @@ export function downloadPdf(
     const colCount = Math.max(1, columns.length);
     const colW = usableW / colCount;
     const rowH = 7;
+    // Amount, count and percentage columns are right-aligned so the figures line up
+    const isFigure = (v: string | number) => typeof v === 'number' || /^(Rs\. |[A-Z]{3} )?-?[\d,]+(\.\d+)?%?$/.test(String(v).trim());
+    const numericCol = columns.map((_, i) => rows.length > 0 && rows.every(r => String(r[i] ?? '').trim() === '' || isFigure(r[i])) && rows.some(r => String(r[i] ?? '').trim() !== ''));
 
     // Header in the shared document look (lib/print-theme): colour band, academy, report badge
     const band: Array<[number, number, number]> = [[30, 58, 138], [79, 70, 229], [14, 165, 233]];
     band.forEach((c, i) => { pdf.setFillColor(...c); pdf.rect((pageW / 3) * i, 0, pageW / 3 + 0.5, 2.5, 'F'); });
-    const academy = getSession()?.session?.tenantName ?? '';
+    const academy = pdfText(getSession()?.session?.tenantName ?? '');
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(9);
     pdf.setTextColor(79, 70, 229);
@@ -181,9 +209,9 @@ export function downloadPdf(
         pdf.setFontSize(8);
         pdf.setTextColor(255, 255, 255);
         columns.forEach((col, i) => {
-            const cellX = margin + i * colW + 2;
             const text = pdf.splitTextToSize(String(col ?? ''), colW - 4)[0] || '';
-            pdf.text(text, cellX, startY + 4.8);
+            if (numericCol[i]) pdf.text(text, margin + (i + 1) * colW - 2, startY + 4.8, { align: 'right' });
+            else pdf.text(text, margin + i * colW + 2, startY + 4.8);
         });
         return startY + rowH;
     };
@@ -212,10 +240,10 @@ export function downloadPdf(
             pdf.line(margin, y + rowH, margin + usableW, y + rowH);
             pdf.setTextColor(30, 41, 59);
             columns.forEach((_, cIdx) => {
-                const cellX = margin + cIdx * colW + 2;
                 const val = String(row[cIdx] ?? '');
                 const text = pdf.splitTextToSize(val, colW - 4)[0] || '';
-                pdf.text(text, cellX, y + 4.8);
+                if (numericCol[cIdx]) pdf.text(text, margin + (cIdx + 1) * colW - 2, y + 4.8, { align: 'right' });
+                else pdf.text(text, margin + cIdx * colW + 2, y + 4.8);
             });
             y += rowH;
         });
@@ -509,7 +537,7 @@ export default function ReportsPage() {
                     ],
                     columns: ['Resource', 'Current Usage', 'Details'],
                     rows: [
-                        [`Active ${L.students}`, dash.stats.activeStudents, L.student === 'Student' ? 'Enrolled learners' : `Enrolled ${L.studentsLower}`],
+                        [`Active ${L.students}`, dash.stats.activeStudents, `Enrolled ${L.studentsLower}`],
                         [`Staff & ${L.teacher === 'Teacher' ? 'Instructors' : L.teachers}`, staff.length, `${staff.filter(s => s.isActive).length} active accounts`],
                         ['Branches', branches.length, 'Active academy locations'],
                         [L.batches, batches.length, `${dash.stats.classesToday} ${L.sessionsLower} scheduled today`],

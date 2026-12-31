@@ -319,10 +319,13 @@ export default function ExpensesPage() {
         if (expenses.length >= 1000 && !(await confirmDialog('Export the first 1,000 expenses?', 'The list shows at most 1,000 expenses. Narrow the date range to export the rest.', 'Export'))) return;
         downloadCsv(
             `expenses-${range.from || 'all'}-to-${range.to || localToday()}.csv`,
-            ['Date', 'Category', 'Description', 'Amount', 'Payment method', 'Paid to', 'Reference', 'Branch', 'Source', 'Status', 'Void reason', 'Notes', 'Recorded by'],
+            ['Date', 'Category', 'Description', 'Amount', 'Payment method', 'Paid to', 'Reference', 'Branch', 'Source', 'Status', 'Void / rejection reason', 'Notes', 'Recorded by'],
             expenses.map(e => [
                 e.expenseDate.slice(0, 10), e.category, e.title, e.amount.toFixed(2), e.paymentMethod, e.vendor ?? '', e.reference ?? '',
-                e.branchName ?? 'Academy-wide', e.source === 'payroll' ? 'Salary' : 'Manual', e.isVoid ? 'Void' : 'Active', e.voidReason ?? '',
+                // Status says what happened to it: voided, waiting for approval, rejected or approved (QA O-11: a rejected one exported as Active)
+                e.branchName ?? 'Academy-wide', e.source === 'payroll' ? 'Salary' : 'Manual',
+                e.isVoid ? 'Void' : e.approvalStatus === 'pending' ? 'Waiting for approval' : e.approvalStatus === 'rejected' ? 'Rejected' : 'Approved',
+                e.isVoid ? (e.voidReason ?? '') : e.approvalStatus === 'rejected' ? (e.rejectionReason ?? '') : '',
                 e.notes ?? '', e.createdByName ?? '',
             ]),
         );

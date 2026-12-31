@@ -1,7 +1,8 @@
 'use client';
-import React from 'react';
+import React, { useState } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
+import Pagination from '@/components/Pagination';
 import { Receipt, RefreshCw, CreditCard, Smartphone, DollarSign, Landmark } from 'lucide-react';
 import { useApi, formatMoney, formatDate } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
@@ -34,7 +35,13 @@ export default function PaymentsPage() {
     const L = useLabels();
     const { currency } = useWorkspace();
     const { data, error } = useApi<PaymentLedger>('/payments');
+    const [currentPage, setCurrentPage] = useState(1);
+    const PAGE_SIZE = 10;
     const money = (v: number) => formatMoney(v, currency);
+    const allPayments = data?.payments ?? [];
+    const totalPages = Math.max(1, Math.ceil(allPayments.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const pagedPayments = allPayments.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
     const collected = data ? data.summary.onlineTotal + data.summary.offlineTotal : 0;
     const share = (v: number) => (collected > 0 ? `${Math.round((v / collected) * 100)}% of total` : undefined);
@@ -79,7 +86,7 @@ export default function PaymentsPage() {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {data.payments.map(p => {
+                                        {pagedPayments.map(p => {
                                             const Icon = modeIcon[p.paymentMethod] || (p.status === 'refunded' ? RefreshCw : CreditCard);
                                             const sc = statusConfig[p.status] ?? { cls: 'badge-secondary', label: p.status };
                                             const refund = p.status === 'refunded';
@@ -110,6 +117,13 @@ export default function PaymentsPage() {
                                     </tbody>
                                 </table>
                             </div>
+                            <Pagination
+                                currentPage={safePage}
+                                totalItems={allPayments.length}
+                                pageSize={PAGE_SIZE}
+                                onPageChange={setCurrentPage}
+                                recordLabel="payments"
+                            />
                         </div>
                     </>
                 )}

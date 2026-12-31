@@ -125,7 +125,8 @@ function getNotificationStyle(moduleName: string, priority: string) {
     }
 }
 
-export default function NotificationCenter() {
+/** `showBadge`: the red unread count on the bell. The academy panel hides it (owner's choice); the parent portal shows it. */
+export default function NotificationCenter({ showBadge = true }: { showBadge?: boolean } = {}) {
     const router = useRouter();
     const session = useSession();
     const pathname = usePathname();
@@ -361,7 +362,7 @@ export default function NotificationCenter() {
             >
                 <Bell size={18} />
 
-                {unreadCount > 0 && (
+                {showBadge && unreadCount > 0 && (
                     <span
                         style={{
                             position: 'absolute',

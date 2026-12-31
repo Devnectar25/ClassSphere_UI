@@ -1,8 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Plus, RefreshCw, Pause, Play, Ban, Search, Pencil, Calendar, CheckCircle2, CreditCard } from 'lucide-react';
 import Modal from '@/components/Modal';
+import Pagination from '@/components/Pagination';
 import SelectMenu from '@/components/SelectMenu';
 import RazorpayTestCheckout, { RAZORPAY_TEST_ENABLED } from '@/app/dashboard/fees/razorpay-test-checkout';
 import { useSession } from '@/lib/session';
@@ -54,7 +55,13 @@ export default function Memberships() {
     const [adding, setAdding] = useState(false);
     const [renewing, setRenewing] = useState<Membership | null>(null);
     const [editing, setEditing] = useState<Membership | null>(null);
+    const [currentPage, setCurrentPage] = useState(1);
+    const PAGE_SIZE = 10;
     const action = useSubmit();
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [tab, search]);
 
     const counts = useMemo(() => {
         const c: Record<string, number> = {};
@@ -68,6 +75,9 @@ export default function Memberships() {
     const rows = data
         .filter(m => tab === 'all' || (tab === 'unpaid' ? isUnpaid(m) : m.state === tab))
         .filter(m => !search.trim() || `${m.studentName} ${m.planName} ${m.enrollmentNumber}`.toLowerCase().includes(search.trim().toLowerCase()));
+    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const pagedRows = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
     const act = async (m: Membership, verb: 'pause' | 'resume' | 'cancel') => {
         const prompts = {
@@ -143,7 +153,7 @@ export default function Memberships() {
                                             No memberships match this filter.
                                         </td>
                                     </tr>
-                                ) : rows.map(m => {
+                                ) : pagedRows.map(m => {
                                     const initials = m.studentName
                                         .split(/\s+/)
                                         .filter(Boolean)
@@ -275,6 +285,13 @@ export default function Memberships() {
                             </tbody>
                         </table>
                     </div>
+                    <Pagination
+                        currentPage={safePage}
+                        totalItems={rows.length}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setCurrentPage}
+                        recordLabel="memberships"
+                    />
                 </div>
             )}
 

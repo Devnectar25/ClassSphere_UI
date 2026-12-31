@@ -1,8 +1,8 @@
 'use client';
-import { Children, useMemo, useState } from 'react';
+import { Children, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { TrendingUp, AlertTriangle, Clock, Receipt, Undo2, Landmark, Users, Trophy, Building, BadgeCheck, Bell, Mail, FileDown, FileSpreadsheet, FileText, Download,
+import { TrendingUp, AlertTriangle, Clock, Receipt, Undo2, Landmark, Users, Trophy, Building, BadgeCheck, Bell, BellRing, Mail, FileDown, FileSpreadsheet, FileText, Download,
     LayoutDashboard, CreditCard, CalendarClock, ClipboardCheck, Coins, BarChart3, ArrowUpRight, ArrowDownRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import Pagination from '@/components/Pagination';
 import Topbar from '@/components/Topbar';
@@ -55,6 +55,13 @@ const FINANCE_CSS = `
 .fin-table td.wrap { overflow-wrap: anywhere; }
 .fin-table td.nowrap { white-space: nowrap; }
 .fin-actions { display: inline-flex; gap: 2px; }
+.fin-act { display: inline-flex; flex-direction: column; gap: 4px; align-items: stretch; min-width: 82px; }
+.fin-act button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--cs-border); background: #fff; font-size: 11.5px; font-weight: 600; color: var(--cs-text); cursor: pointer; white-space: nowrap; justify-content: flex-start; }
+.fin-act button:hover { background: var(--cs-surface-2, #F8FAFC); }
+.fin-act button.mail { color: #1D4ED8; border-color: #BFDBFE; }
+.fin-act button.mail:hover { background: #EFF6FF; }
+.fin-act button.remind { color: #B45309; border-color: #FDE68A; }
+.fin-act button.remind:hover { background: #FFFBEB; }
 `;
 
 const ENTRY_WORD: Record<string, string> = { music: 'Performance & show entry', dance: 'Performance entry', creative: 'Exhibition entry', karate: 'Event / grading entry', sports: 'Event entry', tuition: 'Event entry' };
@@ -68,7 +75,9 @@ const STATUS_BADGE: Record<string, string> = {
     overdue: 'badge-danger', rejected: 'badge-danger', failed: 'badge-danger', cancelled: 'badge-secondary', waived: 'badge-secondary',
 };
 const words = (s: string) => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
-const Badge = ({ status }: { status: string }) => <span className={`badge ${STATUS_BADGE[status] ?? 'badge-secondary'}`}>{words(status)}</span>;
+const Badge = ({ status, label }: { status: string; label?: string }) => <span className={`badge ${STATUS_BADGE[status] ?? 'badge-secondary'}`}>{label ?? words(status)}</span>;
+/** An invoice's status in the Invoices page's words: a voided invoice is "Voided" (QA O-20) */
+const invoiceStatusLabel = (s: string) => (s === 'cancelled' ? 'Voided' : words(s));
 
 function financialYears(today: string) {
     const [y, m] = today.split('-').map(Number);
@@ -77,7 +86,8 @@ function financialYears(today: string) {
 }
 const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
-/** Excel (SpreadsheetML 2003): opens in Excel, LibreOffice and Google Sheets without any library. */
+/** Excel (SpreadsheetML 2003): opens in Excel, LibreOffice and Google Sheets without any library. Saved as .xml (its real
+ * format): named .xls, Excel warned that the format and the extension do not match (QA O-12). */
 function downloadExcel(filename: string, title: string, columns: Array<{ label: string; type: string }>, rows: Array<Array<string | number>>) {
     const esc = (s: unknown) => String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]!);
     const cell = (v: string | number, type: string) => (type === 'money' || type === 'number') && v !== '' && Number.isFinite(Number(v))
@@ -89,7 +99,7 @@ function downloadExcel(filename: string, title: string, columns: Array<{ label: 
 <Row>${columns.map(c => `<Cell ss:StyleID="h"><Data ss:Type="String">${esc(c.label)}</Data></Cell>`).join('')}</Row>
 ${rows.map(r => `<Row>${r.map((v, i) => cell(v, columns[i]?.type ?? 'text')).join('')}</Row>`).join('\n')}
 </Table></Worksheet></Workbook>`;
-    const url = URL.createObjectURL(new Blob([xml], { type: 'application/vnd.ms-excel' }));
+    const url = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }));
     const a = document.createElement('a');
     a.href = url; a.download = filename;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
@@ -132,7 +142,8 @@ export default function FinancePage() {
     return (
         <>
             <Topbar title="Finance" subtitle="Revenue, dues, payments, expenses, salaries, refunds and credits of the academy in one place" />
-            <div className="page-content" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* The app's page wrapper (padding, column, gap) like every other dashboard page */}
+            <div className="page-body">
                 <style>{FINANCE_CSS}</style>
                 <div className="cs-card" style={{ padding: 0, overflow: 'hidden' }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '14px 18px' }}>
@@ -293,7 +304,10 @@ function Overview({ money, period, perms, setTab, category }: Ctx) {
     const r = data.revenue, ap = data.approvals;
     const remind = async () => {
         const res = await run(() => api<Json>('/finance', { method: 'POST', body: JSON.stringify({ action: 'send_reminders', kind: 'due_soon' }) }));
-        if (res) { await successDialog('Reminders sent', `${res.notified} parent reminder(s) for ${res.invoices} invoice(s) due in the next 7 days.`); reload(); }
+        if (!res) return;
+        if (res.notified > 0) await successDialog('Reminders sent', `${res.notified} parent reminder(s) for ${res.invoices} invoice(s) due in the next 7 days.`);
+        else await errorDialog(res.invoices ? 'Their parents have no portal sign-in yet, or were already reminded today.' : 'No invoice is due in the next 7 days.', 'No reminder was sent');
+        reload();
     };
     return (
         <>
@@ -368,26 +382,52 @@ function Overview({ money, period, perms, setTab, category }: Ctx) {
     );
 }
 
+/** The search box applies itself a moment after typing stops (no Search button); Enter applies it at once. */
+function useLiveSearch(search: string, setQuery: (q: string) => void) {
+    useEffect(() => {
+        const timer = setTimeout(() => setQuery(search.trim()), 400);
+        return () => clearTimeout(timer);
+    }, [search, setQuery]);
+}
+
 function Revenue({ money, period, perms, category }: Ctx) {
     const [status, setStatus] = useState('');
     const [source, setSource] = useState('');
     const [search, setSearch] = useState('');
     const [query, setQuery] = useState('');
-    const qs = `&status=${status}&source=${source}&search=${encodeURIComponent(query)}`.replace(/&[a-z]+=(?=&|$)/g, '');
+    useLiveSearch(search, setQuery);
+    // "Other fee" chosen: a second search for the fee's name (exam fee, late fee, …), with the period's other-fee names suggested
+    const [feeSearch, setFeeSearch] = useState('');
+    const [feeName, setFeeName] = useState('');
+    useLiveSearch(feeSearch, setFeeName);
+    const chooseSource = (value: string) => { setSource(value); if (value !== 'other') { setFeeSearch(''); setFeeName(''); } };
+    const qs = `&status=${status}&source=${source}&search=${encodeURIComponent(query)}&feeName=${source === 'other' ? encodeURIComponent(feeName) : ''}`.replace(/&[a-zA-Z]+=(?=&|$)/g, '');
     const { data, error } = useApi<Json>(period ? `/finance?view=fees&${period}${qs}` : null);
     const emailInvoice = async (inv: Json) => {
         if (!(await confirmDialog('Email this invoice?', `${inv.invoice_number} goes to the parents of ${inv.student}.`, 'Send email'))) return;
         await run(() => api('/finance', { method: 'POST', body: JSON.stringify({ action: 'email_invoice', invoiceId: inv.invoice_id, portalUrl: `${window.location.origin}/login` }) }), 'Invoice emailed');
     };
-    const remind = (inv: Json) => run(() => api('/finance', { method: 'POST', body: JSON.stringify({ action: 'send_reminders', invoiceIds: [inv.invoice_id] }) }), 'Reminder sent to the parent portal');
+    const remind = async (inv: Json) => {
+        const res = await run(() => api<Json>('/finance', { method: 'POST', body: JSON.stringify({ action: 'send_reminders', invoiceIds: [inv.invoice_id] }) }));
+        if (!res) return;
+        // "Reminder sent" only when a parent was actually reminded (QA O-8)
+        if (res.notified > 0) await successDialog('Reminder sent to the parent portal');
+        else await errorDialog('No parent of this student has a portal sign-in yet, or this invoice was already reminded today.', 'No reminder was sent');
+    };
     return (
         <Section title="Fee and revenue records" subtitle="Every invoice of the period: program fees and one-off charges" icon={FileText} action={<Link href="/dashboard/invoices" className="btn-secondary"><FileDown size={14} /> Invoices (PDF, void)</Link>}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '12px', alignItems: 'flex-end' }}>
-                <div style={{ minWidth: 170 }}><SelectMenu label="Status" value={status} onChange={setStatus} placeholder="All statuses" options={['pending', 'partially_paid', 'overdue', 'paid', 'waived', 'cancelled'].map(s => ({ value: s, label: words(s) }))} /></div>
-                <div style={{ minWidth: 210 }}><SelectMenu label="Fee source" value={source} onChange={setSource} placeholder="All sources" options={['program', 'tournament_entry', 'event_entry', 'rental', 'welcome_kit', 'other'].map(s => ({ value: s, label: sourceLabel(s, category) }))} /></div>
-                <form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }} style={{ display: 'flex', gap: '6px' }}>
-                    <input className="cs-input" placeholder="Student, parent or invoice" value={search} maxLength={100} onChange={e => setSearch(e.target.value)} aria-label="Search" />
-                    <button className="btn-secondary" type="submit">Search</button>
+                <div style={{ minWidth: 170 }}><SelectMenu label="Status" value={status} onChange={setStatus} placeholder="All statuses" options={['pending', 'partially_paid', 'overdue', 'paid', 'waived', 'cancelled'].map(s => ({ value: s, label: invoiceStatusLabel(s) }))} /></div>
+                <div style={{ minWidth: 210 }}><SelectMenu label="Fee source" value={source} onChange={chooseSource} placeholder="All sources" options={['program', 'tournament_entry', 'event_entry', 'rental', 'welcome_kit', 'other'].filter(s => s !== 'tournament_entry' || category === 'sports' || category === 'karate').map(s => ({ value: s, label: sourceLabel(s, category) }))} /></div>
+                {source === 'other' && (
+                    <form onSubmit={e => { e.preventDefault(); setFeeName(feeSearch.trim()); }} style={{ display: 'flex', flex: '0 1 260px', minWidth: 220 }}>
+                        <input className="cs-input" type="search" list="other-fee-names" placeholder="Search other fees (e.g. exam fee)" value={feeSearch} maxLength={100}
+                            onChange={e => setFeeSearch(e.target.value)} aria-label="Search other fees" style={{ width: '100%' }} autoFocus />
+                        <datalist id="other-fee-names">{(data?.otherFeeNames ?? []).map((n: string) => <option key={n} value={n} />)}</datalist>
+                    </form>
+                )}
+                <form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }} style={{ display: 'flex', flex: '1 1 380px', minWidth: 280 }}>
+                    <input className="cs-input" type="search" placeholder="Search student, parent, invoice or fee" value={search} maxLength={100} onChange={e => setSearch(e.target.value)} aria-label="Search" style={{ width: '100%' }} />
                 </form>
             </div>
             {!data ? <PageState error={error} /> : (
@@ -395,7 +435,7 @@ function Revenue({ money, period, perms, category }: Ctx) {
                     <p style={{ fontSize: '12.5px', color: 'var(--cs-text-muted)', margin: '0 0 8px' }}>
                         Invoices due in the period · total {money(data.totals.total)} · paid {money(data.totals.paid)} · outstanding {money(data.totals.balance)} · {data.totals.count} record(s){data.truncated ? ' (first 1,000)' : ''}
                     </p>
-                    <Table label="invoices" fit numeric={[3, 4, 5]} head={['Invoice', 'Student', 'Program / fee', 'Total', 'Paid', 'Outstanding', 'Due', 'Status', '']} empty={data.rows.length === 0}>
+                    <Table label="invoices" fit numeric={[3, 4, 5]} head={['Invoice', 'Student', 'Program / fee', 'Total', 'Paid', 'Outstanding', 'Due', 'Status', perms.write ? 'Actions' : '']} empty={data.rows.length === 0}>
                         {data.rows.map((r: Json) => (
                             <tr key={r.invoice_id}>
                                 <td className="nowrap"><div style={{ fontWeight: 600 }}>{r.invoice_number}</div><div className="fin-sub">{formatDate(r.invoice_date)}</div></td>
@@ -408,13 +448,14 @@ function Revenue({ money, period, perms, category }: Ctx) {
                                 <td className="num">{money(r.paid)}</td>
                                 <td className="num" style={{ fontWeight: 700 }}>{money(r.balance)}</td>
                                 <td className="nowrap">{formatDate(r.due_date)}</td>
-                                <td><Badge status={r.status} /></td>
+                                <td><Badge status={r.status} label={invoiceStatusLabel(r.status)} /></td>
                                 <td className="nowrap">
+                                    {/* Words next to the icons, so it is clear what each does: email the invoice, remind about the unpaid amount */}
                                     {perms.write && r.status !== 'cancelled' && (
-                                        <>
-                                            <button type="button" className="btn-ghost" title="Email to parents" aria-label={`Email ${r.invoice_number}`} onClick={() => emailInvoice(r)}><Mail size={15} /></button>
-                                            {r.balance > 0 && <button type="button" className="btn-ghost" title="Remind parents" aria-label={`Remind about ${r.invoice_number}`} onClick={() => remind(r)}><Bell size={15} /></button>}
-                                        </>
+                                        <div className="fin-act">
+                                            <button type="button" className="mail" title="Email this invoice to the parents" aria-label={`Email ${r.invoice_number} to the parents`} onClick={() => emailInvoice(r)}><Mail size={13} /> Email</button>
+                                            {r.balance > 0 && <button type="button" className="remind" title="Send a fee reminder to the parent portal" aria-label={`Send a reminder about ${r.invoice_number}`} onClick={() => remind(r)}><BellRing size={13} /> Remind</button>}
+                                        </div>
                                     )}
                                 </td>
                             </tr>
@@ -429,14 +470,14 @@ function Revenue({ money, period, perms, category }: Ctx) {
 function Payments({ money, period, perms }: Ctx) {
     const [search, setSearch] = useState('');
     const [query, setQuery] = useState('');
+    useLiveSearch(search, setQuery);
     const { data, error, reload } = useApi<Json>(period ? `/finance?view=payments&${period}${query ? `&search=${encodeURIComponent(query)}` : ''}` : null);
     const [refund, setRefund] = useState<Json | null>(null);
     return (
         <>
             <Section title="Payment transactions" subtitle="Offline and online payments of every status" icon={CreditCard} action={
                 <form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }} style={{ display: 'flex', gap: '6px' }}>
-                    <input className="cs-input" placeholder="Student, invoice, receipt or reference" value={search} maxLength={100} onChange={e => setSearch(e.target.value)} aria-label="Search payments" />
-                    <button className="btn-secondary" type="submit">Search</button>
+                    <input className="cs-input" type="search" placeholder="Search student, invoice, receipt or reference" value={search} maxLength={100} onChange={e => setSearch(e.target.value)} aria-label="Search payments" style={{ width: 'min(440px, 70vw)' }} />
                 </form>}>
                 {!data ? <PageState error={error} /> : (
                     <>
@@ -444,7 +485,7 @@ function Payments({ money, period, perms }: Ctx) {
                             Collected {money(data.totals.successful)} · awaiting verification {money(data.totals.pendingVerification)} · rejected {money(data.totals.rejected)} · refunded {money(data.totals.refunded)}
                             {data.totals.advanceCredit > 0 ? ` · held as credit ${money(data.totals.advanceCredit)}` : ''}
                         </p>
-                        <Table label="payments" fit head={['Transaction', 'Student', 'Branch', 'Date', 'Method', 'Amount', 'Status', 'Received by', '']} empty={data.rows.length === 0}>
+                        <Table label="payments" fit numeric={[5]} head={['Transaction', 'Student', 'Branch', 'Date', 'Method', 'Amount', 'Status', 'Received by', '']} empty={data.rows.length === 0}>
                             {data.rows.map((p: Json) => {
                                 const left = Math.round((p.amount - p.refunded) * 100) / 100;
                                 return (
@@ -460,7 +501,7 @@ function Payments({ money, period, perms }: Ctx) {
                                             <div>{p.method}</div>
                                             {p.reference && <div style={{ fontSize: 11, color: 'var(--cs-text-muted)', maxWidth: 150, overflowWrap: 'anywhere' }}>{p.reference}</div>}
                                         </td>
-                                        <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{money(p.amount)}{p.refunded > 0 && <div style={{ fontSize: 11, color: '#B91C1C' }}>refunded {money(p.refunded)}</div>}</td>
+                                        <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{money(p.amount)}{p.refunded > 0 && <div style={{ fontSize: 11, color: '#B91C1C' }}>refunded {money(p.refunded)}</div>}</td>
                                         <td><Badge status={p.status} />{p.advance && <div style={{ fontSize: 11, color: 'var(--cs-text-muted)' }}>held as credit</div>}</td>
                                         <td>{p.received_by ?? '—'}</td>
                                         <td style={{ whiteSpace: 'nowrap' }}>{perms.write && p.status === 'successful' && !p.advance && left > 0 && (
@@ -689,7 +730,7 @@ function Credits({ money, period }: Ctx) {
         <>
             <Section title="Credit balances" subtitle="Not revenue: applied to later fees" icon={Coins}>
                 <p style={{ fontSize: '12.5px', color: 'var(--cs-text-muted)', margin: '0 0 8px' }}>Available {money(data.totals.available)} · generated {money(data.totals.generated)} · used {money(data.totals.consumed)}. Credits come from course transfers, withdrawals and payments beyond the dues; they are applied to later fees and are never counted as collected revenue.</p>
-                <Table label="learners" head={['Student', 'Branch', 'Generated', 'Used', 'Available', 'Entries']} empty={data.rows.length === 0}>
+                <Table label="students" head={['Student', 'Branch', 'Generated', 'Used', 'Available', 'Entries']} empty={data.rows.length === 0}>
                     {data.rows.map((r: Json) => <tr key={r.student_id}><td>{r.student}</td><td>{r.branch ?? '—'}</td><td>{money(r.generated)}</td><td>{money(r.consumed)}</td><td style={{ fontWeight: 700 }}>{money(r.available)}</td><td>{r.entries}</td></tr>)}
                 </Table>
             </Section>
@@ -727,7 +768,7 @@ function Reports({ money, period, perms }: Ctx) {
                 <div style={{ minWidth: 240 }}><SelectMenu label="Report" value={type} onChange={setType} placeholder="Report" required options={options} /></div>
                 {data && <>
                     <button type="button" className="btn-secondary" onClick={() => downloadCsv(`${file}.csv`, columns.map(c => c.label), all.map(plain))}><Download size={14} /> CSV</button>
-                    <button type="button" className="btn-secondary" onClick={() => downloadExcel(`${file}.xls`, data.title, columns, all.map(r => columns.map(c => r[c.key] ?? '')))}><FileSpreadsheet size={14} /> Excel</button>
+                    <button type="button" className="btn-secondary" onClick={() => downloadExcel(`${file}.xml`, data.title, columns, all.map(r => columns.map(c => r[c.key] ?? '')))}><FileSpreadsheet size={14} /> Excel</button>
                     <button type="button" className="btn-secondary" onClick={() => downloadPdf(`${file}.pdf`, data.title, columns.map(c => c.label), all.map(r => columns.map(c => fmt(r[c.key], c.type))))}><FileText size={14} /> PDF</button>
                 </>}
             </div>}>
