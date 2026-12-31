@@ -130,9 +130,10 @@ export default function AdvisoryRequestsPage() {
 
     const respondToAbsence = async (request: AbsenceRequest, status: 'approved' | 'rejected') => {
         if (status === 'rejected' && !(await confirmDialog(
-            'Cancel absence request?',
-            `Cancel the absence request for ${request.studentName} on ${formatDateRange(request)}?`,
-            'Yes, cancel request',
+            // The academy declines the request: "Reject", not "Cancel" (which reads as the parent withdrawing it; QA O-18)
+            'Reject absence request?',
+            `Reject the absence request for ${request.studentName} on ${formatDateRange(request)}? The parent is told it was not approved.`,
+            'Yes, reject',
             { icon: 'warning' }
         ))) return;
         setUpdatingId(request.requestId);
@@ -184,7 +185,7 @@ export default function AdvisoryRequestsPage() {
             <div className="page-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                     <div>
-                        <div style={{ fontSize: 20, fontWeight: 750, color: 'var(--cs-text-primary)' }}>Coach inbox</div>
+                        <div style={{ fontSize: 20, fontWeight: 750, color: 'var(--cs-text-primary)' }}>Requests inbox</div>
                         <div style={{ marginTop: 4, fontSize: 13, color: 'var(--cs-text-muted)' }}>
                             {counts.advisory.pending + counts.absence.pending} pending {counts.advisory.pending + counts.absence.pending === 1 ? 'request' : 'requests'} across both categories
                         </div>
@@ -310,7 +311,7 @@ export default function AdvisoryRequestsPage() {
                                     </div>
                                     {request.requesterName && <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--cs-text-muted)' }}><UserRound size={14} /> Requested by {request.requesterName}</div>}
                                     {pending && <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'auto', paddingTop: 2 }}>
-                                        <button type="button" className="btn-secondary" disabled={updatingId === request.requestId} onClick={() => void respondToAbsence(request, 'rejected')}>{updatingId === request.requestId ? 'Saving…' : 'Cancel'}</button>
+                                        <button type="button" className="btn-secondary" disabled={updatingId === request.requestId} onClick={() => void respondToAbsence(request, 'rejected')}>{updatingId === request.requestId ? 'Saving…' : 'Reject'}</button>
                                         <button type="button" className="btn-primary" disabled={updatingId === request.requestId} onClick={() => void respondToAbsence(request, 'approved')}>{updatingId === request.requestId ? 'Saving…' : 'Confirm'}</button>
                                     </div>}
                                 </article>

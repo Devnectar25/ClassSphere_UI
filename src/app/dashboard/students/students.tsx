@@ -22,6 +22,7 @@ import IssueWelcomeKitModal, { type IssueKitStudentOption } from '@/features/wel
 import StudentWelcomeKitTab, { type StudentWelcomeKitInfo } from '@/features/welcome-kit/StudentWelcomeKitTab';
 import { welcomeKitService } from '@/features/welcome-kit/service';
 import type { KitTemplate } from '@/features/welcome-kit/types';
+import { useAutoClose } from '@/lib/use-auto-close';
 
 interface Student {
     studentId: string;
@@ -404,6 +405,8 @@ export default function StudentsPage() {
     const [transferConsumption, setTransferConsumption] = useState<ConsumptionView | null>(null);
     const [transferPreview, setTransferPreview] = useState<TransferPreview | null>(null);
     const canFinance = can(session, 'billing.write');
+    // Instructors have no billing access: no Fees column or installment filter (QA E2E-13)
+    const canSeeFees = can(session, 'billing.read');
     const [transferSaving, setTransferSaving] = useState(false);
     const [transferError, setTransferError] = useState<string | null>(null);
     const [transferSuccess, setTransferSuccess] = useState<string | null>(null);
@@ -1779,8 +1782,9 @@ export default function StudentsPage() {
                     phone: formattedPhone,
                     batchId: editForm.batchId || undefined,
                     branchId: editForm.branchId || undefined,
-                    feeStatus: editFeeLocked ? undefined : editForm.feeStatus,
-                    feeAmount: editFeeLocked ? undefined : editForm.feeAmount || undefined,
+                    // Fees are changed by roles that may record payments (QA-A-01)
+                    feeStatus: editFeeLocked || !canFinance ? undefined : editForm.feeStatus,
+                    feeAmount: editFeeLocked || !canFinance ? undefined : editForm.feeAmount || undefined,
                 }),
             });
             setEditingStudent(null);
@@ -2213,7 +2217,7 @@ export default function StudentsPage() {
                                 ))}
                             </select>
                         </div>
-                        <div style={{
+                        {canSeeFees && <div style={{
                             display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0 10px', height: '34px', borderRadius: '8px',
                             flex: '1 1 0', minWidth: 0,
                             border: `1px solid ${installmentFilter !== 'all' ? 'var(--cs-primary)' : 'var(--cs-border)'}`,
@@ -2232,7 +2236,7 @@ export default function StudentsPage() {
                                 <option value="2">2 installments remaining</option>
                                 <option value="3plus">3 or more remaining</option>
                             </select>
-                        </div>
+                        </div>}
 
                         {/* Active filter count & Reset button */}
                         {hasActiveFilters && (
@@ -2275,14 +2279,14 @@ export default function StudentsPage() {
                                         <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '11%' }}>Guardian</th>
                                         <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'left', width: '9%' }}>Joined</th>
                                         <th style={{ padding: '12px 4px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '8%' }}>Status</th>
-                                        <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '13%' }}>Fees</th>
+                                        {canSeeFees && <th style={{ padding: '12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'center', width: '13%' }}>Fees</th>}
                                         <th style={{ padding: '12px 14px 12px 6px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--cs-text-muted)', textAlign: 'right', width: '7%' }}>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {data.students.length === 0 ? (
                                         <tr>
-                                            <td colSpan={9} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--cs-text-muted)' }}>
+                                            <td colSpan={canSeeFees ? 9 : 8} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--cs-text-muted)' }}>
                                                 <div style={{ fontSize: '14px', marginBottom: '14px', color: 'var(--cs-text-secondary)', fontWeight: 500 }}>
                                                     {hasActiveFilters
                                                         ? `No ${L.studentsLower} found matching the selected branch, ${L.courseLower}, or ${L.batchLower} filters.`
@@ -2485,7 +2489,7 @@ export default function StudentsPage() {
                                                     </td>
 
                                                     {/* Fees Badge */}
-                                                    <td style={{ padding: '12px 6px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                                    {canSeeFees && <td style={{ padding: '12px 6px', textAlign: 'center', verticalAlign: 'middle' }}>
                                                         {s.feeStatus === 'paid' ? (
                                                             <span style={{ fontSize: '11px', fontWeight: 600, padding: '3px 8px', borderRadius: '6px', background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0' }}>
                                                                 Paid
@@ -2519,7 +2523,7 @@ export default function StudentsPage() {
                                                                 )}
                                                             </div>
                                                         )}
-                                                    </td>
+                                                    </td>}
 
                                                     {/* Action */}
                                                     <td style={{ padding: '12px 14px 12px 6px', textAlign: 'right', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
@@ -3725,6 +3729,7 @@ export default function StudentsPage() {
                                         <label className="cs-label">{L.course} Fee (₹)</label>
                                         <input
                                             className="cs-input"
+                                            disabled={!canFinance} // the course's own fee unless the role may set fees (QA-A-01)
                                             type="number"
                                             min="0"
                                             value={feePlanForm.courseFee}
@@ -3746,6 +3751,7 @@ export default function StudentsPage() {
                                             min="0"
                                             max={feePlanForm.courseFee}
                                             placeholder="0"
+                                            disabled={!canFinance}
                                             value={feePlanForm.discountAmount || ''}
                                             style={feePlanForm.discountAmount > feePlanForm.courseFee ? { borderColor: '#EF4444', background: '#FEF2F2' } : undefined}
                                             onChange={e => {
@@ -4041,8 +4047,8 @@ export default function StudentsPage() {
                                     </div>
                                 )}
 
-                                {/* Initial Payment Collection (Optional) */}
-                                <div style={{ padding: '12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                {/* Initial Payment Collection (Optional): only roles that may record payments (QA-A-01) */}
+                                {canFinance && <div style={{ padding: '12px', background: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                     <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
                                         <input
                                             type="checkbox"
@@ -4101,7 +4107,7 @@ export default function StudentsPage() {
                                             </div>
                                         </div>
                                     )}
-                                </div>
+                                </div>}
 
                                 {formError && (
                                     <div style={{
@@ -4583,7 +4589,7 @@ export default function StudentsPage() {
                                                 onChange={e => setAddCourseForm(f => ({ ...f, feeStatus: e.target.value }))}
                                             >
                                                 <option value="pending">Generate Pending Invoice (Default)</option>
-                                                <option value="paid">Mark as Paid (Generate Receipt)</option>
+                                                {canFinance && <option value="paid">Mark as Paid (Generate Receipt)</option>}
                                                 <option value="none">No Initial Invoice / Waived</option>
                                             </select>
                                         </div>
@@ -5291,7 +5297,7 @@ export default function StudentsPage() {
 
                     return (
                         <Modal
-                            title={`Transfer Course — ${viewingStudent?.firstName} ${viewingStudent?.lastName} (${viewingStudent?.enrollmentNumber})`}
+                            title={`Transfer ${L.course} — ${viewingStudent?.firstName} ${viewingStudent?.lastName} (${viewingStudent?.enrollmentNumber})`}
                             onClose={() => { if (!transferSaving) { setTransferringEnrollment(null); } }}
                             maxWidth="780px"
                             style={{ padding: '20px 24px' }}
@@ -5328,8 +5334,8 @@ export default function StudentsPage() {
                                             Current Enrollment (From)
                                         </div>
                                         {([
-                                            ['Student ID', viewingStudent?.enrollmentNumber], ['Branch', transferringEnrollment.branchName], ['Course', `${transferringEnrollment.courseTitle} (${transferringEnrollment.courseCode})`],
-                                            ['Batch', transferringEnrollment.batchName], ['Enrollment date', formatDate(transferConsumption?.assessment.enrollmentDate ?? transferringEnrollment.enrolledAt)],
+                                            [`${L.student} ID`, viewingStudent?.enrollmentNumber], ['Branch', transferringEnrollment.branchName], [L.course, `${transferringEnrollment.courseTitle} (${transferringEnrollment.courseCode})`],
+                                            [L.batch, transferringEnrollment.batchName], ['Enrollment date', formatDate(transferConsumption?.assessment.enrollmentDate ?? transferringEnrollment.enrolledAt)],
                                             ['Status', transferringEnrollment.status.charAt(0).toUpperCase() + transferringEnrollment.status.slice(1)],
                                         ] as Array<[string, string | undefined]>).map(([label, value]) => (
                                             <div key={label} style={{ flex: '1 1 180px' }}>
@@ -5357,7 +5363,7 @@ export default function StudentsPage() {
                                         </div>
 
                                         <div>
-                                            <label className="cs-label">Destination Course <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <label className="cs-label">Destination {L.course} <span style={{ color: '#EF4444' }}>*</span></label>
                                             <select
                                                 className="cs-input"
                                                 value={transferForm.destinationCourseId}
@@ -5365,7 +5371,7 @@ export default function StudentsPage() {
                                                 required
                                                 disabled={!transferForm.destinationBranchId}
                                             >
-                                                <option value="">Select Course</option>
+                                                <option value="">Select {L.course}</option>
                                                 {filterCourses(courses, batches, transferForm.destinationBranchId, transferForm.destinationCourseId).map(c => {
                                                     const isCurrent = c.courseId === transferringEnrollment.courseId;
                                                     const isAlreadyEnrolled = profileData?.enrollments?.some(e =>
@@ -5375,7 +5381,7 @@ export default function StudentsPage() {
                                                     );
                                                     return (
                                                         <option key={c.courseId} value={c.courseId} disabled={Boolean(isAlreadyEnrolled)}>
-                                                            {c.title} ({c.code}){isCurrent ? ' — (Current Course)' : isAlreadyEnrolled ? ' — [Already Enrolled]' : ''}
+                                                            {c.title} ({c.code}){isCurrent ? ` — (Current ${L.course})` : isAlreadyEnrolled ? ' — [Already Enrolled]' : ''}
                                                         </option>
                                                     );
                                                 })}
@@ -5386,7 +5392,7 @@ export default function StudentsPage() {
                                     {/* Destination Batch & Transfer Date */}
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                         <div>
-                                            <label className="cs-label">Destination Batch <span style={{ color: '#EF4444' }}>*</span></label>
+                                            <label className="cs-label">Destination {L.batch} <span style={{ color: '#EF4444' }}>*</span></label>
                                             <select
                                                 className="cs-input"
                                                 value={transferForm.destinationBatchId}
@@ -5394,7 +5400,7 @@ export default function StudentsPage() {
                                                 required
                                                 disabled={!transferForm.destinationCourseId}
                                             >
-                                                <option value="">Select Batch</option>
+                                                <option value="">Select {L.batch}</option>
                                                 {filterBatches(batches, transferForm.destinationBranchId, transferForm.destinationCourseId).map(b => {
                                                     const isCurrentBatch = b.batchId === transferringEnrollment.batchId;
                                                     const cap = b.capacity || 25;
@@ -5402,7 +5408,7 @@ export default function StudentsPage() {
                                                     const isFull = cap > 0 && enrCount >= cap && !isCurrentBatch;
                                                     return (
                                                         <option key={b.batchId} value={b.batchId} disabled={isCurrentBatch || isFull}>
-                                                            {b.name} ({enrCount}/{cap} seats){isCurrentBatch ? ' — (Current Batch)' : isFull ? ' — [Full]' : ''}
+                                                            {b.name} ({enrCount}/{cap} seats){isCurrentBatch ? ` — (Current ${L.batch})` : isFull ? ' — [Full]' : ''}
                                                         </option>
                                                     );
                                                 })}
@@ -5433,13 +5439,10 @@ export default function StudentsPage() {
                                                 onChange={e => setTransferForm(f => ({ ...f, transferReason: e.target.value }))}
                                                 required
                                             >
-                                                <option value="Student Request / Preference">Student Request / Preference</option>
-                                                <option value="Academic Level Progression">Academic Level Progression</option>
                                                 <option value="Student Request / Preference">{L.student} Request / Preference</option>
                                                 <option value="Academic Level Progression">{L.level} Progression</option>
                                                 <option value="Schedule / Timetable Conflict">Schedule / Timetable Conflict</option>
                                                 <option value="Branch Relocation / Transfer">Branch Relocation / Transfer</option>
-                                                <option value="Performance / Instructor Recommendation">Performance / Instructor Recommendation</option>
                                                 <option value="Performance / Instructor Recommendation">Performance / {L.teacher} Recommendation</option>
                                                 <option value="Other">Other</option>
                                             </select>
@@ -5949,7 +5952,7 @@ export default function StudentsPage() {
                                     <label className="cs-label">Fee Status</label>
                                     <select
                                         className="cs-input"
-                                        disabled={editFeeLocked}
+                                        disabled={editFeeLocked || !canFinance}
                                         value={editForm.feeStatus}
                                         onChange={e => {
                                             const status = e.target.value;
@@ -5975,7 +5978,7 @@ export default function StudentsPage() {
                                         min="0"
                                         step="1"
                                         placeholder={editForm.feeStatus === 'none' ? '—' : 'e.g. 5000'}
-                                        disabled={editFeeLocked || editForm.feeStatus === 'none'}
+                                        disabled={editFeeLocked || !canFinance || editForm.feeStatus === 'none'}
                                         value={editForm.feeAmount}
                                         onChange={e => setEditForm({ ...editForm, feeAmount: e.target.value })}
                                         style={{
@@ -5989,6 +5992,11 @@ export default function StudentsPage() {
                             {editFeeLocked && (
                                 <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
                                     This student has an installment schedule or recorded payments. Manage the fees under Fees &amp; Plans.
+                                </div>
+                            )}
+                            {!editFeeLocked && !canFinance && (
+                                <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
+                                    Fees and payments are recorded by Finance or an administrator.
                                 </div>
                             )}
 
@@ -6110,6 +6118,8 @@ function CredentialsDialog({
     const [sendingEmail, setSendingEmail] = useState(false);
     const [emailSent, setEmailSent] = useState(false);
     const [emailError, setEmailError] = useState<string | null>(null);
+    // Once the email is sent the pop-up closes itself after a few seconds
+    useAutoClose(emailSent, onClose);
     const { workspace } = useWorkspace();
     const academy = workspace?.organization.name ?? 'our academy';
     const portalUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
@@ -6190,7 +6200,7 @@ function CredentialsDialog({
                 </div>
                 {emailSent && (
                     <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#065F46', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', padding: '8px 12px' }}>
-                        Email sent directly to {credentials.email}.
+                        Email sent directly to {credentials.email}. Closing…
                     </div>
                 )}
                 {emailError && (

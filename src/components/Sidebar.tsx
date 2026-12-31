@@ -8,6 +8,7 @@ import {
     Settings, LogOut, ChevronLeft, ChevronRight, Building2,
     Shield, ShieldCheck, UserCog, FileCheck, X, CreditCard as IdCardIcon,
     MapPin, QrCode, Star, Award, Package, Sparkles, Video, Clock, Image as ImageIcon, MessageSquare, Wallet, Banknote, CalendarCheck,
+    Landmark,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { can, clearSession, homePath, saveSession, useSession, type SessionState } from '@/lib/session';
@@ -16,6 +17,7 @@ import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
 import { routeHiddenForRole, routePermission } from '@/lib/route-permissions';
+import { routeTurnedOffForRole, usePageAccess } from '@/lib/page-access';
 
 const navGroups = [
     {
@@ -33,6 +35,7 @@ const navGroups = [
     {
         label: 'Finance',
         items: [
+            { href: '/dashboard/finance', icon: Landmark, label: 'Finance Overview', permission: 'reports.read' },
             { href: '/dashboard/fees', icon: CreditCard, label: 'Dues', permission: 'billing.read' },
             { href: '/dashboard/invoices', icon: Receipt, label: 'Invoice', permission: 'billing.read' },
             { href: '/dashboard/expenses', icon: Wallet, label: 'Expenses', permission: 'expenses.read' },
@@ -92,6 +95,7 @@ export default function Sidebar() {
 
     const router = useRouter();
     const session = useSession();
+    const pageAccess = usePageAccess();
     const { workspace } = useWorkspace();
     const { config } = useAcademyCategory();
     const L = useLabels();
@@ -116,7 +120,6 @@ export default function Sidebar() {
         '/dashboard/settings': L.navSettings,
     };
     const logoUrl = workspace?.organization.branding.logoUrl;
-    const branchScoped = !!session?.session.branchId;
     const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
     const [pendingHref, setPendingHref] = useState<string | null>(null);
 
@@ -199,7 +202,8 @@ export default function Sidebar() {
                 <nav className="no-scrollbar" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 10px' }}>
                     {menuGroups.map(group => {
                         const role = session?.session.role ?? '';
-                        const items = group.items.filter(item => can(session, item.permission) && !('hideFor' in item && (item.hideFor as string[] | undefined)?.includes(role)) && !routeHiddenForRole(item.href, role));
+                        const items = group.items.filter(item => can(session, item.permission) && !('hideFor' in item && (item.hideFor as string[] | undefined)?.includes(role)) && !routeHiddenForRole(item.href, role)
+                            && !routeTurnedOffForRole(item.href, role, pageAccess));
                         if (items.length === 0) return null;
                         return (
                             <div key={group.label} style={{ marginBottom: '8px' }}>
@@ -239,11 +243,7 @@ export default function Sidebar() {
 
                 {/* Bottom */}
                 <div style={{ borderTop: '1px solid var(--cs-border)', padding: '8px 10px' }}>
-                    {!collapsed && branchScoped && session && (
-                        <div style={{ padding: '4px 14px 0', fontSize: '14px', fontWeight: 600, color: 'var(--cs-text-secondary)', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <Building2 size={18} /> {workspace?.branches.find(b => b.branchId === session.session.branchId)?.name ?? 'Your branch'}
-                        </div>
-                    )}
+                    {/* The branch of staff and role users is shown in the top bar (next to the notifications) */}
                     {session?.user.isPlatformAdmin && (
                         <Link href="/admin" onClick={() => setMobileOpen(false)} style={{ textDecoration: 'none' }}>
                             <div className="sidebar-link" style={collapsed ? { justifyContent: 'center', padding: '12px' } : {}}>

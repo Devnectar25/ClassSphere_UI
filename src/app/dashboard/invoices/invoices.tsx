@@ -44,6 +44,8 @@ interface Invoice {
     paidOn: string | null;
     payments?: PaymentTerm[];
     items?: Array<{ itemId: string; itemType: string; description: string; amount: number; subjectId: string | null }>;
+    /** Unpaid, no credit, not a fee plan installment: the API allows voiding it (QA B-07) */
+    voidable?: boolean;
 }
 
 interface Ledger {
@@ -85,9 +87,11 @@ const isTournamentFee = (inv: { designation?: string | null }) => /^Tournament E
 
 export default function InvoicesPage() {
     const L = useLabels();
-    const { category } = useAcademyCategory();
+    const { category, config } = useAcademyCategory();
     const session = useSession();
     const canCollect = can(session, 'billing.write');
+    // The monthly cycle bills every branch, so only academy-wide users run it (the API refuses branch users; QA O-13)
+    const canRunCycle = canCollect && session?.session.role !== 'BranchManager';
     const { currency } = useWorkspace();
     const { data, error, reload } = useApi<Ledger>('/invoices');
     const [search, setSearch] = useState('');
@@ -107,7 +111,39 @@ export default function InvoicesPage() {
     const [waiveError, setWaiveError] = useState<string | null>(null);
     const [waiving, setWaiving] = useState(false);
 
-    const money = (v: number) => formatMoney(v, currency);
+    // Paise are shown when there are any, so amounts match the PDF and the Dues page (QA B-18: ₹510.25 was listed as ₹510)
+    const money = (v: number) => formatMoney(v, currency, Math.round(Number(v || 0) * 100) % 100 === 0 ? 0 : 2);
+    // "Tournament fees" is a sports concept: the filter shows only when the academy has tournaments, or such invoices exist (QA B-17)
+    const showTournamentFilter = config.sidebar.some(g => g.items.some(i => i.section === 'tournaments'))
+        || (data?.invoices ?? []).some(isTournamentFee);
+
+    // Void an unpaid invoice, with a required reason (QA B-07)
+    const [voidingInvoice, setVoidingInvoice] = useState<Invoice | null>(null);
+    const [voidReason, setVoidReason] = useState('');
+    const [voidError, setVoidError] = useState<string | null>(null);
+    const [voidBusy, setVoidBusy] = useState(false);
+    const handleVoidSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!voidingInvoice) return;
+        const reason = voidReason.trim();
+        if (reason.length < 5) {
+            setVoidError('Enter the reason for voiding this invoice (at least 5 characters).');
+            return;
+        }
+        setVoidBusy(true);
+        setVoidError(null);
+        try {
+            await api('/invoices', { method: 'PATCH', body: JSON.stringify({ action: 'void', invoiceId: voidingInvoice.invoiceId, reason }) });
+            setNotice(`Invoice ${voidingInvoice.invoiceNumber} has been voided.`);
+            setVoidingInvoice(null);
+            setVoidReason('');
+            reload();
+        } catch (err) {
+            setVoidError((err as Error).message);
+        } finally {
+            setVoidBusy(false);
+        }
+    };
 
     const handleWaiveSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -176,7 +212,7 @@ export default function InvoicesPage() {
     };
 
     const generateCycle = async () => {
-        if (!(await confirmDialog('Generate invoices?', `This creates this month's ${L.tuitionFee.toLowerCase()} invoices for all actively enrolled ${L.studentsLower}.`, 'Generate'))) return;
+        if (!(await confirmDialog('Generate invoices?', `This creates this month's ${L.tuitionFee.toLowerCase()} invoices for actively enrolled ${L.studentsLower} without a fee plan: each one is the ${L.courseLower} fee divided over its duration (one month, term or year at a time), never more than the ${L.courseLower} fee in total.`, 'Generate'))) return;
         setBusy(true);
         try {
             const res = await api<{ invoicesGenerated: number; totalBilled: number }>('/invoices', {
@@ -251,6 +287,8 @@ export default function InvoicesPage() {
         if (activeTab === 'overdue') {
             return inv.status === 'overdue' || inv.overdue_status === 'overdue' || inv.overdue_status === 'in_grace' || inv.overdue_status === 'waived';
         }
+        // Pending = every unpaid invoice not yet overdue, partially paid ones included (QA B-10)
+        if (activeTab === 'pending') return inv.status === 'pending' || inv.status === 'partially_paid';
         return inv.status === activeTab;
     }) ?? [];
 
@@ -497,14 +535,14 @@ export default function InvoicesPage() {
                                             )}
                                         </div>
 
-                                        {/* Fee type: course fees or tournament entry fees */}
-                                        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Fee type">
-                                            {([['all', 'All fees'], ['course', 'Course fees'], ['tournament', 'Tournament fees']] as const).map(([id, label]) => (
+                                        {/* Fee type: course fees or tournament entry fees; only where the academy has tournaments (QA B-17) */}
+                                        {showTournamentFilter && <div className="flex flex-wrap gap-2" role="tablist" aria-label="Fee type">
+                                            {([['all', 'All fees'], ['course', `${L.course} fees`], ['tournament', 'Tournament fees']] as const).map(([id, label]) => (
                                                 <button key={id} type="button" role="tab" aria-selected={feeType === id} onClick={() => { setFeeType(id); setOffset(0); }}
                                                     className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border cursor-pointer ${feeType === id ? 'text-white' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
                                                     style={feeType === id ? { background: 'var(--cs-primary)', borderColor: 'var(--cs-primary)' } : undefined}>{label}</button>
                                             ))}
-                                        </div>
+                                        </div>}
 
                                         {/* Status Filter Tabs */}
                                         <div style={{ display: 'inline-flex', background: 'var(--cs-surface-2)', padding: '3px', borderRadius: '10px', border: '1px solid var(--cs-border)', gap: '3px' }}>
@@ -537,7 +575,7 @@ export default function InvoicesPage() {
                                     </div>
 
                                     {/* Action button */}
-                                    {canCollect && (
+                                    {canRunCycle && (
                                         <button
                                             type="button"
                                             onClick={generateCycle}
@@ -847,6 +885,22 @@ export default function InvoicesPage() {
                                                                     </button>
                                                                 )}
 
+                                                                {canCollect && inv.voidable && inv.status !== 'void' && (
+                                                                    <button
+                                                                        type="button"
+                                                                        style={{
+                                                                            padding: '0 10px', height: '32px', fontSize: '11.5px', fontWeight: 600,
+                                                                            display: 'inline-flex', alignItems: 'center', gap: '4px', borderRadius: '8px',
+                                                                            color: 'var(--cs-text-secondary)', border: '1px solid var(--cs-border)', background: 'var(--cs-surface)',
+                                                                            cursor: 'pointer',
+                                                                        }}
+                                                                        onClick={() => { setVoidingInvoice(inv); setVoidReason(''); setVoidError(null); }}
+                                                                        title={`Void invoice ${inv.invoiceNumber} (unpaid)`}
+                                                                    >
+                                                                        <XCircle size={12} /> Void
+                                                                    </button>
+                                                                )}
+
                                                                 {canCollect && inv.balanceAmount > 0 && (
                                                                     <button
                                                                         type="button"
@@ -1019,7 +1073,7 @@ export default function InvoicesPage() {
             </div>
 
             {collecting && (
-                <Modal title={`Collect Term Payment — ${collecting.invoiceNumber}`} onClose={() => setCollecting(null)}>
+                <Modal title={`Collect Payment — ${collecting.invoiceNumber}`} onClose={() => setCollecting(null)}>
                     <form onSubmit={submitPayment} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div style={{ fontSize: '13px', color: 'var(--cs-text-secondary)', background: 'var(--cs-surface-2)', padding: '10px 12px', borderRadius: '8px' }}>
                             <div style={{ fontWeight: 600, color: 'var(--cs-text-primary)' }}>{collecting.studentName}</div>
@@ -1044,7 +1098,7 @@ export default function InvoicesPage() {
 
                         <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                                <label className="cs-label" style={{ margin: 0 }}>Installment / Term Amount</label>
+                                <label className="cs-label" style={{ margin: 0 }}>Amount to collect</label>
                                 <span style={{ fontSize: '11px', color: 'var(--cs-text-muted)' }}>Quick split:</span>
                             </div>
 
@@ -1064,7 +1118,7 @@ export default function InvoicesPage() {
                                         style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '6px', border: '1px solid var(--cs-border)' }}
                                         onClick={() => setPayment({ ...payment, amount: String(Math.round(collecting.balanceAmount / 2)) })}
                                     >
-                                        2 Terms ({money(Math.round(collecting.balanceAmount / 2))})
+                                        Half ({money(Math.round(collecting.balanceAmount / 2))})
                                     </button>
                                 )}
                                 {collecting.balanceAmount > 300 && (
@@ -1074,7 +1128,7 @@ export default function InvoicesPage() {
                                         style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '6px', border: '1px solid var(--cs-border)' }}
                                         onClick={() => setPayment({ ...payment, amount: String(Math.round(collecting.balanceAmount / 3)) })}
                                     >
-                                        3 Terms ({money(Math.round(collecting.balanceAmount / 3))})
+                                        One third ({money(Math.round(collecting.balanceAmount / 3))})
                                     </button>
                                 )}
                             </div>
@@ -1098,7 +1152,7 @@ export default function InvoicesPage() {
                                 Paying {termOf(collecting)} • The invoice PDF with the receipt downloads after payment
                             </span>
                             <button className="btn-primary" type="submit" disabled={busy}>
-                                {busy ? 'Recording…' : 'Record Term Payment'}
+                                {busy ? 'Recording…' : 'Record Payment'}
                             </button>
                         </div>
                     </form>
@@ -1160,6 +1214,59 @@ export default function InvoicesPage() {
                                 style={{ background: '#EF4444', borderColor: '#EF4444' }}
                             >
                                 {waiving ? 'Waiving...' : 'Confirm Waive'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {voidingInvoice && (
+                <Modal title={`Void Invoice — ${voidingInvoice.invoiceNumber}`} onClose={() => setVoidingInvoice(null)}>
+                    <form onSubmit={handleVoidSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                        <div style={{ background: 'var(--cs-surface-2)', padding: '12px 16px', borderRadius: '8px', border: '1px solid var(--cs-border)', fontSize: '13px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>{L.student}:</span>
+                                <span style={{ fontWeight: 600 }}>{voidingInvoice.studentName}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>For:</span>
+                                <span style={{ fontWeight: 600, textAlign: 'right' }}>{voidingInvoice.designation ? formatFeeDesignation(voidingInvoice.designation, category) : '—'}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                <span style={{ color: 'var(--cs-text-muted)' }}>Amount:</span>
+                                <span style={{ fontWeight: 700 }}>{money(voidingInvoice.totalAmount)}</span>
+                            </div>
+                        </div>
+                        <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
+                            The invoice stays on record under &quot;Voided&quot; and no longer counts as due. This cannot be undone.
+                        </div>
+                        <div>
+                            <label className="cs-label" style={{ display: 'block', marginBottom: '6px' }}>
+                                Reason for voiding <span style={{ color: '#EF4444' }}>*</span>
+                            </label>
+                            <textarea
+                                className="cs-input"
+                                rows={3}
+                                maxLength={500}
+                                placeholder="e.g. Billing cycle run by mistake for this month"
+                                value={voidReason}
+                                onChange={e => { setVoidReason(e.target.value); setVoidError(null); }}
+                                required
+                                style={{ width: '100%', resize: 'vertical' }}
+                            />
+                        </div>
+                        {voidError && (
+                            <div role="alert" className="alert alert-danger" style={{ fontSize: '12px', padding: '8px 12px' }}>
+                                {voidError}
+                            </div>
+                        )}
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
+                            <button type="button" className="btn-secondary" onClick={() => setVoidingInvoice(null)} disabled={voidBusy}>
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn-primary" disabled={voidBusy || voidReason.trim().length < 5}
+                                style={{ background: '#EF4444', borderColor: '#EF4444' }}>
+                                {voidBusy ? 'Voiding…' : 'Void Invoice'}
                             </button>
                         </div>
                     </form>

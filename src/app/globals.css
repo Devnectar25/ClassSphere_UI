@@ -2003,3 +2003,8 @@ pre, code { overflow-wrap: anywhere; }
   .salary-summary { align-self: stretch; flex-shrink: 0; }
 }
 @media (max-width: 420px) { .salary-pair { grid-template-columns: 1fr; } }
+
+/* Branch name chip in the top bar (staff and role users): hidden on phones, where the bar has no room */
+@media (max-width: 640px) {
+  .cs-branch-chip { display: none !important; }
+}

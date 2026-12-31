@@ -337,7 +337,8 @@ function buildLabelsFromTerms(spec: CoreTermSpec): CategoryLabels {
         batchesLower,
         studentLower,
         studentsLower,
-        studentIdPrefix: (spec.student === 'Athlete' || spec.course === 'Program') ? 'ATHLETE' : spec.student === 'Karateka' ? 'KARATE' : spec.student === 'Learner' ? (spec.course === 'Music Program' ? 'MUSIC' : 'ART') : 'DANCE',
+        // Music is told by its program word: its students are no longer called "Learner"
+        studentIdPrefix: spec.course === 'Music Program' ? 'MUSIC' : (spec.student === 'Athlete' || spec.course === 'Program') ? 'ATHLETE' : spec.student === 'Karateka' ? 'KARATE' : spec.student === 'Learner' ? 'ART' : 'DANCE',
         teacherLower,
         teachersLower,
         subjectLower,
@@ -517,7 +518,7 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
         board: 'Exam Board',
         syllabus: 'Syllabus',
         exam: 'Grade Exam',
-        exams: 'Grade Exams',
+        exams: 'Assessments',
         marks: 'Exam Result',
         homework: 'Practice Routine',
         tuitionFee: 'Class Fee',
@@ -532,8 +533,8 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
         courses: 'Music Programs',
         batch: 'Lesson Batch',
         batches: 'Lesson Batches',
-        student: 'Learner',
-        students: 'Learners',
+        student: 'Student',
+        students: 'Students',
         teacher: 'Instructor',
         teachers: 'Instructors',
         subject: 'Instrument',
@@ -545,7 +546,7 @@ export const CATEGORY_LABELS: Record<CategoryKey, CategoryLabels> = {
         board: 'Exam Board',
         syllabus: 'Syllabus',
         exam: 'Grade Exam',
-        exams: 'Grade Exams',
+        exams: 'Assessments',
         marks: 'Exam Result',
         homework: 'Practice Task',
         tuitionFee: 'Lesson Fee',
@@ -594,10 +595,12 @@ export function useLabels(): CategoryLabels {
 export function formatFeeDesignation(designation: string | null | undefined, category?: string, fallback?: string): string {
     const raw = (designation ?? '').trim();
     if (!raw) return fallback || 'Tuition Fee';
-    if (category === 'sports') {
-        return raw
-            .replace(/\bTuition\s+Fee\b/gi, 'Training Fee')
-            .replace(/\bTuition\b/gi, 'Training');
-    }
-    return raw;
+    // The academy's own fee word, as on invoices and receipts (lib/fee-documents docDesignation): a music academy's
+    // installment reads "… Lesson" everywhere, not "… Lesson" on the receipt and "… Tuition" on the Dues page (QA B-17)
+    const fee = (category && CATEGORY_LABELS[category as CategoryKey]?.tuitionFee) || 'Tuition Fee';
+    const word = fee.replace(/\s*fee$/i, '') || 'Tuition';
+    if (word.toLowerCase() === 'tuition') return raw;
+    return raw
+        .replace(/\bTuition\s+Fee\b/gi, fee)
+        .replace(/\bTuition\b/gi, word);
 }

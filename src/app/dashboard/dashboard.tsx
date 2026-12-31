@@ -6,7 +6,7 @@ import React from 'react';
 import {
     CreditCard, TrendingUp, AlertCircle, ArrowUpRight,
     ArrowDownRight, CheckCircle, Clock, BookOpen, Calendar,
-    GraduationCap, Zap, Activity, Bell, ClipboardList, Trophy, Wallet, ChevronLeft, ChevronRight
+    GraduationCap, Zap, Activity, Bell, ClipboardList, Trophy, Wallet, ChevronLeft, ChevronRight, Sparkles, Palette, Music
 } from 'lucide-react';
 import {
     AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import { useApi, formatMoney, initials } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
+import { can, useSession } from '@/lib/session';
 import { useLabels } from '@/academy-categories/labels';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { ActivityAnalyticsView, useActivitySummary } from '@/academy-categories/modules/ActivityAnalytics';
@@ -42,7 +43,24 @@ interface DashboardSummary {
         upcoming: number; inProgress: number; entries: number; completedThisYear: number; pendingRegistrations?: number; upcomingMatches?: number;
         fees: { invoiced: number; collected: number; outstanding: number; unpaidInvoices: number };
     };
+    /** The same kind of cards for the other academy types (GET /reports?type=dashboard); null for sports and karate */
+    categoryCards?: {
+        category: string; kind?: string;
+        events?: { upcoming: number; inProgress: number; entries: number; completedThisYear: number };
+        fees?: { invoiced: number; collected: number; outstanding: number; unpaidInvoices: number };
+        gradeExamsAhead?: number; itemsIssued?: number; portfolioReviewsThisMonth?: number;
+    } | null;
 }
+
+/** "1 entry", "2 entries": a count with its word in singular or plural. */
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Words for the showcase-event cards of each academy type (like the tournament cards of a sports academy). */
+const SHOWCASE_CARDS: Record<string, { events: string; fees: string; icon: typeof Trophy; extra: (c: NonNullable<DashboardSummary['categoryCards']>) => string; items: (n: number) => string }> = {
+    music: { events: 'Upcoming Performances', fees: 'Performance & Instrument Fees Paid', icon: Music, items: n => count(n, 'instrument on rent', 'instruments on rent'), extra: c => count(c.gradeExamsAhead ?? 0, 'grade exam ahead', 'grade exams ahead') },
+    dance: { events: 'Upcoming Performances', fees: 'Performance Fees Paid', icon: Sparkles, items: n => count(n, 'costume issued', 'costumes issued'), extra: c => count(c.gradeExamsAhead ?? 0, 'grade exam ahead', 'grade exams ahead') },
+    creative: { events: 'Upcoming Exhibitions', fees: 'Exhibition Fees Paid', icon: Palette, items: n => count(n, 'kit issued', 'kits issued'), extra: c => count(c.portfolioReviewsThisMonth ?? 0, 'portfolio review this month', 'portfolio reviews this month') },
+};
 
 interface Aging {
     overdueInvoices: Array<{ invoiceId: string; studentName: string; batches: string | null; balanceAmount: number; daysOverdue: number }>;
@@ -171,11 +189,17 @@ export default function DashboardPage() {
     // Upcoming panel: two events at a time, moved with the arrows
     const [upcomingPage, setUpcomingPage] = React.useState(0);
     const showTournamentCards = config.sidebar.some(g => g.items.some(i => i.section === 'tournaments'));
+    // Music, dance and creative academies get the same two cards for their own showcase: recitals, performances, exhibitions
+    const categoryCards = !showTournamentCards ? data?.categoryCards ?? null : null;
+    const showSixCards = showTournamentCards || Boolean(categoryCards && SHOWCASE_CARDS[categoryCards.category]);
     // Sports (and other non-tuition) academies: matches, tournaments, memberships and bookings from GET /reports?type=activities.
     // The hook only fetches when the academy type has activity modules.
     const activity = useActivitySummary();
     const showActivity = category !== 'tuition' && activity.modules.size > 0;
     const { data: aging } = useApi<Aging>('/reports?type=aging');
+    const session = useSession();
+    // Events and meetings published on Notices & Events also belong in "Upcoming" (QA-A-12)
+    const { data: noticeList } = useApi<Array<{ noticeId: string; title: string; noticeType: string; status: string; eventStartAt?: string | null; venue?: string | null }>>('/notices');
     const money = (v: number) => formatMoney(v, currency);
 
     const now = new Date();
@@ -204,6 +228,16 @@ export default function DashboardPage() {
         ...(data?.upcoming ?? []).map(ev => ({
             key: ev.eventId, title: ev.title, type: ev.eventType, date: new Date(ev.startsAt), sortKey: new Date(ev.startsAt).toISOString(),
         })),
+        ...(noticeList ?? [])
+            .filter(n => (n.noticeType === 'event' || n.noticeType === 'meeting') && n.status === 'published' && n.eventStartAt
+                && new Date(n.eventStartAt).getTime() >= now.getTime() && new Date(n.eventStartAt).getTime() < now.getTime() + 30 * 86400000)
+            .map(n => {
+                const date = new Date(n.eventStartAt as string);
+                return {
+                    key: `notice-${n.noticeId}`, title: n.title, type: n.noticeType, date, sortKey: date.toISOString(),
+                    detail: n.venue || undefined, href: '/dashboard/notices',
+                };
+            }),
         ...(showActivity ? (activity.data?.events.upcoming ?? []) : [])
             .filter(ev => ev.eventDate.slice(0, 10) <= until)
             .map(ev => {
@@ -275,11 +309,11 @@ export default function DashboardPage() {
                         {/* Stats row */}
                         {/* With the tournament cards: all six in one row; two rows of three on smaller screens */}
                         <style>{`.dash-stats-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); } @media (max-width: 1300px) { .dash-stats-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }`}</style>
-                        <div className={showTournamentCards ? 'dash-stats-6' : undefined} style={{ display: 'grid', ...(showTournamentCards ? {} : { gridTemplateColumns: 'repeat(4, 1fr)' }), gap: showTournamentCards ? '12px' : '16px' }}>
-                            <StatCard compact={showTournamentCards} label="Collected This Month" value={money(s.revenueThisMonth)} trend={revenueTrend} icon={TrendingUp} color="#4F46E5" sub={`vs ${money(s.revenueLastMonth)} last month`} />
-                            <StatCard compact={showTournamentCards} label="Outstanding Dues" value={money(s.outstandingAmount)} icon={AlertCircle} color="#EF4444" sub={`${s.outstandingCount} invoices pending`} />
-                            <StatCard compact={showTournamentCards} label={L.dashActiveStudents} value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
-                            <StatCard compact={showTournamentCards} label={classesTodayLabel} value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub={classesTodaySub} />
+                        <div className={showSixCards ? 'dash-stats-6' : undefined} style={{ display: 'grid', ...(showSixCards ? {} : { gridTemplateColumns: 'repeat(4, 1fr)' }), gap: showSixCards ? '12px' : '16px' }}>
+                            <StatCard compact={showSixCards} label="Collected This Month" value={money(s.revenueThisMonth)} trend={revenueTrend} icon={TrendingUp} color="#4F46E5" sub={`vs ${money(s.revenueLastMonth)} last month`} />
+                            <StatCard compact={showSixCards} label="Outstanding Dues" value={money(s.outstandingAmount)} icon={AlertCircle} color="#EF4444" sub={`${s.outstandingCount} invoices pending`} />
+                            <StatCard compact={showSixCards} label={L.dashActiveStudents} value={String(s.activeStudents)} trend={s.newStudentsThisMonth ? `+${s.newStudentsThisMonth}` : undefined} icon={GraduationCap} color="#10B981" sub={`${s.newStudentsThisMonth} new this month`} />
+                            <StatCard compact={showSixCards} label={classesTodayLabel} value={String(s.classesToday)} icon={BookOpen} color="#F59E0B" sub={classesTodaySub} />
                             {showTournamentCards && (() => {
                                 const t = data.tournaments ?? { upcoming: 0, inProgress: 0, entries: 0, completedThisYear: 0, fees: { invoiced: 0, collected: 0, outstanding: 0, unpaidInvoices: 0 } };
                                 return (
@@ -288,6 +322,17 @@ export default function DashboardPage() {
                                             sub={`${t.inProgress} ongoing · ${t.completedThisYear} completed · ${t.entries} registered${t.pendingRegistrations ? ` · ${t.pendingRegistrations} pending` : ''}${t.upcomingMatches ? ` · ${t.upcomingMatches} matches ahead` : ''}`} />
                                         <StatCard compact={showTournamentCards} label="Tournament Fees Paid" value={money(t.fees.collected)} icon={Wallet} color="#0EA5E9"
                                             sub={`${money(t.fees.outstanding)} still due`} />
+                                    </>
+                                );
+                            })()}
+                            {categoryCards && SHOWCASE_CARDS[categoryCards.category] && categoryCards.events && categoryCards.fees && (() => {
+                                const w = SHOWCASE_CARDS[categoryCards.category], e = categoryCards.events!, f = categoryCards.fees!;
+                                return (
+                                    <>
+                                        <StatCard compact label={w.events} value={String(e.upcoming + e.inProgress)} icon={w.icon} color="#8B5CF6"
+                                            sub={`${e.inProgress ? `${e.inProgress} today · ` : ''}${e.completedThisYear} completed · ${count(e.entries, 'entry', 'entries')} · ${w.extra(categoryCards)}`} />
+                                        <StatCard compact label={w.fees} value={money(f.collected)} icon={Wallet} color="#0EA5E9"
+                                            sub={`${money(f.outstanding)} still due · ${w.items(categoryCards.itemsIssued ?? 0)}`} />
                                     </>
                                 );
                             })()}
@@ -481,15 +526,16 @@ export default function DashboardPage() {
                                 <div className="section-title" style={{ marginBottom: '4px' }}>Quick Actions</div>
                                 <div className="section-subtitle" style={{ marginBottom: '16px' }}>Common daily shortcuts</div>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                                    {/* The academy's own word for a learner, and only the shortcuts the role can use (QA-A-18 / QA-A-19) */}
                                     {[
-                                        { label: 'Add Student', icon: GraduationCap, color: '#4F46E5', href: '/dashboard/students' },
-                                        { label: 'Collect Fee', icon: CreditCard, color: '#10B981', href: '/dashboard/invoices' },
-                                        { label: 'Mark Attend.', icon: Calendar, color: '#06B6D4', href: '/dashboard/attendance' },
-                                        { label: 'Send Notice', icon: Zap, color: '#F59E0B', href: '/dashboard/notices' },
-                                    ].map(action => (
-                                        <Link key={action.label} href={action.href} className="btn-secondary" style={{ flexDirection: 'column', gap: '8px', padding: '16px 10px', fontSize: '12px', alignItems: 'center', fontWeight: 600 }}>
-                                            <action.icon size={18} color={action.color} />
-                                            {action.label}
+                                        { label: `Add ${L.student}`, icon: GraduationCap, color: '#4F46E5', href: '/dashboard/students', permission: 'students.write' },
+                                        { label: 'Collect Fee', icon: CreditCard, color: '#10B981', href: '/dashboard/invoices', permission: 'billing.write' },
+                                        { label: 'Mark Attend.', icon: Calendar, color: '#06B6D4', href: '/dashboard/attendance', permission: 'attendance.write' },
+                                        { label: 'Send Notice', icon: Zap, color: '#F59E0B', href: '/dashboard/notices', permission: 'notices.write' },
+                                    ].filter(action => can(session, action.permission)).map(action => (
+                                        <Link key={action.label} href={action.href} className="btn-secondary" style={{ justifyContent: 'center', alignItems: 'center', textAlign: 'center', gap: '8px', padding: '0 12px', fontSize: '13px', fontWeight: 600 }}>
+                                            <action.icon size={16} color={action.color} />
+                                            <span>{action.label}</span>
                                         </Link>
                                     ))}
                                 </div>

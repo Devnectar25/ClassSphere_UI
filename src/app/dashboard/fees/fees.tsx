@@ -3,6 +3,7 @@ import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from '
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
 import Modal from '@/components/Modal';
+import Pagination from '@/components/Pagination';
 import {
     Percent, Tag, Pencil, Users, Check, ChevronLeft, ChevronRight, Plus, Layers,
     Calendar, DollarSign, AlertCircle, Search, RefreshCw, Shield, Download, Printer,
@@ -461,6 +462,8 @@ export default function FeesPage() {
     const [waivingInvoice, setWaivingInvoice] = useState<OverdueItem | null>(null);
     const [waiveReason, setWaiveReason] = useState('');
     const [waiveError, setWaiveError] = useState<string | null>(null);
+    const [overduePage, setOverduePage] = useState(1);
+    const OVERDUE_PAGE_SIZE = 10;
     const [waiving, setWaiving] = useState(false);
     const [recalculating, setRecalculating] = useState(false);
     const [overdueNotice, setOverdueNotice] = useState<string | null>(null);
@@ -857,7 +860,8 @@ export default function FeesPage() {
                     {([
                         { key: 'overdue', label: 'Overdue', icon: <AlertCircle size={14} color="#EF4444" />, count: overdueData?.items?.length ?? 0 },
                         { key: 'collection', label: 'Collect Payment', icon: <DollarSign size={14} /> },
-                        // { key: 'plans', label: 'Fee Setup', icon: <Layers size={14} /> },
+                        // Fee heads, plan templates and discounts/scholarships can be set up from the panel again (QA B-06)
+                        { key: 'plans', label: 'Fee Setup', icon: <Layers size={14} /> },
                         { key: 'transfers', label: `${L.course} Changes`, icon: <ArrowRight size={14} /> },
                     ] as const).map(t => (
                         <button
@@ -1318,7 +1322,7 @@ export default function FeesPage() {
                                                         <td style={{ whiteSpace: 'nowrap', color: '#475569' }}>{formatDate(p.paidAt)}</td>
                                                         <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{p.receiptNumber}</td>
                                                         <td>
-                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{p.designation}</div>
+                                                            <div style={{ fontWeight: 600, color: '#0F172A' }}>{formatFeeDesignation(p.designation, category)}</div>
                                                             <div style={{ fontSize: '11px', color: '#64748B' }}>{p.courseTitle} {p.invoiceNumber ? `• ${p.invoiceNumber}` : ''}</div>
                                                         </td>
                                                         <td><span className="badge badge-secondary">{p.paymentMethod || 'Cash'}</span></td>
@@ -1944,6 +1948,9 @@ export default function FeesPage() {
                                 const totalLateFees = overdueList.reduce((acc, i) => acc + (Number(i.late_fee_amount) || 0), 0);
                                 const inGraceCount = overdueList.filter(i => i.overdue_status === 'in_grace').length;
                                 const waivedCount = overdueList.filter(i => i.overdue_status === 'waived').length;
+                                const overdueTotalPages = Math.max(1, Math.ceil(overdueList.length / OVERDUE_PAGE_SIZE));
+                                const safeOverduePage = Math.min(overduePage, overdueTotalPages);
+                                const pagedOverdueList = overdueList.slice((safeOverduePage - 1) * OVERDUE_PAGE_SIZE, safeOverduePage * OVERDUE_PAGE_SIZE);
 
                                 return (
                                     <>
@@ -1983,23 +1990,38 @@ export default function FeesPage() {
 
                                         {/* Filter Bar & Action Card */}
                                         <div className="cs-card" style={{ marginBottom: '20px' }}>
-                                            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--cs-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: 1 }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '6px 12px', minWidth: '220px' }}>
-                                                        <Search size={14} color="var(--cs-text-muted)" />
+                                            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--cs-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)', borderRadius: '10px', padding: '0 12px', height: '38px', flex: '1 1 260px', minWidth: '220px' }}>
+                                                        <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                                                         <input
-                                                            className="cs-input"
                                                             placeholder={`Search ${L.studentLower}, invoice, phone...`}
-                                                            style={{ background: 'none', border: 'none', padding: 0, boxShadow: 'none', fontSize: '12.5px' }}
+                                                            style={{ background: 'none', border: 'none', outline: 'none', padding: 0, height: '100%', width: '100%', fontSize: '13px', color: 'var(--cs-text-primary)' }}
                                                             value={overdueSearch}
                                                             onChange={e => setOverdueSearch(e.target.value)}
                                                         />
                                                     </div>
 
+                                                    {canEdit && (
+                                                        <button
+                                                            type="button"
+                                                            className="btn-secondary"
+                                                            onClick={handleRecalculate}
+                                                            title="Recounts days overdue and adds late fees where the grace days have passed"
+                                                            disabled={recalculating}
+                                                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', height: '38px', padding: '0 14px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                                                        >
+                                                            <RefreshCw size={13} className={recalculating ? 'spin' : ''} />
+                                                            {recalculating ? 'Updating…' : 'Update late fees'}
+                                                        </button>
+                                                    )}
+                                                </div>
+
+                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
                                                     {!branchScoped && branches && branches.length > 1 && (
                                                         <select
                                                             className="cs-input"
-                                                            style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                            style={{ width: '100%', padding: '0 12px', fontSize: '12.5px', height: '38px', borderRadius: '10px' }}
                                                             value={selectedBranch}
                                                             onChange={e => setSelectedBranch(e.target.value)}
                                                         >
@@ -2013,7 +2035,7 @@ export default function FeesPage() {
                                                     {courses && courses.length > 0 && (
                                                         <select
                                                             className="cs-input"
-                                                            style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                            style={{ width: '100%', padding: '0 12px', fontSize: '12.5px', height: '38px', borderRadius: '10px' }}
                                                             value={selectedCourse}
                                                             onChange={e => setSelectedCourse(e.target.value)}
                                                         >
@@ -2027,7 +2049,7 @@ export default function FeesPage() {
                                                     {batches && batches.length > 0 && (
                                                         <select
                                                             className="cs-input"
-                                                            style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                            style={{ width: '100%', padding: '0 12px', fontSize: '12.5px', height: '38px', borderRadius: '10px' }}
                                                             value={selectedBatch}
                                                             onChange={e => setSelectedBatch(e.target.value)}
                                                         >
@@ -2042,7 +2064,7 @@ export default function FeesPage() {
 
                                                     <select
                                                         className="cs-input"
-                                                        style={{ width: 'auto', padding: '6px 12px', fontSize: '12.5px', height: '36px' }}
+                                                        style={{ width: '100%', padding: '0 12px', fontSize: '12.5px', height: '38px', borderRadius: '10px' }}
                                                         value={minDaysFilter}
                                                         onChange={e => setMinDaysFilter(e.target.value)}
                                                     >
@@ -2054,20 +2076,6 @@ export default function FeesPage() {
                                                         <option value="60">60+ days</option>
                                                     </select>
                                                 </div>
-
-                                                {canEdit && (
-                                                    <button
-                                                        type="button"
-                                                        className="btn-secondary"
-                                                        onClick={handleRecalculate}
-                                                        title="Recounts days overdue and adds late fees where the grace days have passed"
-                                                        disabled={recalculating}
-                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', padding: '6px 14px' }}
-                                                    >
-                                                        <RefreshCw size={13} className={recalculating ? 'spin' : ''} />
-                                                        {recalculating ? 'Updating…' : 'Update late fees'}
-                                                    </button>
-                                                )}
                                             </div>
 
                                             {/* Overdue Invoices Table */}
@@ -2097,9 +2105,9 @@ export default function FeesPage() {
                                                                 </td>
                                                             </tr>
                                                         ) : (
-                                                            overdueList.map(inv => {
+                                                            pagedOverdueList.map(inv => {
                                                                 const hasLateFee = Number(inv.late_fee_amount || 0) > 0;
-                                                                const cleanDesignation = inv.designation ? inv.designation.replace(/\s*\(undefined\)/gi, '') : '';
+                                                                const cleanDesignation = inv.designation ? formatFeeDesignation(inv.designation.replace(/\s*\(undefined\)/gi, ''), category) : '';
                                                                 return (
                                                                     <tr key={inv.invoice_id}>
                                                                         <td style={{ padding: '10px 8px 10px 14px', verticalAlign: 'middle', textAlign: 'left' }}>
@@ -2202,6 +2210,13 @@ export default function FeesPage() {
                                                     </tbody>
                                                 </table>
                                             </div>
+                                            <Pagination
+                                                currentPage={safeOverduePage}
+                                                totalItems={overdueList.length}
+                                                pageSize={OVERDUE_PAGE_SIZE}
+                                                onPageChange={setOverduePage}
+                                                recordLabel="overdue invoices"
+                                            />
                                         </div>
                                     </>
                                 );

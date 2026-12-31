@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-    CreditCard, Search, Plus, Layers, RefreshCw, ShieldAlert,
+    CreditCard, Search, Layers, RefreshCw, ShieldAlert,
     ShieldOff, ShieldCheck, Eye, Download, History, CheckCircle2,
     AlertTriangle, FileText, ChevronLeft, ChevronRight,
 } from 'lucide-react';
@@ -73,6 +73,9 @@ export default function IdCardsPage() {
     const [loadingHistory, setLoadingHistory] = useState(false);
 
     const [showGenerateModal, setShowGenerateModal] = useState(false);
+    const [genBranch, setGenBranch] = useState('all');
+    const [genCourse, setGenCourse] = useState('all');
+    const [genBatch, setGenBatch] = useState('all');
     const [genStudentId, setGenStudentId] = useState('');
     const [genSession, setGenSession] = useState('');
     const [genBusy, setGenBusy] = useState(false);
@@ -111,7 +114,13 @@ export default function IdCardsPage() {
     const { data: branchesApi } = useApi<Array<{ branchId: string; name: string }>>('/branches');
     const { data: courses } = useApi<Array<{ courseId: string; title: string; branchId?: string | null }>>('/courses');
     const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; branchId?: string | null }>>('/batches?branchId=all');
-    const { data: studentsData } = useApi<{ students: StudentOption[] }>(showGenerateModal ? '/students?limit=200' : null);
+    const genStudentParams = new URLSearchParams({ limit: '200' });
+    if (genBranch !== 'all') genStudentParams.set('branchId', genBranch);
+    if (genCourse !== 'all') genStudentParams.set('courseId', genCourse);
+    if (genBatch !== 'all') genStudentParams.set('batchId', genBatch);
+    const { data: studentsData, loading: studentsLoading } = useApi<{ students: StudentOption[] }>(
+        showGenerateModal ? `/students?${genStudentParams.toString()}` : null
+    );
 
     const cards = useMemo(() => data?.cards ?? [], [data]);
     const PAGE_SIZE = 7;
@@ -286,8 +295,15 @@ export default function IdCardsPage() {
                 title={L.idCardsPageTitle}
                 subtitle={L.idCardsPageSubtitle}
                 action={canWrite ? {
-                    label: '+ Generate Card',
-                    onClick: () => setShowGenerateModal(true),
+                    label: 'Generate Card',
+                    onClick: () => {
+                        setGenBranch('all');
+                        setGenCourse('all');
+                        setGenBatch('all');
+                        setGenStudentId('');
+                        setGenSession('');
+                        setShowGenerateModal(true);
+                    },
                     hint: `Generate or update an individual ${L.studentLower} ID card`,
                 } : undefined}
             />
@@ -679,40 +695,98 @@ export default function IdCardsPage() {
 
             {/* Generate Single Card Modal */}
             {showGenerateModal && (
-                <Modal title={`Generate ${L.student} ID Card`} onClose={() => setShowGenerateModal(false)} maxWidth="480px">
+                <Modal title={`Generate ${L.student} ID Card`} onClose={() => setShowGenerateModal(false)} maxWidth="560px">
                     <form onSubmit={handleGenerateSingle} className="space-y-4">
-                        <div>
-                            <label className="cs-label">Select {L.student}</label>
-                            <select
-                                className="cs-input"
-                                required
-                                value={genStudentId}
-                                onChange={e => setGenStudentId(e.target.value)}
-                            >
-                                <option value="">— Choose a {L.studentLower} —</option>
-                                {(studentsData?.students ?? []).map(s => (
-                                    <option key={s.studentId} value={s.studentId}>
-                                        {s.firstName} {s.lastName} ({s.enrollmentNumber}) {s.batches ? `— ${s.batches}` : ''}
-                                    </option>
-                                ))}
-                            </select>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label className="cs-label">Branch</label>
+                                <SelectMenu
+                                    label="Branch"
+                                    placeholder="All Branches"
+                                    value={genBranch === 'all' ? '' : genBranch}
+                                    options={branches.map(b => ({ value: b.branchId, label: b.name }))}
+                                    onChange={v => {
+                                        setGenBranch(v || 'all');
+                                        setGenCourse('all');
+                                        setGenBatch('all');
+                                        setGenStudentId('');
+                                    }}
+                                />
+                            </div>
+                            <div>
+                                <label className="cs-label">{L.course}</label>
+                                <SelectMenu
+                                    label={L.course}
+                                    placeholder={`All ${L.courses}`}
+                                    value={genCourse === 'all' ? '' : genCourse}
+                                    options={(courses ?? [])
+                                        .filter(c => genBranch === 'all' || !c.branchId || c.branchId === genBranch)
+                                        .map(c => ({ value: c.courseId, label: c.title }))}
+                                    onChange={v => {
+                                        setGenCourse(v || 'all');
+                                        setGenBatch('all');
+                                        setGenStudentId('');
+                                    }}
+                                />
+                            </div>
+                            <div>
+                                <label className="cs-label">{L.batch}</label>
+                                <SelectMenu
+                                    label={L.batch}
+                                    placeholder={`All ${L.batches}`}
+                                    value={genBatch === 'all' ? '' : genBatch}
+                                    options={(batches ?? [])
+                                        .filter(b => (genBranch === 'all' || !b.branchId || b.branchId === genBranch) && (genCourse === 'all' || b.courseId === genCourse))
+                                        .map(b => ({ value: b.batchId, label: b.name }))}
+                                    onChange={v => {
+                                        setGenBatch(v || 'all');
+                                        setGenStudentId('');
+                                    }}
+                                />
+                            </div>
+                            <div>
+                                <label className="cs-label">Academic Session (Optional)</label>
+                                <input
+                                    className="cs-input"
+                                    placeholder="e.g. 2026-27 (auto-detected if blank)"
+                                    maxLength={40}
+                                    value={genSession}
+                                    onChange={e => setGenSession(e.target.value)}
+                                    aria-invalid={Boolean(sessionError(genSession))}
+                                />
+                                <FieldError message={sessionError(genSession)} />
+                            </div>
                         </div>
                         <div>
-                            <label className="cs-label">Academic Session (Optional)</label>
-                            <input
-                                className="cs-input"
-                                placeholder="e.g. 2026-27 (auto-detected if blank)"
-                                maxLength={40}
-                                value={genSession}
-                                onChange={e => setGenSession(e.target.value)}
-                                aria-invalid={Boolean(sessionError(genSession))}
+                            <div className="flex items-center justify-between">
+                                <label className="cs-label">Select {L.student}</label>
+                                {!studentsLoading && (
+                                    <span className="text-xs text-slate-500">
+                                        {(studentsData?.students ?? []).length} {(studentsData?.students ?? []).length === 1 ? L.studentLower : L.studentsLower}
+                                    </span>
+                                )}
+                            </div>
+                            <SelectMenu
+                                label={`Select ${L.student}`}
+                                placeholder={studentsLoading ? `Loading ${L.studentsLower}…` : `— Choose a ${L.studentLower} —`}
+                                required
+                                value={genStudentId}
+                                options={(studentsData?.students ?? []).map(s => ({
+                                    value: s.studentId,
+                                    label: `${s.firstName} ${s.lastName} (${s.enrollmentNumber})${s.batches ? ` — ${s.batches}` : ''}`,
+                                }))}
+                                onChange={v => setGenStudentId(v)}
                             />
-                            <FieldError message={sessionError(genSession)} />
+                            {!studentsLoading && (studentsData?.students ?? []).length === 0 && (
+                                <p className="mt-1.5 text-xs text-amber-700">
+                                    No {L.studentsLower} found for this {genBatch !== 'all' ? L.batchLower : genCourse !== 'all' ? L.courseLower : 'branch'}.
+                                </p>
+                            )}
                         </div>
                         <div className="flex justify-end gap-2 pt-2">
                             <button type="button" className="btn-secondary" onClick={() => setShowGenerateModal(false)}>Cancel</button>
-                            <button type="submit" className="btn-primary" disabled={genBusy}>
-                                <Plus size={14} /> {genBusy ? 'Generating…' : 'Generate ID Card'}
+                            <button type="submit" className="btn-primary" disabled={genBusy || !genStudentId || Boolean(sessionError(genSession))}>
+                                {genBusy ? 'Generating…' : 'Generate ID Card'}
                             </button>
                         </div>
                     </form>

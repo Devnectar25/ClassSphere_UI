@@ -11,6 +11,8 @@ const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:4000/
 export const NOTIFICATIONS_EVENT = 'cs:notifications';
 /** Window event fired after notifications are marked read, so the bell and the Notifications page stay in step. */
 export const NOTIFICATIONS_READ_EVENT = 'cs:notifications-read';
+/** Window event fired after a write API call so the notification bell checks immediately for new notifications. */
+export const NOTIFICATIONS_SYNC_EVENT = 'cs:notifications-sync';
 
 /*
  * Last responses, in memory only, so a page opened again shows its data at once while useApi refreshes it.
@@ -70,6 +72,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
         return await request<T>(path, init);
     } finally {
         forgetResponses(); // reads that started during the write may have seen the old data
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(NOTIFICATIONS_SYNC_EVENT));
+        }
     }
 }
 

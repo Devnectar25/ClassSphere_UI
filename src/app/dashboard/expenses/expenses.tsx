@@ -34,6 +34,11 @@ interface Expense {
     voidReason: string | null;
     createdByName: string | null;
     createdAt: string;
+    /** Finance approval: only approved expenses count in the totals (an academy admin's own count at once) */
+    approvalStatus?: 'pending' | 'approved' | 'rejected';
+    rejectionReason?: string | null;
+    attachmentUrl?: string | null;
+    eventTitle?: string | null;
 }
 
 interface ExpenseList {
@@ -46,6 +51,8 @@ interface ExpenseList {
         thisMonth: number;
         lastMonth: number;
         thisYear: number;
+        pendingApproval?: { total: number; count: number };
+        approvalEnabled?: boolean;
     };
     categories: string[];
     paymentMethods: string[];
@@ -104,6 +111,10 @@ interface ExpenseForm {
     reference: string;
     notes: string;
     branchId: string;
+    /** Link to the receipt / bill (an uploaded file's address) */
+    attachmentUrl: string;
+    /** Typed name when the category is "Other" (QA B-08) */
+    customCategory: string;
 }
 
 type FormErrors = Partial<Record<keyof ExpenseForm, string>>;
@@ -119,6 +130,8 @@ function shiftYears(date: string, years: number): string {
 function validateExpense(f: ExpenseForm, categories: string[], methods: string[]): FormErrors {
     const e: FormErrors = {};
     if (!categories.includes(f.category)) e.category = 'Choose a category.';
+    const typed = f.category === 'Other' ? f.customCategory.trim() : '';
+    if (typed && (typed.length < 2 || typed.length > 60)) e.customCategory = 'The category name must be 2–60 characters.';
     const title = f.title.trim();
     if (title.length < 2 || title.length > 160) e.title = 'Description must be 2–160 characters.';
     const amountText = f.amount.replace(/,/g, '').trim();
@@ -133,6 +146,7 @@ function validateExpense(f: ExpenseForm, categories: string[], methods: string[]
     if (!methods.includes(f.paymentMethod)) e.paymentMethod = 'Choose a payment method.';
     if (f.vendor.trim().length > 120) e.vendor = 'Paid to can be at most 120 characters.';
     if (f.reference.trim().length > 80) e.reference = 'Reference can be at most 80 characters.';
+    if (f.attachmentUrl.trim() && !/^https?:\/\/\S+$/i.test(f.attachmentUrl.trim())) e.attachmentUrl = 'Receipt link must be an http(s) address.';
     if (f.notes.trim().length > 1000) e.notes = 'Notes can be at most 1000 characters.';
     return e;
 }
@@ -219,7 +233,7 @@ export default function ExpensesPage() {
     // ---- Add / edit modal ----
     const emptyForm = (): ExpenseForm => ({
         expenseId: null, category: '', title: '', amount: '', expenseDate: localToday(),
-        paymentMethod: methods.includes('Cash') ? 'Cash' : (methods[0] ?? ''), vendor: '', reference: '', notes: '', branchId: '',
+        paymentMethod: methods.includes('Cash') ? 'Cash' : (methods[0] ?? ''), vendor: '', reference: '', notes: '', branchId: '', customCategory: '', attachmentUrl: '',
     });
     const [form, setForm] = useState<ExpenseForm | null>(null);
     const [formErrors, setFormErrors] = useState<FormErrors>({});
@@ -231,7 +245,7 @@ export default function ExpensesPage() {
     const openEdit = (e: Expense) => {
         setForm({
             expenseId: e.expenseId, category: e.category, title: e.title, amount: String(e.amount), expenseDate: e.expenseDate.slice(0, 10),
-            paymentMethod: e.paymentMethod, vendor: e.vendor ?? '', reference: e.reference ?? '', notes: e.notes ?? '', branchId: e.branchId ?? '',
+            paymentMethod: e.paymentMethod, vendor: e.vendor ?? '', reference: e.reference ?? '', notes: e.notes ?? '', branchId: e.branchId ?? '', customCategory: '', attachmentUrl: e.attachmentUrl ?? '',
         });
         setFormErrors({});
         setFormError(null);
@@ -250,17 +264,30 @@ export default function ExpensesPage() {
         setSaving(true);
         setFormError(null);
         const payload = {
-            category: form.category, title: form.title.trim(), amount: Number(form.amount.replace(/,/g, '').trim()), expenseDate: form.expenseDate,
+            // "Other" with a typed name is saved under that name, e.g. "Piano tuning" (QA B-08)
+            category: form.category === 'Other' && form.customCategory.trim() ? form.customCategory.trim() : form.category, title: form.title.trim(), amount: Number(form.amount.replace(/,/g, '').trim()), expenseDate: form.expenseDate,
             paymentMethod: form.paymentMethod, vendor: form.vendor.trim() || null, reference: form.reference.trim() || null,
             notes: form.notes.trim() || null, ...(branchRestricted ? {} : { branchId: form.branchId || null }),
+            attachmentUrl: form.attachmentUrl.trim() || null,
         };
         try {
+            let result: { approvalStatus?: string } | null = null;
             if (form.expenseId) await api('/expenses', { method: 'PUT', body: JSON.stringify({ expenseId: form.expenseId, ...payload }) });
-            else await api('/expenses', { method: 'POST', body: JSON.stringify(payload) });
+            else {
+                try {
+                    result = await api('/expenses', { method: 'POST', body: JSON.stringify(payload) });
+                } catch (err) {
+                    // The same expense is already recorded: save it again only when the user says it is a separate one
+                    if (!/already recorded/.test((err as Error).message)) throw err;
+                    if (!(await confirmDialog('Record this expense again?', (err as Error).message, 'Yes, it is separate', { icon: 'warning' }))) return;
+                    result = await api('/expenses', { method: 'POST', body: JSON.stringify({ ...payload, allowDuplicate: true }) });
+                }
+            }
             const edited = Boolean(form.expenseId);
             setForm(null);
             reload();
-            void successDialog(edited ? 'Expense updated' : 'Expense recorded');
+            const waits = result?.approvalStatus === 'pending' || (edited && data?.summary.approvalEnabled && session?.session.role !== 'TenantAdmin');
+            void successDialog(edited ? 'Expense updated' : 'Expense recorded', waits ? 'It counts in the totals once an academy admin or Finance approves it (Finance Overview → Approvals).' : undefined);
         } catch (err) {
             setFormError((err as Error).message);
         } finally {
@@ -292,10 +319,13 @@ export default function ExpensesPage() {
         if (expenses.length >= 1000 && !(await confirmDialog('Export the first 1,000 expenses?', 'The list shows at most 1,000 expenses. Narrow the date range to export the rest.', 'Export'))) return;
         downloadCsv(
             `expenses-${range.from || 'all'}-to-${range.to || localToday()}.csv`,
-            ['Date', 'Category', 'Description', 'Amount', 'Payment method', 'Paid to', 'Reference', 'Branch', 'Source', 'Status', 'Void reason', 'Notes', 'Recorded by'],
+            ['Date', 'Category', 'Description', 'Amount', 'Payment method', 'Paid to', 'Reference', 'Branch', 'Source', 'Status', 'Void / rejection reason', 'Notes', 'Recorded by'],
             expenses.map(e => [
                 e.expenseDate.slice(0, 10), e.category, e.title, e.amount.toFixed(2), e.paymentMethod, e.vendor ?? '', e.reference ?? '',
-                e.branchName ?? 'Academy-wide', e.source === 'payroll' ? 'Salary' : 'Manual', e.isVoid ? 'Void' : 'Active', e.voidReason ?? '',
+                // Status says what happened to it: voided, waiting for approval, rejected or approved (QA O-11: a rejected one exported as Active)
+                e.branchName ?? 'Academy-wide', e.source === 'payroll' ? 'Salary' : 'Manual',
+                e.isVoid ? 'Void' : e.approvalStatus === 'pending' ? 'Waiting for approval' : e.approvalStatus === 'rejected' ? 'Rejected' : 'Approved',
+                e.isVoid ? (e.voidReason ?? '') : e.approvalStatus === 'rejected' ? (e.rejectionReason ?? '') : '',
                 e.notes ?? '', e.createdByName ?? '',
             ]),
         );
@@ -468,6 +498,10 @@ export default function ExpensesPage() {
                                                     <div style={{ fontWeight: 600, textDecoration: e.isVoid ? 'line-through' : undefined }}>{e.title}</div>
                                                     {e.reference && <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>Ref: {e.reference}</div>}
                                                     {e.isVoid && <div style={{ fontSize: '11.5px', color: 'var(--cs-danger)' }}>Voided{e.voidReason ? `: ${e.voidReason}` : ''}</div>}
+                                                    {!e.isVoid && e.approvalStatus === 'pending' && <div><span className="badge badge-warning">Awaiting approval</span></div>}
+                                                    {!e.isVoid && e.approvalStatus === 'rejected' && <div style={{ fontSize: '11.5px', color: 'var(--cs-danger)' }}>Rejected{e.rejectionReason ? `: ${e.rejectionReason}` : ''}</div>}
+                                                    {e.eventTitle && <div style={{ fontSize: '11.5px', color: 'var(--cs-text-muted)' }}>For: {e.eventTitle}</div>}
+                                                    {e.attachmentUrl && <a href={e.attachmentUrl} target="_blank" rel="noreferrer" style={{ fontSize: '11.5px' }}>Receipt</a>}
                                                 </td>
                                                 <td>
                                                     <span className="badge badge-secondary">{e.category}</span>
@@ -515,6 +549,14 @@ export default function ExpensesPage() {
                                     options={categories.map(c => ({ value: c, label: c }))} onChange={v => setField('category', v)} />
                             </div>
                             <FieldError message={formErrors.category} />
+                            {form.category === 'Other' && (
+                                <div style={{ marginTop: '8px' }}>
+                                    <input className="cs-input" maxLength={60} aria-label="Type the category"
+                                        placeholder="Type the category, e.g. Piano tuning (optional)" value={form.customCategory}
+                                        style={invalidStyle(formErrors.customCategory)} onChange={e => setField('customCategory', e.target.value)} />
+                                    <FieldError message={formErrors.customCategory} />
+                                </div>
+                            )}
                         </div>
                         <div>
                             <label className="cs-label">Amount ({currency}) *</label>
@@ -548,6 +590,11 @@ export default function ExpensesPage() {
                             <label className="cs-label">Reference</label>
                             <input className="cs-input" maxLength={80} placeholder="Bill / transaction no." value={form.reference} style={invalidStyle(formErrors.reference)} onChange={e => setField('reference', e.target.value)} />
                             <FieldError message={formErrors.reference} />
+                        </div>
+                        <div style={{ gridColumn: '1 / -1' }}>
+                            <label className="cs-label">Receipt link</label>
+                            <input className="cs-input" maxLength={1000} placeholder="https://… (scan or photo of the bill)" value={form.attachmentUrl} style={invalidStyle(formErrors.attachmentUrl)} onChange={e => setField('attachmentUrl', e.target.value)} />
+                            <FieldError message={formErrors.attachmentUrl} />
                         </div>
                         {!branchRestricted && (
                             <div style={{ gridColumn: '1 / -1' }}>

@@ -128,7 +128,8 @@ function Stat({ label, value, note, tone }: { label: string; value: string; note
     const { config } = useAcademyCategory();
     const color = tone === 'red' ? '#DC2626' : tone === 'amber' ? '#D97706' : config.accentColor;
     return (
-        <div className="cs-card p-5">
+        // Label, figure and note centred in the card (owner's request)
+        <div className="cs-card p-5 text-center flex flex-col items-center justify-center">
             <div className="text-xs font-bold uppercase text-slate-400">{label}</div>
             <div className="mt-1.5 text-2xl font-extrabold text-slate-900">{value}</div>
             {note && <div className="mt-1 text-xs font-semibold" style={{ color }}>{note}</div>}
@@ -148,6 +149,9 @@ function Row({ title, sub, right }: { title: string; sub: string; right: React.R
     );
 }
 
+/** Display names of event kinds; a music academy's recitals are called Performances (simple names) */
+const KIND_TITLE: Record<string, string> = { match: 'Matches', tournament: 'Tournaments', performance: 'Performances', recital: 'Performances', exhibition: 'Exhibitions', grading: 'Gradings' };
+
 function None({ text }: { text: string }) {
     return <div className="rounded-xl border border-dashed border-slate-200 px-3.5 py-6 text-center text-xs text-slate-400">{text}</div>;
 }
@@ -163,7 +167,9 @@ export default function ActivityAnalytics({ variant }: { variant: 'dashboard' | 
 }
 
 export function ActivityAnalyticsView({ variant, modules, data, error }: { variant: 'dashboard' | 'report' } & ReturnType<typeof useActivitySummary>) {
-    const { config, t } = useAcademyCategory();
+    const { config, t, category } = useAcademyCategory();
+    // Sports words only in a sports academy (QA BUG-C09: a music dashboard said "competing" and "podiums")
+    const sporty = category === 'sports' || category === 'karate';
     const money = useMoney();
     if (modules.size === 0) return null;
     if (error) {
@@ -187,7 +193,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
     if (has('matches')) stats.push({ label: 'Match Record', value: `${mt.won}W · ${mt.lost}L · ${mt.drawn}D`, note: mt.played > 0 ? `${mt.winRate}% win rate over ${plural(mt.played, 'match', 'matches')}` : 'No completed matches yet' });
     if (has('events')) {
         const label = modules.get('events')!.label;
-        stats.push({ label: `Upcoming ${label}`, value: String(ev.upcoming.length), note: ev.resultsDue > 0 ? `${ev.resultsDue} past event${ev.resultsDue === 1 ? '' : 's'} need results` : `${plural(ev.entries, 'entry', 'entries')} · ${ev.podiums} podium${ev.podiums === 1 ? '' : 's'}`, tone: ev.resultsDue > 0 ? 'amber' : undefined });
+        stats.push({ label: `Upcoming ${label}`, value: String(ev.upcoming.length), note: ev.resultsDue > 0 ? `${ev.resultsDue} past event${ev.resultsDue === 1 ? '' : 's'} need results` : `${plural(ev.entries, 'entry', 'entries')} · ${ev.podiums} ${sporty ? 'podium' : 'top award'}${ev.podiums === 1 ? '' : 's'}`, tone: ev.resultsDue > 0 ? 'amber' : undefined });
     }
     if (has('facilities')) stats.push({ label: 'Bookings This Month', value: String(fc.bookingsThisMonth), note: `${fc.hoursThisMonth} h · ${money(fc.revenueThisMonth)} · ${fc.bookingsToday} today` });
     if (has('assessments')) stats.push({ label: `${assessLabel} (90 days)`, value: as.averageScore === null ? '—' : `${as.averageScore}/10`, note: `${as.last30Days} in the last 30 days${as.passRate !== null ? ` · ${as.passRate}% pass` : ''}` });
@@ -200,7 +206,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
     if (has('facilities')) charts.push(
         <Card key="fac" title="Facility Bookings (6 months)" link={link('facilities')}
             onExport={full ? () => downloadCsv('facility-bookings.csv', ['Month', 'Bookings', 'Hours', 'Revenue'], fc.trend.map(m => [m.month, m.bookings, m.hours, m.revenue])) : undefined}>
-            <div className="h-56">
+            <div className={fc.trend.every(m => m.bookings === 0) ? undefined : "h-56"}>
                 {fc.trend.every(m => m.bookings === 0) ? <None text="No bookings in the last 6 months." /> : (
                     <ResponsiveContainer width="100%" height="100%">
                         <BarChart data={fc.trend}>
@@ -219,7 +225,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
     if (has('assessments')) charts.push(
         <Card key="asm" title={`${assessLabel}: Average Score`} link={link('assessments')}
             onExport={full ? () => downloadCsv('assessment-trend.csv', ['Month', 'Assessments', 'Average score'], as.trend.map(m => [m.month, m.count, m.average])) : undefined}>
-            <div className="h-56">
+            <div className={as.trend.every(m => m.count === 0) ? undefined : "h-56"}>
                 {as.trend.every(m => m.count === 0) ? <None text="No assessments in the last 6 months." /> : (
                     <ResponsiveContainer width="100%" height="100%">
                         <LineChart data={as.trend}>
@@ -240,7 +246,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
     if (has('memberships') && (full || charts.length < 2)) charts.push(
         <Card key="plans" title="Active Members by Plan" link={link('memberships')}
             onExport={full ? () => downloadCsv('memberships-by-plan.csv', ['Plan', 'Active members'], ms.byPlan.map(p => [p.name, p.value])) : undefined}>
-            <div className="h-56">
+            <div className={ms.byPlan.length === 0 ? undefined : "h-56"}>
                 {ms.byPlan.length === 0 ? <None text="No active memberships." /> : (
                     <ResponsiveContainer width="100%" height="100%">
                         <BarChart data={ms.byPlan} layout="vertical">
@@ -258,7 +264,7 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
     if (has('assessments') && full) charts.push(
         <Card key="skills" title="Skill Averages (90 days)"
             onExport={() => downloadCsv('skill-averages.csv', ['Skill', 'Average', 'Scored'], as.skills.map(s => [s.skill, s.average, s.count]))}>
-            <div className="h-56">
+            <div className={as.skills.length === 0 ? undefined : "h-56"}>
                 {as.skills.length === 0 ? <None text="No skill scores recorded." /> : (
                     <ResponsiveContainer width="100%" height="100%">
                         <BarChart data={as.skills} layout="vertical">
@@ -348,26 +354,29 @@ export function ActivityAnalyticsView({ variant, modules, data, error }: { varia
             <Card key="kinds" title="Events by Type">
                 <div className="space-y-2">
                     {kinds.length === 0 ? <None text="No events recorded yet." /> : kinds.map(([kind, k]) => (
-                        <Row key={kind} title={kind.charAt(0).toUpperCase() + kind.slice(1)} sub={`${k.completed} completed · ${k.cancelled} cancelled`} right={<Pill tone="accent">{k.scheduled} scheduled</Pill>} />
+                        <Row key={kind} title={KIND_TITLE[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1)} sub={`${k.completed} completed · ${k.cancelled} cancelled`} right={<Pill tone="accent">{k.scheduled} scheduled</Pill>} />
                     ))}
                 </div>
             </Card>,
         );
     }
 
+    const shownCharts = full ? charts : charts.slice(0, 2);
+    const shownLists = full ? lists : lists.slice(0, 2);
     return (
         <div className="space-y-5">
             <div>
                 <div className="section-title">{full ? `${config.label} Analytics` : 'Activity Overview'}</div>
                 <div className="section-subtitle">
-                    {full ? `Live figures from your ${[...modules.values()].map(m => m.label.toLowerCase()).join(', ')}` : `How your ${students} are training, competing and using the academy`}
+                    {full ? `Live figures from your ${[...modules.values()].map(m => m.label.toLowerCase()).join(', ')}` : sporty ? `How your ${students} are training, competing and using the academy` : `How your ${students} are learning, performing and using the academy`}
                 </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* The headline cards share the row whatever their number (3 left an empty quarter); a single chart or list uses the full width */}
+            <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
                 {stats.map(s => <Stat key={s.label} {...s} />)}
             </div>
-            {charts.length > 0 && <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">{full ? charts : charts.slice(0, 2)}</div>}
-            {lists.length > 0 && <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">{full ? lists : lists.slice(0, 2)}</div>}
+            {shownCharts.length > 0 && <div className={`grid grid-cols-1 gap-5 ${shownCharts.length > 1 ? 'lg:grid-cols-2' : ''}`}>{shownCharts}</div>}
+            {shownLists.length > 0 && <div className={`grid grid-cols-1 gap-5 ${shownLists.length > 1 ? 'lg:grid-cols-2' : ''}`}>{shownLists}</div>}
         </div>
     );
 }

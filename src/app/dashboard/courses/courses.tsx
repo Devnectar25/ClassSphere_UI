@@ -676,12 +676,12 @@ export default function CoursesPage() {
                     width: '100%',
                     boxSizing: 'border-box'
                 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '1 1 360px', minWidth: 0 }}>
                         <div style={{
                             display: 'flex', alignItems: 'center', gap: '8px',
                             background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)',
                             borderRadius: '10px', padding: '0 12px', height: '34px', boxSizing: 'border-box',
-                            width: '260px'
+                            flex: '1 1 320px', maxWidth: '460px', minWidth: '280px'
                         }}>
                             <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                             <input
@@ -2796,7 +2796,7 @@ function SubjectFeeAllocator({
             <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                     className="cs-input"
-                    placeholder={`Type a ${L.subjectLower} and press Enter`}
+                    placeholder={`Type ${/^[aeiou]/i.test(L.subjectLower) ? 'an' : 'a'} ${L.subjectLower} and press Enter`} // "an instrument" (QA-A-11)
                     maxLength={SUBJECT_NAME_MAX}
                     value={input}
                     onChange={e => onInputChange(e.target.value)}

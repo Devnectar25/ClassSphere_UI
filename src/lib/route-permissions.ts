@@ -13,6 +13,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<{ prefix: string; permission: stri
     { prefix: '/dashboard/id-cards', permission: 'students.read' },
     { prefix: '/dashboard/welcome-kits', permission: 'students.read' },
     { prefix: '/dashboard/guardians', permission: 'guardians.read' },
+    { prefix: '/dashboard/finance', permission: 'reports.read' },
     { prefix: '/dashboard/fees', permission: 'billing.read' },
     { prefix: '/dashboard/invoices', permission: 'billing.read' },
     { prefix: '/dashboard/payments', permission: 'billing.read' },
@@ -47,10 +48,15 @@ export function routePermission(pathname: string): string | null {
  * ID cards; teachers do not issue welcome kits or ID cards; the front desk does not grade tests. The API still enforces
  * every action; this keeps the menu to what each role uses, and the page is refused by direct URL too.
  */
+/** Score and grading pages of the academy types (Skill Assessments, Belt Grading, Grade Exams, Practice Log, …). */
+const GRADING_ROUTES = ['skill-assessments', 'belt-grading', 'grade-exams', 'practice-log', 'video-assignments', 'portfolio'].map(s => `/dashboard/${s}`);
+
+// The API refuses the same roles (ClassSphere_api/src/lib/api/hidden-pages.ts): keep both lists in step
 const ROLE_HIDDEN_ROUTES: Record<string, string[]> = {
-    Finance: ['/dashboard/tests', '/dashboard/advisory-requests', '/dashboard/achievements', '/dashboard/id-cards'],
+    // Finance does not issue welcome kits either (QA-A-19)
+    Finance: ['/dashboard/tests', ...GRADING_ROUTES, '/dashboard/advisory-requests', '/dashboard/achievements', '/dashboard/id-cards', '/dashboard/welcome-kits'],
     Instructor: ['/dashboard/welcome-kits', '/dashboard/id-cards'],
-    Staff: ['/dashboard/tests'],
+    Staff: ['/dashboard/tests', ...GRADING_ROUTES],
 };
 
 /** Whether the page is hidden from this role (see ROLE_HIDDEN_ROUTES). */

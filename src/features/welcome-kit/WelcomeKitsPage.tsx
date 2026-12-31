@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useApi, formatDate, formatMoney } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
-import { useSession } from '@/lib/session';
+import { can, useSession } from '@/lib/session';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
 import { welcomeKitService } from './service';
@@ -69,6 +69,8 @@ export default function WelcomeKitsPage() {
     const L = useLabels();
     const { workspace, currency } = useWorkspace();
     const session = useSession();
+    // Issuing a kit writes to the learner's record: not for roles without learner write access, e.g. Finance (QA-A-19)
+    const canIssue = can(session, 'students.write');
 
     const branches = workspace?.branches ?? [];
     const { data: studentsRes } = useApi<{ students: ApiStudent[] }>('/students?limit=200');
@@ -98,6 +100,7 @@ export default function WelcomeKitsPage() {
     const [distPage, setDistPage] = useState(1);
     const [inventoryPage, setInventoryPage] = useState(1);
     const [historyPage, setHistoryPage] = useState(1);
+    const [pendingPage, setPendingPage] = useState(1);
     const [invSearch, setInvSearch] = useState('');
     const [invBranchFilter, setInvBranchFilter] = useState<string>('all');
     const [invCourseFilter, setInvCourseFilter] = useState<string>('all');
@@ -316,6 +319,12 @@ export default function WelcomeKitsPage() {
         return Array.from(grouped.values());
     }, [isScopedCoachOrStaff, reqSummary, pendingRows]);
 
+    // Pending Items: 10 per page, like the other lists of this page
+    const PENDING_PAGE_SIZE = 10;
+    const pendingTotalPages = Math.max(1, Math.ceil(pendingRows.length / PENDING_PAGE_SIZE));
+    const safePendingPage = Math.min(pendingPage, pendingTotalPages);
+    const pagedPendingRows = pendingRows.slice((safePendingPage - 1) * PENDING_PAGE_SIZE, safePendingPage * PENDING_PAGE_SIZE);
+
     const filteredInventoryItems = useMemo(() => {
         const q = invSearch.trim().toLowerCase();
         return items.filter(item => {
@@ -510,10 +519,10 @@ export default function WelcomeKitsPage() {
             <Topbar
                 title="Welcome Kits"
                 subtitle={`Issue welcome kits to new ${L.studentsLower} and track pending items`}
-                action={{
+                action={canIssue ? {
                     label: 'Issue Kit',
                     onClick: () => setIssueTargetStudent(null),
-                }}
+                } : undefined}
             />
 
             <div className="page-body space-y-5">
@@ -677,9 +686,9 @@ export default function WelcomeKitsPage() {
                                                 <td className="text-xs text-slate-600">{st.branchName || 'Main Campus'}</td>
                                                 <td><span className="inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-600 border-slate-200">Not Assigned</span></td>
                                                 <td style={{ textAlign: 'right' }}>
-                                                    <button type="button" className="btn-primary text-xs" style={{ padding: '5px 12px' }} onClick={() => setIssueTargetStudent(st)}>
+                                                    {canIssue && <button type="button" className="btn-primary text-xs" style={{ padding: '5px 12px' }} onClick={() => setIssueTargetStudent(st)}>
                                                         Issue Kit
-                                                    </button>
+                                                    </button>}
                                                 </td>
                                             </tr>
                                         ))}
@@ -944,7 +953,7 @@ export default function WelcomeKitsPage() {
                                     <tbody>
                                         {pendingRows.length === 0 ? (
                                             <tr><td colSpan={10} className="p-10 text-center text-xs text-slate-400">No pending kit items!</td></tr>
-                                        ) : pendingRows.map(row => {
+                                        ) : pagedPendingRows.map(row => {
                                             const canIssue = row.avail >= row.qtyPending;
                                             const checked = selectedPendingKeys.includes(row.key);
                                             return (
@@ -1017,6 +1026,11 @@ export default function WelcomeKitsPage() {
                                     </tbody>
                                 </table>
                             </div>
+                            {pendingRows.length > PENDING_PAGE_SIZE && (
+                                <div className="border-t border-slate-100 px-4 py-3">
+                                    <Pagination currentPage={safePendingPage} totalItems={pendingRows.length} pageSize={PENDING_PAGE_SIZE} onPageChange={setPendingPage} recordLabel="pending items" />
+                                </div>
+                            )}
                         </div>
                     </div>
                 )}

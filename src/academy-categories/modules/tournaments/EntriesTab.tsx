@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { UserPlus, Check, X, Ban, Search } from 'lucide-react';
 import Modal from '@/components/Modal';
+import Pagination from '@/components/Pagination';
 import { api, useApi } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import { confirmDialog, errorDialog, promptDialog, successDialog } from '@/lib/dialogs';
@@ -25,7 +26,13 @@ export function EntriesTab({ t, onChanged }: { t: TournamentDetail; onChanged: (
     const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'cancelled'>('all');
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [registering, setRegistering] = useState(false);
+    const [currentPage, setCurrentPage] = useState(1);
+    const PAGE_SIZE = 10;
+    useEffect(() => { setCurrentPage(1); }, [filter]);
     const rows = (data ?? []).filter(e => filter === 'all' || e.entryStatus === filter);
+    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const pagedRows = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
     const count = (s: string) => (data ?? []).filter(e => e.entryStatus === s).length;
     const done = () => { reload(); onChanged(); setSelected(new Set()); };
 
@@ -82,7 +89,7 @@ export function EntriesTab({ t, onChanged }: { t: TournamentDetail; onChanged: (
                             </tr>
                         </thead>
                         <tbody>
-                            {rows.map(e => {
+                            {pagedRows.map(e => {
                                 const pay = PAYMENT_LABEL[e.payment.status] ?? PAYMENT_LABEL.pending;
                                 return (
                                     <tr key={e.studentId} data-focus-id={e.studentId}>
@@ -110,6 +117,13 @@ export function EntriesTab({ t, onChanged }: { t: TournamentDetail; onChanged: (
                             })}
                         </tbody>
                     </table>
+                    <Pagination
+                        currentPage={safePage}
+                        totalItems={rows.length}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setCurrentPage}
+                        recordLabel="entries"
+                    />
                 </div>
             )}
             {registering && <RegisterForm t={t} canApprove={canManage} teams={teams?.teams ?? []} onClose={() => setRegistering(false)} onSaved={msg => { setRegistering(false); done(); void successDialog('Students registered', msg); }} />}

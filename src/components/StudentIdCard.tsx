@@ -466,10 +466,10 @@ export async function renderCardSideToDataUrl(card: StudentIdCardData, side: 'fr
         if (card.branding.signatorySignatureUrl) {
             const sig = await loadImage(card.branding.signatorySignatureUrl);
             if (sig) {
-                const scale = Math.min(240 / sig.width, 78 / sig.height);
+                const scale = Math.min(300 / sig.width, 100 / sig.height);
                 const dw = sig.width * scale;
                 const dh = sig.height * scale;
-                ctx.drawImage(sig, (W - dw) / 2, 728 + (78 - dh) / 2, dw, dh);
+                ctx.drawImage(sig, (W - dw) / 2, 706 + (100 - dh) / 2, dw, dh);
             }
         }
         ctx.strokeStyle = '#94A3B8';
@@ -871,7 +871,7 @@ export default function StudentIdCard({
                                     <img
                                         src={card.branding.signatorySignatureUrl}
                                         alt="Signatory signature"
-                                        className={`max-w-[165px] object-contain mb-0.5 ${compact ? 'h-7' : 'h-11'}`}
+                                        className={`max-w-[200px] object-contain mb-1 ${compact ? 'h-10' : 'h-16'}`}
                                     />
                                 )}
                                 <div className="w-40 border-t border-slate-300 pt-0.5">

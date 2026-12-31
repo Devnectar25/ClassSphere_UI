@@ -11,7 +11,7 @@ import {
     Download, Printer, CreditCard, ArrowLeft, Flame, Send, Calendar, CheckCircle, User, X, Building, Clock, Menu,
     ChevronLeft, ChevronRight, Check, AlertCircle, ShieldCheck, RefreshCw, Loader2, FileText, Zap,
     Megaphone, Info, AlertTriangle, Video, MapPin, Link2, MessageSquare,
-    Trophy, Users, Package, Star, Medal, Dumbbell, Search
+    Trophy, Users, Package, Star, Medal, Dumbbell, Search, BellRing, KeyRound, Settings
 } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { api, formatDate, formatMoney, NOTIFICATIONS_EVENT } from '@/lib/api';
@@ -148,16 +148,25 @@ interface Ward {
     idCard?: StudentIdCardData | null;
     /** Sports / activity modules: teams, fixtures & events (last 12 months and next 90 days), memberships, skill reports, equipment */
     activities?: WardActivities;
+    /** Profile and enrollments as the academy keeps them (lib/portal-extras.ts) */
+    profile?: {
+        dateOfBirth: string | null; age: number | null; admissionDate: string | null; status: string;
+        enrollments: Array<{ enrollmentId: string; course: string; code: string | null; category: string | null; level: string | null; ageGroup: string | null;
+            durationMonths: number | null; batch: string; batchStart: string | null; batchEnd: string | null; room: string | null; instructor: string | null; enrolledAt: string; status: string }>;
+    } | null;
+    /** Classes of the coming weeks, with sessions the academy cancelled */
+    sessions?: Array<{ date: string; start: string; end: string; batch: string; course: string; instructor: string | null; room: string | null; type: string; cancelled: boolean; reason: string | null }>;
+    refunds?: Array<{ refundNumber: string; invoiceNumber: string; receipt: string; amount: number; reason: string; status: string; requestedAt: string; processedOn: string | null; method: string | null }>;
 }
 interface WardActivities {
     teams: Array<{ name: string; discipline: string | null; position: string | null; jerseyNumber: number | null; isCaptain: boolean; coach: string | null }>;
     events: Array<{
         eventId: string; kind: string; title: string; date: string; startTime: string | null; venue: string | null; status: string;
         opponent: string | null; score: string | null; result: string | null; myResult: string | null; winner?: string | null;
-        teamName?: string | null; homeAway?: string | null;
+        teamName?: string | null; homeAway?: string | null; entryStatus?: string;
     }>;
     memberships: Array<{ planName: string; startDate: string; endDate: string; status: 'active' | 'expiring' | 'expired' | 'upcoming' | 'paused' | 'cancelled' | string; amount: number; daysLeft: number | null; paymentStatus?: 'paid' | 'unpaid' | null; paymentMethod?: string | null }>;
-    assessments: Array<{ title: string; date: string; overallScore: number | null; level: string | null; result: string | null; scores: Array<{ skill: string; score: number | null }> }>;
+    assessments: Array<{ kind?: string; title: string; date: string; overallScore: number | null; level: string | null; targetLevel?: string | null; result: string | null; scores: Array<{ skill: string; score: number | null }>; remarks?: string | null; assessor?: string | null }>;
     equipment: Array<{ name: string; quantity: number; issuedOn: string; dueOn: string | null }>;
 }
 const hasAnyActivity = (a?: WardActivities) => Boolean(a && (a.teams.length || a.events.length || a.memberships.length || a.assessments.length || a.equipment.length));
@@ -169,6 +178,10 @@ interface Household {
     absenceRequests?: ParentAbsenceRequest[];
     achievementBoard: Array<{ achievementId: string; studentName: string; title: string; level: string; awardDate: string; issuer: string; photoUrl?: string | null; bannerUrl?: string | null }>;
     wards: Ward[];
+    /** The academy's today (its time zone) */
+    today?: string;
+    /** Academies where this parent has another, separate sign-in */
+    otherAcademies?: Array<{ name: string; academyType: string; slug: string }>;
 }
 
 interface ParentAbsenceRequest {
@@ -211,12 +224,13 @@ const NOTICE_TYPES: Record<string, { label: string; icon: React.ElementType; acc
 const noticeStyle = (type?: string) => NOTICE_TYPES[type ?? 'notice'] ?? NOTICE_TYPES.notice;
 const formatDateTime = (v: string) => new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
-type Page = 'overview' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements' | 'activities' | 'advisory'
-    | 'matches' | 'tournaments' | 'progress' | 'membership' | 'equipment';
+type Page = 'overview' | 'profile' | 'id-card' | 'attendance' | 'fees' | 'results' | 'timetable' | 'practice' | 'notices' | 'achievements' | 'activities' | 'advisory'
+    | 'matches' | 'tournaments' | 'progress' | 'membership' | 'equipment' | 'notifications' | 'account';
 type ModalKind = 'practice' | 'absence' | 'advisory' | 'pay' | null;
 
 const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'profile', label: 'My Child', icon: User },
     { id: 'id-card', label: 'ID Card', icon: CreditCard },
     { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
     { id: 'fees', label: 'Fees & Payments', icon: Wallet },
@@ -234,11 +248,13 @@ const PAGES: Array<{ id: Page; label: string; icon: React.ElementType }> = [
     { id: 'progress', label: 'Progress', icon: Star },
     { id: 'membership', label: 'Membership', icon: ShieldCheck },
     { id: 'equipment', label: 'Equipment', icon: Package },
+    { id: 'notifications', label: 'Notifications', icon: BellRing },
+    { id: 'account', label: 'Account', icon: Settings },
 ];
 const PORTAL_PAGES: Page[] = PAGES.map(p => p.id);
 const SPORTS_ONLY: Page[] = ['matches', 'tournaments', 'progress', 'membership', 'equipment'];
 /** Menu of a sports academy's parent portal, in the order parents use it. Test Results is added only when there are tests. */
-const SPORTS_MENU: Page[] = ['overview', 'timetable', 'attendance', 'tournaments', 'matches', 'progress', 'achievements', 'membership', 'fees', 'equipment', 'notices', 'advisory', 'id-card', 'practice'];
+const SPORTS_MENU: Page[] = ['overview', 'profile', 'timetable', 'attendance', 'tournaments', 'matches', 'progress', 'achievements', 'membership', 'fees', 'equipment', 'notices', 'advisory', 'id-card', 'practice', 'notifications', 'account'];
 const SPORTS_LABELS: Partial<Record<Page, string>> = { timetable: 'Training Schedule', practice: 'Training Log', advisory: 'Requests', results: 'Test Results' };
 
 const MEMBERSHIP_PAID_BY: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', bank_transfer: 'Bank transfer', cheque: 'Cheque', online: 'Online' };
@@ -256,8 +272,16 @@ const REQUESTS_PER_PAGE = 4;
 const card = 'bg-white rounded-xl border border-slate-200 p-4';
 const eyebrow = 'text-[10px] uppercase tracking-wider text-slate-500 font-semibold';
 const th = 'text-left text-[11px] uppercase text-slate-500';
-/** A tournament entry fee is invoiced as "Tournament Entry: <tournament>" (events API) */
-const isTournamentFee = (row: { designation?: string | null }) => /^Tournament Entry:/i.test(String(row.designation ?? ''));
+/** An event entry fee is invoiced as "<Kind> Entry: <event>" (events API): tournaments, recitals, performances, exhibitions, gradings */
+const isTournamentFee = (row: { designation?: string | null }) => /^(Tournament|Recital|Performance|Exhibition|Grading) Entry:/i.test(String(row.designation ?? ''));
+/** What the entry-fee tab is called in each kind of academy (the music portal shows recital and performance fees there) */
+const ENTRY_FEE_WORDS: Record<string, { tab: string; heading: string; empty: string }> = {
+    music: { tab: 'Performance & Shows', heading: 'Performance & show fees', empty: 'No performance or show fees for this student.' },
+    dance: { tab: 'Performance fees', heading: 'Performance entry fees', empty: 'No performance entry fees for this student.' },
+    creative: { tab: 'Exhibition fees', heading: 'Exhibition entry fees', empty: 'No exhibition entry fees for this student.' },
+    tuition: { tab: 'Event fees', heading: 'Event entry fees', empty: 'No event entry fees for this student.' },
+};
+const SPORTS_ENTRY_FEE_WORDS = { tab: 'Tournament fees', heading: 'Tournament entry fees', empty: 'No tournament entry fees for this student.' };
 /** Table cells with room between columns, so values never run into each other */
 const FEE_TABLE = 'w-full text-[13px] [&_th]:px-3 [&_th]:py-2 [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-middle';
 
@@ -416,7 +440,6 @@ export default function ParentPortalPage() {
     const [navOpen, setNavOpen] = useState(false);
     const [attendancePage, setAttendancePage] = useState(1);
     const [attendanceView, setAttendanceView] = useState<'week' | 'month' | 'list'>('week');
-    const [timetablePage, setTimetablePage] = useState(1);
     const [practicePage, setPracticePage] = useState(1);
     const [noticeFilter, setNoticeFilter] = useState<string>('all');
     const [modal, setModal] = useState<ModalKind>(null);
@@ -486,6 +509,14 @@ export default function ParentPortalPage() {
         // Adjusting state while rendering (React's pattern for reacting to a changed input, no extra effect)
         setAppliedPageParam(requestedPage);
         if (requestedPage && PORTAL_PAGES.includes(requestedPage as Page)) setPage(requestedPage as Page);
+    }
+
+    // A notification about one child names it (?ward=<id>): open the portal on that child
+    const wardParam = searchParams.get('ward');
+    const [appliedWardParam, setAppliedWardParam] = useState<string | null>(null);
+    if (household && wardParam && wardParam !== appliedWardParam && household.wards.some(w => w.id === wardParam)) {
+        setAppliedWardParam(wardParam);
+        setWardId(wardParam);
     }
 
     // A notification link names the record it is about (?focus=<id>): scroll to it and highlight it for a moment
@@ -592,20 +623,33 @@ export default function ParentPortalPage() {
                             {loadError ?? 'Loading your family portal…'}
                         </p>
                     </div>
-                    <div className="pt-2 flex flex-col gap-2">
-                        <Link
-                            href="/dashboard"
-                            className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors inline-block text-center shadow-xs"
-                        >
-                            Return to Dashboard
-                        </Link>
-                        <Link
-                            href="/dashboard/guardians"
-                            className="w-full py-2.5 px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold transition-colors inline-block text-center"
-                        >
-                            Manage Guardians & Students
-                        </Link>
-                    </div>
+                    {isStaffPreview ? (
+                        <div className="pt-2 flex flex-col gap-2">
+                            <Link
+                                href="/dashboard"
+                                className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors inline-block text-center shadow-xs"
+                            >
+                                Return to Dashboard
+                            </Link>
+                            <Link
+                                href="/dashboard/guardians"
+                                className="w-full py-2.5 px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold transition-colors inline-block text-center"
+                            >
+                                Manage Guardians & Students
+                            </Link>
+                        </div>
+                    ) : loadError ? (
+                        // Parents only get a retry: the staff pages are not theirs (QA BUG-C19)
+                        <div className="pt-2 flex flex-col gap-2">
+                            <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
+                            >
+                                Try again
+                            </button>
+                        </div>
+                    ) : null}
                 </div>
             </div>
         );
@@ -619,11 +663,18 @@ export default function ParentPortalPage() {
     const activitiesLabel = portalCategory === 'sports' ? 'Sports & Activities' : 'Activities';
     const showActivities = household.wards.some(w => hasAnyActivity(w.activities));
     const isSports = portalCategory === 'sports';
+    const entryFeeWords = ENTRY_FEE_WORDS[portalCategory] ?? SPORTS_ENTRY_FEE_WORDS;
     const hasTests = household.wards.some(w => (w.testResults ?? []).length > 0 || (w.scheduledTests ?? []).length > 0);
     const navPages = isSports
         ? [...SPORTS_MENU, ...(hasTests ? ['results' as Page] : [])].map(id => PAGES.find(p => p.id === id)!).filter(Boolean)
             .map(p => (p.id === 'practice' ? { ...p, icon: Dumbbell } : p))
-        : PAGES.filter(p => !SPORTS_ONLY.includes(p.id) && (p.id !== 'activities' || showActivities));
+        : PAGES.filter(p => !SPORTS_ONLY.includes(p.id) && (p.id !== 'activities' || showActivities)
+            // Practice logs are for performing arts and karate; Results only where tests exist (always for tuition)
+            && (p.id !== 'practice' || portalCategory !== 'tuition')
+            && (p.id !== 'results' || portalCategory === 'tuition' || hasTests));
+    // A link to a page this academy's menu does not have (e.g. a sports page in a music academy) opens the overview
+    if (ward && !navPages.some(p => p.id === page)) setPage('overview');
+    const portalToday = household.today ?? localToday();
     const pageLabel = (id: Page) => (isSports && SPORTS_LABELS[id]) || (id === 'activities' ? activitiesLabel
         : id === 'results' && portalCategory !== 'tuition' ? 'Results'
             : PAGES.find(p => p.id === id)?.label);
@@ -949,8 +1000,8 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                     </div>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
-                    <NotificationCenter />
                     {ward.branchName && <span className="hidden sm:flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"><Building size={12} /> {ward.branchName}</span>}
+                    <NotificationCenter />
                     <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-2 py-1.5 sm:px-3 sm:py-2">
                         <div className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-50 text-sm font-bold text-indigo-700">
                             {household.guardianName.trim().charAt(0).toUpperCase()}
@@ -986,10 +1037,8 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                     ))}
                 </nav>
 
+                {/* The parent's name is in the account card at the top right, not repeated here */}
                 <div className="p-3 border-t border-slate-100 text-xs flex flex-col gap-2">
-                    <div>
-                        <div className="font-semibold text-slate-800 truncate">{household.guardianName}</div>
-                    </div>
                     {isStaffPreview
                         ? <Link href="/dashboard/guardians" className="flex items-center gap-1.5 text-slate-500 hover:text-[#1e3a8a]"><ArrowLeft size={13} /> Staff console</Link>
                         : <SignOutButton className="text-slate-500 hover:text-[#1e3a8a]" />}
@@ -1063,13 +1112,16 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                     {page === 'overview' && (
                         <>
                             <section className={`${card} flex flex-wrap items-center justify-between gap-3`}>
-                                <div>
-                                    <div className={eyebrow}>Current Track</div>
-                                    <h2 className="text-base font-bold mt-0.5">{ward.track}</h2>
-                                    <p className="text-xs text-slate-500">{ward.division} • Joined {ward.matriculationYear}</p>
+                                <div className="min-w-0">
+                                    <h2 className="text-base font-bold">Welcome, {household.guardianName}</h2>
+                                    <p className="text-xs text-slate-500">
+                                        {ward.name}
+                                        {(() => { const active = (ward.profile?.enrollments ?? []).filter(e => ['enrolled', 'active', 'confirmed', 'approved'].includes(e.status)).map(e => e.course); return active.length > 0 ? ` · ${[...new Set(active)].join(', ')}` : ward.enrolledSubjects ? ` · ${ward.enrolledSubjects}` : ''; })()}
+                                        {ward.branchName ? ` · ${ward.branchName}` : ''} · {household.organizationName} ({household.academyType})
+                                    </p>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                    {!wardLeft && <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"><Flame size={14} /> {isSports ? 'Log Training' : 'Log Practice'}</button>}
+                                    {!wardLeft && portalCategory !== 'tuition' && <button onClick={() => setModal('practice')} className="px-3 py-2 rounded-lg bg-[#1e3a8a] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"><Flame size={14} /> {isSports ? 'Log Training' : 'Log Practice'}</button>}
                                     {!wardLeft && <button onClick={() => setModal('absence')} className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"><Send size={13} /> Request Absence</button>}
                                 </div>
                             </section>
@@ -1108,8 +1160,18 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                     );
                                 })() : (
                                     <>
-                                        <Stat label="Latest result" value={latestResult?.result?.grade ?? '—'} sub={latestResult ? `${latestResult.test.title} • ${latestResult.result?.percentage}%` : 'No results yet'} onClick={() => setPage('results')} />
-                                        <Stat label="Practice" value={`${ward.practiceHours} h`} sub={`${ward.practiceStreakDays}-day streak`} onClick={() => setPage('practice')} />
+                                        {portalCategory === 'tuition' || hasTests
+                                            ? <Stat label="Latest result" value={latestResult?.result?.grade ?? '—'} sub={latestResult ? `${latestResult.test.title} • ${latestResult.result?.percentage}%` : 'No results yet'} onClick={() => setPage('results')} />
+                                            : (() => {
+                                                const latest = ward.activities?.assessments?.[0];
+                                                return <Stat label="Latest assessment" value={latest ? titleCase(latest.result ?? latest.level ?? 'Recorded') : '—'} sub={latest ? `${latest.title} • ${formatDate(latest.date)}` : 'Nothing recorded yet'} onClick={showActivities ? () => setPage('activities') : undefined} />;
+                                            })()}
+                                        {portalCategory === 'tuition'
+                                            ? (() => {
+                                                const next = (ward.sessions ?? []).find(s => !s.cancelled && s.date >= portalToday);
+                                                return <Stat label="Next class" value={next ? (next.date === portalToday ? `Today ${next.start}` : formatDate(next.date)) : '—'} sub={next ? `${next.course} • ${next.start}–${next.end}` : 'No class scheduled'} onClick={() => setPage('timetable')} />;
+                                            })()
+                                            : <Stat label="Practice" value={`${ward.practiceHours} h`} sub={`${ward.practiceStreakDays}-day streak`} onClick={() => setPage('practice')} />}
                                     </>
                                 )}
                             </div>
@@ -1131,13 +1193,15 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                     </section>
                                 )}
 
-                                <section className={card}>
-                                    <div className={eyebrow}>Timetable & Next Session</div>
-                                    <div className="mt-2 text-xs flex flex-col gap-1.5">
-                                        <div className="font-semibold text-slate-800">{ward.nextClassTime}</div>
-                                        <p className="text-slate-500">{ward.practiceSuite?.room ? `Room ${ward.practiceSuite.room}` : 'Regular Studio'}</p>
-                                    </div>
-                                </section>
+                                {/* Full width when there is no mentor card beside it */}
+                                <div className={ward.primaryMentor ? 'min-w-0' : 'min-w-0 lg:col-span-2'}>
+                                    <OverviewUpcoming ward={ward} today={portalToday} category={portalCategory} onOpen={setPage} />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                <PendingActions ward={ward} household={household} today={portalToday} money={money} onOpen={p => setPage(navPages.some(n => n.id === p) ? p : 'fees')} />
+                                {!isStaffPreview && <RecentNotifications onOpenAll={() => setPage('notifications')} />}
                             </div>
 
                             {/* Latest notices & achievements */}
@@ -1230,6 +1294,11 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                             </div>
                         </>
                     )}
+
+                    {page === 'profile' && <ChildProfile ward={ward} household={household} category={portalCategory} readOnly={isStaffPreview || wardLeft} onIdCard={() => setPage('id-card')} action={action} />}
+                    {page === 'notifications' && (isStaffPreview ? <section className={card}><p className="text-xs text-slate-500">The parent sees their notifications here.</p></section> : <ParentNotifications />)}
+                    {page === 'account' && <ParentAccount household={household} readOnly={isStaffPreview} onOpenChild={id => { setWardId(id); setPage('profile'); }} />}
+                    {page === 'timetable' && <UpcomingSessions ward={ward} today={portalToday} />}
 
                     {page === 'attendance' && (
                         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Attendance view">
@@ -1345,7 +1414,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                     </div>
                                     {/* Same pills as the attendance Weekly / Monthly / All records switch */}
                                     <div className="flex flex-wrap gap-2.5" role="tablist" aria-label="Show fees">
-                                        {([['all', 'All fees'], ['course', 'Course fees'], ['tournament', 'Tournament fees']] as const).map(([id, label]) => (
+                                        {([['all', 'All fees'], ['course', 'Course fees'], ['tournament', entryFeeWords.tab]] as const).map(([id, label]) => (
                                             <button key={id} type="button" role="tab" aria-selected={feeFilter === id} onClick={() => setFeeFilter(id)}
                                                 className={`px-5 py-2 rounded-full text-sm font-semibold border cursor-pointer transition-colors ${feeFilter === id ? 'bg-[#1e3a8a] text-white border-[#1e3a8a] shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>{label}</button>
                                         ))}
@@ -1354,7 +1423,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                 {feeFilter !== 'all' && courses.every(c => !c.installments.some(i => (feeFilter === 'tournament') === isTournamentFee(i)))
                                     && shownStandalone.length === 0 && (
                                         <div className={`${card} text-center py-8 text-slate-500 text-xs`}>
-                                            {feeFilter === 'tournament' ? 'No tournament entry fees for this student.' : 'No course fees for this student.'}
+                                            {feeFilter === 'tournament' ? entryFeeWords.empty : 'No course fees for this student.'}
                                         </div>
                                     )}
 
@@ -1374,9 +1443,9 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                     return (
                                         <section key={course.courseId} className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
                                             {/* Course Header Banner */}
-                                            <div className="p-4 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                                                <div>
-                                                    <div className="flex flex-wrap items-center gap-2">
+                                            <div className="px-5 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                                                <div className="space-y-2.5">
+                                                    <div className="flex flex-wrap items-center gap-2.5">
                                                         <h3 className="font-bold text-base text-slate-900">{course.courseTitle}</h3>
                                                         <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-200 text-slate-700">{course.courseCode}</span>
                                                         {course.batchName && (
@@ -1386,15 +1455,25 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                                             <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-600">Previous course</span>
                                                         )}
                                                     </div>
-                                                    <div className="text-xs text-slate-500 mt-0.5">
-                                                        Course Fee: <b>{money(course.totalFee)}</b>{course.creditApplied > 0 && <> &nbsp;•&nbsp; Credit Applied: <b className="text-blue-700">−{money(course.creditApplied)}</b></>} &nbsp;•&nbsp; Paid: <b className="text-emerald-700">{money(course.paidAmount)}</b> &nbsp;•&nbsp; Remaining: <b className={course.balanceAmount > 0 ? 'text-red-600' : 'text-slate-700'}>{money(course.balanceAmount)}</b>
+                                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                                                        <span>Course Fee: <b className="text-slate-700">{money(course.totalFee)}</b></span>
+                                                        {course.creditApplied > 0 && (
+                                                            <>
+                                                                <span className="text-slate-300">•</span>
+                                                                <span>Credit Applied: <b className="text-blue-700">−{money(course.creditApplied)}</b></span>
+                                                            </>
+                                                        )}
+                                                        <span className="text-slate-300">•</span>
+                                                        <span>Paid: <b className="text-emerald-700">{money(course.paidAmount)}</b></span>
+                                                        <span className="text-slate-300">•</span>
+                                                        <span>Remaining: <b className={course.balanceAmount > 0 ? 'text-red-600' : 'text-slate-700'}>{money(course.balanceAmount)}</b></span>
                                                     </div>
                                                     {course.subjects && course.subjects.length > 0 && (
-                                                        <div className="flex flex-wrap gap-1.5 mt-2">
+                                                        <div className="flex flex-wrap gap-2 pt-0.5">
                                                             {course.subjects.map(sub => (
                                                                 <span
                                                                     key={sub.enrollmentSubjectId}
-                                                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${sub.status === 'withdrawn'
+                                                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border ${sub.status === 'withdrawn'
                                                                         ? 'bg-red-50 text-red-700 border-red-200 line-through'
                                                                         : 'bg-indigo-50 text-indigo-700 border-indigo-200'
                                                                         }`}
@@ -1458,7 +1537,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                                         {money(course.pendingVerification)} submitted and awaiting verification by the academy.
                                                     </div>
                                                 )}
-                                                <div className={`${eyebrow} mb-2`}>{course.installments.length === 0 ? 'No installments yet' : feeFilter === 'tournament' ? 'Tournament entry fees' : 'Installment Schedule'}</div>
+                                                <div className={`${eyebrow} mb-2`}>{course.installments.length === 0 ? 'No installments yet' : feeFilter === 'tournament' ? entryFeeWords.heading : 'Installment Schedule'}</div>
                                                 <div className="overflow-x-auto">
                                                     <table className={FEE_TABLE}>
                                                         <thead>
@@ -1482,7 +1561,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                                                 return (
                                                                     <tr key={inst.invoiceId || idx} className="hover:bg-slate-50/50">
                                                                         <td className="text-xs text-slate-500 font-mono">
-                                                                            {inst.installmentNumber || idx + 1}
+                                                                            {isTournamentFee(inst) ? '—' : inst.installmentNumber || idx + 1}
                                                                         </td>
                                                                         <td className="min-w-[240px]">
                                                                             <div className="font-medium text-slate-800">{inst.designation}</div>
@@ -1582,7 +1661,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                             {shownStandalone.length > 0 && (
                                 <section className={card}>
                                     <div className="mb-3">
-                                        <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Tournament &amp; Other Invoices</h2>
+                                        <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Other fees &amp; charges</h2>
                                         <p className="text-xs text-slate-500">Additional event, tournament entry, and standalone fee invoices.</p>
                                     </div>
                                     <div className="overflow-x-auto">
@@ -1719,6 +1798,8 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                         </>
                     )}
 
+                    {page === 'fees' && <FeesExtras ward={ward} money={money} readOnly={isStaffPreview} action={action} />}
+
                     {page === 'results' && (
                         <>
                             {(ward.scheduledTests ?? []).length > 0 && (
@@ -1814,74 +1895,6 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                     </div>
                                 </section>
                             )}
-                            <section className={card}>
-                                <div className={eyebrow}>{ward.preferredName}&apos;s weekly class schedule</div>
-                                {(() => {
-                                    const pageSize = 6;
-                                    const total = ward.timetable.length;
-                                    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-                                    const safePage = Math.min(timetablePage, totalPages);
-                                    const start = (safePage - 1) * pageSize;
-                                    const rows = ward.timetable.slice(start, start + pageSize);
-                                    return (
-                                        <>
-                                            <div className="mt-2 divide-y divide-slate-100">
-                                                {total === 0 && <p className="py-4 text-center text-slate-500 text-xs">No scheduled sessions this week.</p>}
-                                                {rows.map(t => (
-                                                    <div key={t.id} className="py-2.5 flex items-center justify-between gap-3 flex-wrap">
-                                                        <div className="flex items-center gap-3">
-                                                            <div className="w-12 text-center py-1 rounded-lg bg-blue-50 text-[#1e3a8a] font-bold text-xs">
-                                                                <div>{t.day}</div>
-                                                                <div className="text-base leading-none">{t.dateNum}</div>
-                                                            </div>
-                                                            <div>
-                                                                <div className="font-semibold text-[13px]">{t.subject}</div>
-                                                                <div className="text-xs text-slate-500">{t.time} • {t.studio}</div>
-                                                            </div>
-                                                        </div>
-                                                        <div className="text-xs text-slate-500 font-medium">{t.faculty}</div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                            {total > 0 && (
-                                                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                                                    <span>Showing {start + 1}–{Math.min(start + pageSize, total)} of {total} sessions</span>
-                                                    {totalPages > 1 && (
-                                                        <div className="flex items-center gap-1.5">
-                                                            <button
-                                                                type="button"
-                                                                disabled={safePage <= 1}
-                                                                onClick={() => setTimetablePage(Math.max(1, safePage - 1))}
-                                                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                                                            >
-                                                                Previous
-                                                            </button>
-                                                            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
-                                                                <button
-                                                                    key={p}
-                                                                    type="button"
-                                                                    onClick={() => setTimetablePage(p)}
-                                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${p === safePage ? 'bg-[#1e3a8a] text-white border-[#1e3a8a]' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
-                                                                >
-                                                                    {p}
-                                                                </button>
-                                                            ))}
-                                                            <button
-                                                                type="button"
-                                                                disabled={safePage >= totalPages}
-                                                                onClick={() => setTimetablePage(Math.min(totalPages, safePage + 1))}
-                                                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                                                            >
-                                                                Next
-                                                            </button>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </>
-                                    );
-                                })()}
-                            </section>
                         </>
                     )}
 
@@ -2056,6 +2069,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                     const normalized = getStatus(status);
                                     if (normalized === 'confirmed') return { label: 'Confirmed', style: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
                                     if (normalized === 'cancelled') return { label: 'Cancelled', style: 'border-slate-200 bg-slate-100 text-slate-600' };
+                                    if (status === 'mixed') return { label: 'Partly confirmed', style: 'border-sky-200 bg-sky-50 text-sky-700' };
                                     return { label: 'Pending', style: 'border-amber-200 bg-amber-50 text-amber-800' };
                                 };
                                 return (
@@ -2088,10 +2102,15 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                                             <div>
                                                                 <div className="font-semibold text-slate-900">{formatDateTime(request.slotAt)}</div>
                                                                 <div className="mt-3 text-base leading-relaxed text-slate-700">{request.topic}</div>
-                                                                {request.mentorName && <div className="mt-3 text-sm text-slate-500">Coach: {request.mentorName}</div>}
+                                                                {request.mentorName && <div className="mt-3 text-sm text-slate-500">With: {request.mentorName}</div>}
                                                                 <div className="mt-3 text-sm text-slate-500">Submitted: {formatDateTime(request.createdAt)}</div>
                                                             </div>
-                                                            <span className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold ${state.style}`}>{state.label}</span>
+                                                            <div className="flex flex-col items-end gap-2">
+                                                                <span className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold ${state.style}`}>{state.label}</span>
+                                                                {!isStaffPreview && request.status === 'requested' && (
+                                                                    <button type="button" onClick={() => action({ action: 'cancel_request', kind: 'advisory', wardId: ward.id, requestId: request.bookingId })} className="text-xs font-semibold text-red-600 hover:underline cursor-pointer">Cancel request</button>
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     </article>
                                                 );
@@ -2109,7 +2128,12 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                                                                 <div className="mt-3 text-sm text-slate-500">Duration: {days > 0 ? `${days} day${days === 1 ? '' : 's'}` : '—'}{request.makeupRequested ? ' · Make-up session requested' : ''}</div>
                                                                 <div className="mt-3 text-sm text-slate-500">Submitted: {formatDateTime(request.createdAt)}</div>
                                                             </div>
-                                                            <span className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold ${state.style}`}>{state.label}</span>
+                                                            <div className="flex flex-col items-end gap-2">
+                                                                <span className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold ${state.style}`}>{state.label}</span>
+                                                                {!isStaffPreview && request.status === 'submitted' && (
+                                                                    <button type="button" onClick={() => action({ action: 'cancel_request', kind: 'absence', wardId: ward.id, requestId: request.requestId })} className="text-xs font-semibold text-red-600 hover:underline cursor-pointer">Withdraw request</button>
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     </article>
                                                 );
@@ -2132,7 +2156,7 @@ ${summary([['Course fee', money(course.totalFee)], ...(course.creditApplied > 0 
                         </section>
                     )}
 
-                    {page === 'activities' && <ActivitiesSection ward={ward} money={money} />}
+                    {page === 'activities' && <ActivitiesSection ward={ward} money={money} category={portalCategory} />}
                     {page === 'matches' && <MatchesView ward={ward} focusId={focusId} />}
                     {page === 'tournaments' && <ActivitiesSection ward={ward} money={money} show={['fixtures', 'results']} kinds={k => k === 'tournament'} />}
                     {page === 'progress' && (
@@ -2834,13 +2858,31 @@ function ActivityEmpty({ text }: { text: string }) {
 
 /** Parent view of the sports / activity modules for one child (GET /portal → wards[].activities). */
 type ActivityBlock = 'teams' | 'fixtures' | 'results' | 'memberships' | 'skills' | 'equipment';
-function ActivitiesSection({ ward, money, show, kinds }: {
-    ward: Ward; money: (v: number) => string;
+/** Activity blocks and headings per academy type (QA BUG-C20: a music academy's parents saw Teams, Matches and Memberships). */
+const PORTAL_BLOCKS: Record<string, ActivityBlock[]> = {
+    sports: ['teams', 'fixtures', 'results', 'memberships', 'skills', 'equipment'],
+    karate: ['teams', 'fixtures', 'results', 'skills', 'equipment'],
+};
+const PORTAL_WORDS: Record<string, { fixtures: string; skills: string; equipment: string; noEquipment: string }> = {
+    sports: { fixtures: 'Upcoming matches & events', skills: 'Skill reports', equipment: 'Equipment on loan', noEquipment: 'No academy equipment is on loan.' },
+    karate: { fixtures: 'Upcoming tournaments & events', skills: 'Belt gradings', equipment: 'Uniforms & gear issued', noEquipment: 'No uniform or gear is issued.' },
+    music: { fixtures: 'Upcoming performances', skills: 'Grade exams & practice reviews', equipment: 'Instruments on rental', noEquipment: 'No instrument is rented out.' },
+    dance: { fixtures: 'Upcoming performances', skills: 'Grade exams & performance reviews', equipment: 'Costumes issued', noEquipment: 'No costume is issued.' },
+    creative: { fixtures: 'Upcoming exhibitions', skills: 'Portfolio reviews', equipment: 'Material kits issued', noEquipment: 'No material kit is issued.' },
+};
+const ASSESSMENT_KIND_LABEL: Record<string, string> = {
+    'grade-exam': 'Grade exam', practice: 'Practice review', 'belt-grading': 'Belt grading', video: 'Performance review', portfolio: 'Portfolio review',
+};
+function ActivitiesSection({ ward, money, show: showProp, kinds, category = 'sports' }: {
+    ward: Ward; money: (v: number) => string; category?: string;
     /** Blocks to show (all when left out) and the event kinds for fixtures / results (all when left out). */
     show?: ActivityBlock[]; kinds?: (kind: string) => boolean;
 }) {
     const all: WardActivities = ward.activities ?? { teams: [], events: [], memberships: [], assessments: [], equipment: [] };
     const a: WardActivities = kinds ? { ...all, events: all.events.filter(e => kinds(e.kind)) } : all;
+    const show = showProp ?? PORTAL_BLOCKS[category] ?? ['fixtures', 'results', 'skills', 'equipment'];
+    const words = PORTAL_WORDS[category] ?? { fixtures: 'Upcoming events', skills: 'Assessments', equipment: 'Items issued', noEquipment: 'Nothing is issued.' };
+    const sporty = category === 'sports' || category === 'karate';
     const on = (b: ActivityBlock) => !show || show.includes(b);
     const tournamentsOnly = Boolean(kinds && !kinds('match') && kinds('tournament'));
     const today = localToday();
@@ -2885,9 +2927,9 @@ function ActivitiesSection({ ward, money, show, kinds }: {
 
             {on('fixtures') && (
                 <section className={card}>
-                    <div className={eyebrow}>{tournamentsOnly ? 'Upcoming tournaments' : 'Upcoming matches & events'}</div>
+                    <div className={eyebrow}>{tournamentsOnly ? 'Upcoming tournaments' : words.fixtures}</div>
                     <div className="mt-3 flex flex-col gap-2">
-                        {upcoming.length === 0 && <ActivityEmpty text={tournamentsOnly ? `${name} isn't entered in an upcoming tournament.` : 'No matches or events scheduled in the next 90 days.'} />}
+                        {upcoming.length === 0 && <ActivityEmpty text={tournamentsOnly ? `${name} isn't entered in an upcoming tournament.` : sporty ? 'No matches or events scheduled in the next 90 days.' : 'No events scheduled in the next 90 days.'} />}
                         {upcoming.map(e => {
                             const Icon = kindIcon(e.kind);
                             return (
@@ -2986,17 +3028,20 @@ function ActivitiesSection({ ward, money, show, kinds }: {
                 return (
                 <section className={card}>
                     <div className="flex items-center justify-between gap-2">
-                        <div className={eyebrow}>Skill reports</div>
+                        <div className={eyebrow}>{words.skills}</div>
                         {assessments.length > 0 && <span className="text-[11px] text-slate-400">{assessments.length} total</span>}
                     </div>
                     <div className="mt-3 flex flex-col gap-3">
-                        {assessments.length === 0 && <ActivityEmpty text="No skill assessments recorded yet." />}
+                        {assessments.length === 0 && <ActivityEmpty text={category === 'sports' ? 'No skill assessments recorded yet.' : 'Nothing recorded yet.'} />}
                         {pagedAssessments.map((s, i) => (
                             <div key={`${s.title}-${s.date}-${i}`} className="p-3.5 rounded-xl border border-slate-200">
                                 <div className="flex items-start justify-between gap-2">
                                     <div className="min-w-0">
                                         <div className="font-bold text-[13.5px] text-slate-900 truncate">{s.title}</div>
-                                        <div className="mt-1 text-[11px] text-slate-500">{formatDate(s.date)}{s.level ? ` • ${s.level}` : ''}</div>
+                                        <div className="mt-1 text-[11px] text-slate-500">
+                                            {s.kind && ASSESSMENT_KIND_LABEL[s.kind] && <span className="font-semibold text-slate-600">{ASSESSMENT_KIND_LABEL[s.kind]}{s.date.slice(0, 10) > today ? ' · upcoming' : ''} • </span>}
+                                            {formatDate(s.date)}{s.level ? ` • ${s.level}` : ''}{s.targetLevel ? ` → ${s.targetLevel}` : ''}
+                                        </div>
                                     </div>
                                     <div className="flex items-center gap-1.5 shrink-0">
                                         {s.overallScore !== null && s.overallScore !== undefined && <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/70 font-semibold text-[10.5px]">{s.overallScore}/10</span>}
@@ -3011,6 +3056,12 @@ function ActivitiesSection({ ward, money, show, kinds }: {
                                                 <div className="text-[13px] font-bold text-slate-900">{sc.score ?? '—'}<span className="text-[10px] font-medium text-slate-400">/10</span></div>
                                             </div>
                                         ))}
+                                    </div>
+                                )}
+                                {s.remarks && (
+                                    <div className="mt-2.5 rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2">
+                                        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#1e3a8a]">{s.assessor ? `Feedback from ${s.assessor}` : 'Feedback'}</div>
+                                        <p className="mt-0.5 whitespace-pre-line break-words text-[12.5px] leading-relaxed text-slate-700">{s.remarks}</p>
                                     </div>
                                 )}
                             </div>
@@ -3057,9 +3108,9 @@ function ActivitiesSection({ ward, money, show, kinds }: {
 
             {on('equipment') && (
                 <section className={card}>
-                    <div className={eyebrow}>Equipment on loan</div>
+                    <div className={eyebrow}>{words.equipment}</div>
                     <div className="mt-3 flex flex-col gap-2">
-                        {a.equipment.length === 0 && <ActivityEmpty text="No academy equipment is on loan." />}
+                        {a.equipment.length === 0 && <ActivityEmpty text={words.noEquipment} />}
                         {a.equipment.map((q, i) => {
                             const overdue = Boolean(q.dueOn && q.dueOn.slice(0, 10) < today);
                             return (
@@ -3180,7 +3231,9 @@ function attendanceSummary(records: AttendanceRecord[]) {
     const count = (s: string) => records.filter(r => r.status === s).length;
     const present = count('present'), late = count('late'), absent = count('absent'), excused = count('excused') + count('on_leave'), half = count('half_day');
     const counted = present + late + absent + half + excused;
-    return { present, late, absent, excused, half, counted, rate: counted ? Math.round(((present + late + half / 2) / counted) * 100) : null };
+    // An excused (approved) absence is left out of the rate, as in the staff panel (QA DQ-4)
+    const rated = counted - excused;
+    return { present, late, absent, excused, half, counted, rate: rated ? Math.round(((present + late + half / 2) / rated) * 100) : null };
 }
 /** The status that matters most on a day with several sessions */
 const dayStatus = (records: AttendanceRecord[]) => ['absent', 'late', 'half_day', 'excused', 'on_leave', 'present'].find(s => records.some(r => r.status === s)) ?? null;
@@ -3557,6 +3610,7 @@ function AbsenceRequestForm({ onSubmit }: { onSubmit: (values: Record<string, un
     const [fromDate, setFromDate] = useState(localToday);
     const [toDate, setToDate] = useState(localToday);
     const [reason, setReason] = useState('');
+    const [makeup, setMakeup] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
 
@@ -3580,7 +3634,7 @@ function AbsenceRequestForm({ onSubmit }: { onSubmit: (values: Record<string, un
         }
         setBusy(true);
         try {
-            await onSubmit({ fromDate: start, toDate: end, reason: reason.trim() });
+            await onSubmit({ fromDate: start, toDate: end, reason: reason.trim(), makeupRequested: makeup });
         } catch (err) {
             setError((err as Error).message);
         } finally {
@@ -3623,6 +3677,10 @@ function AbsenceRequestForm({ onSubmit }: { onSubmit: (values: Record<string, un
                 Reason
                 <input required minLength={3} maxLength={300} value={reason} onChange={event => setReason(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" />
             </label>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer">
+                <input type="checkbox" checked={makeup} onChange={e => setMakeup(e.target.checked)} className="h-4 w-4 accent-[#1e3a8a]" />
+                Ask for a make-up class
+            </label>
             {error && <div role="alert" className="text-xs font-medium text-red-600">{error}</div>}
             <div className="flex justify-end pt-1">
                 <button type="submit" disabled={busy} className="rounded-lg bg-[#1e3a8a] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1e40af] disabled:opacity-50">
@@ -3630,5 +3688,705 @@ function AbsenceRequestForm({ onSubmit }: { onSubmit: (values: Record<string, un
                 </button>
             </div>
         </form>
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parent portal sections added in the portal audit (2026-12-29): child profile, upcoming schedule and pending actions on
+// the overview, notifications, account, fee extras (refunds, fee query). All read the data GET /portal already returns
+// (or /notifications); requests go through POST /portal, where the academy decides.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** What the academy calls the person teaching the child */
+const TEACHER_WORD: Record<string, string> = { tuition: 'Teacher', sports: 'Coach', karate: 'Coach', dance: 'Choreographer', music: 'Instructor', creative: 'Mentor' };
+const ACTIVE_ENROLLMENT = ['enrolled', 'active', 'confirmed', 'approved'];
+
+function SectionCard({ title, icon: Icon, action, children }: { title: string; icon?: React.ElementType; action?: React.ReactNode; children: React.ReactNode }) {
+    return (
+        <section className={`${card} flex flex-col`}>
+            <div className="flex items-center justify-between gap-2 mb-3">
+                <div className={`${eyebrow} flex items-center gap-1.5`}>{Icon && <Icon size={12} />} {title}</div>
+                {action}
+            </div>
+            {children}
+        </section>
+    );
+}
+
+/** Overview: today's class / attendance and what is coming up in the next 7 days (classes, events, tests) */
+function OverviewUpcoming({ ward, today, category, onOpen }: { ward: Ward; today: string; category: string; onOpen: (p: Page) => void }) {
+    const sessions = ward.sessions ?? [];
+    const todays = sessions.filter(s => s.date === today);
+    const marked = (ward.attendanceLog ?? []).filter(a => a.date === today);
+    const week = new Date(Date.parse(`${today}T00:00:00Z`) + 7 * 86400000).toISOString().slice(0, 10);
+    const items: Array<{ key: string; date: string; time: string; title: string; detail: string; page: Page; cancelled?: boolean }> = [
+        ...sessions.filter(s => s.date > today && s.date <= week).slice(0, 6).map(s => ({
+            key: `s-${s.date}-${s.start}-${s.batch}`, date: s.date, time: s.start, title: s.course, detail: [s.batch, s.instructor, s.room].filter(Boolean).join(' · '),
+            page: 'timetable' as Page, cancelled: s.cancelled,
+        })),
+        ...(ward.activities?.events ?? []).filter(e => e.date.slice(0, 10) >= today && e.date.slice(0, 10) <= week && e.status === 'scheduled').map(e => ({
+            key: `e-${e.eventId}`, date: e.date.slice(0, 10), time: e.startTime ?? '', title: e.title, detail: [titleCase(e.kind), e.venue, e.entryStatus === 'pending' ? 'entry awaiting confirmation' : null].filter(Boolean).join(' · '),
+            page: (category === 'sports' ? (e.kind === 'tournament' ? 'tournaments' : 'matches') : 'activities') as Page,
+        })),
+        ...(ward.scheduledTests ?? []).filter(t => t.state === 'upcoming' && t.testDate.slice(0, 10) >= today && t.testDate.slice(0, 10) <= week).map(t => ({
+            key: `t-${t.testId}`, date: t.testDate.slice(0, 10), time: '', title: t.title, detail: `${titleCase(t.testType)} · ${t.courseTitle}`, page: 'results' as Page,
+        })),
+    ].sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).slice(0, 6);
+    return (
+        <SectionCard title="Today & coming up" icon={CalendarDays}>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 mb-3">
+                <b>Today:</b>{' '}
+                {todays.length === 0 ? 'No class scheduled.' : todays.map(s => `${s.course} ${s.start}–${s.end}${s.cancelled ? ' (cancelled)' : ''}`).join(', ')}
+                {marked.length > 0 && <> · Attendance: <b>{marked.map(m => titleCase(m.status)).join(', ')}</b></>}
+                {todays.length > 0 && marked.length === 0 && <> · Attendance not marked yet</>}
+            </div>
+            {items.length === 0
+                ? <p className="py-4 text-center text-slate-500 text-xs">Nothing else in the next 7 days.</p>
+                : (
+                    <ul className="flex flex-col divide-y divide-slate-100">
+                        {items.map(i => (
+                            <li key={i.key}>
+                                <button type="button" onClick={() => onOpen(i.page)} className="w-full flex items-start gap-3 py-2 text-left hover:bg-slate-50 rounded-lg px-1 cursor-pointer">
+                                    <span className="w-14 shrink-0 text-[11px] font-semibold text-slate-500">{formatDate(i.date).replace(/,? \d{4}$/, '')}{i.time ? <><br />{i.time}</> : null}</span>
+                                    <span className="min-w-0">
+                                        <span className={`block text-[13px] font-semibold ${i.cancelled ? 'line-through text-slate-400' : 'text-slate-800'}`}>{i.title}</span>
+                                        <span className="block text-[11.5px] text-slate-500 truncate">{i.cancelled ? 'Cancelled' : i.detail}</span>
+                                    </span>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+        </SectionCard>
+    );
+}
+
+/** Overview: what needs the parent (fees due or overdue, payments waiting, requests, renewals, refunds) */
+function PendingActions({ ward, household, today, money, onOpen }: { ward: Ward; household: Household; today: string; money: (v: number) => string; onOpen: (p: Page) => void }) {
+    const installments = (ward.courses ?? []).flatMap(c => c.installments);
+    const overdue = installments.filter(i => i.balanceAmount > 0 && String(i.dueDate).slice(0, 10) < today);
+    const week = new Date(Date.parse(`${today}T00:00:00Z`) + 7 * 86400000).toISOString().slice(0, 10);
+    const dueSoon = installments.filter(i => i.balanceAmount > 0 && String(i.dueDate).slice(0, 10) >= today && String(i.dueDate).slice(0, 10) <= week);
+    const waiting = (ward.payments ?? []).filter(p => p.status === 'verification_pending');
+    const absences = (household.absenceRequests ?? []).filter(r => r.studentId === ward.id && r.status === 'submitted');
+    const meetings = (household.advisoryRequests ?? []).filter(r => r.studentId === ward.id && r.status === 'requested');
+    const renew = (ward.activities?.memberships ?? []).filter(m => m.status === 'expiring');
+    const refunds = (ward.refunds ?? []).filter(r => r.status === 'requested' || r.status === 'approved');
+    const sum = (rows: Array<{ balanceAmount: number }>) => money(rows.reduce((a, r) => a + r.balanceAmount, 0));
+    const rows = [
+        overdue.length > 0 && { key: 'overdue', tone: 'text-red-700', text: `${overdue.length} fee installment${overdue.length === 1 ? '' : 's'} overdue (${sum(overdue)})`, page: 'fees' as Page },
+        dueSoon.length > 0 && { key: 'due', tone: 'text-amber-700', text: `${sum(dueSoon)} due in the next 7 days`, page: 'fees' as Page },
+        waiting.length > 0 && { key: 'waiting', tone: 'text-slate-700', text: `${waiting.length} payment${waiting.length === 1 ? '' : 's'} waiting for the academy to confirm`, page: 'fees' as Page },
+        absences.length > 0 && { key: 'absence', tone: 'text-slate-700', text: `${absences.length} leave request${absences.length === 1 ? '' : 's'} waiting for an answer`, page: 'advisory' as Page },
+        meetings.length > 0 && { key: 'meeting', tone: 'text-slate-700', text: `${meetings.length} meeting request${meetings.length === 1 ? '' : 's'} waiting for an answer`, page: 'advisory' as Page },
+        renew.length > 0 && { key: 'renew', tone: 'text-amber-700', text: `Membership ${renew[0].planName} ends in ${Math.max(0, renew[0].daysLeft ?? 0)} days`, page: 'membership' as Page },
+        refunds.length > 0 && { key: 'refund', tone: 'text-slate-700', text: `${refunds.length} refund${refunds.length === 1 ? '' : 's'} in progress`, page: 'fees' as Page },
+    ].filter(Boolean) as Array<{ key: string; tone: string; text: string; page: Page }>;
+    return (
+        <SectionCard title="Needs your attention" icon={AlertCircle}>
+            {rows.length === 0
+                ? <p className="py-4 text-center text-slate-500 text-xs flex items-center justify-center gap-1.5"><CheckCircle size={14} className="text-emerald-600" /> Nothing needs your attention.</p>
+                : (
+                    <ul className="flex flex-col gap-1.5">
+                        {rows.map(r => (
+                            <li key={r.key}>
+                                <button type="button" onClick={() => onOpen(r.page)} className={`w-full flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-left text-xs font-semibold hover:bg-slate-50 cursor-pointer ${r.tone}`}>
+                                    <span>{r.text}</span><ChevronRight size={14} className="shrink-0 text-slate-400" />
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+        </SectionCard>
+    );
+}
+
+type PortalNotification = { notificationId: string; title: string; message: string; link: string | null; isRead: boolean; createdAt: string };
+
+/** The parent's latest notifications (their own records only, from GET /notifications) */
+/** The parent's notifications, one page at a time (`total` = all of them, for the pager) */
+function useParentNotifications(limit: number, page = 1) {
+    const [items, setItems] = useState<PortalNotification[] | null>(null);
+    const [total, setTotal] = useState(0);
+    const [error, setError] = useState<string | null>(null);
+    const [version, setVersion] = useState(0);
+    useEffect(() => {
+        let active = true;
+        api<{ items: PortalNotification[]; total?: number }>(`/notifications?page=${page}&limit=${limit}`)
+            .then(r => { if (active) { setItems(Array.isArray(r?.items) ? r.items : []); setTotal(Number(r?.total ?? 0)); setError(null); } })
+            .catch(e => { if (active) setError((e as Error).message); });
+        const refresh = () => setVersion(v => v + 1);
+        window.addEventListener(NOTIFICATIONS_EVENT, refresh);
+        return () => { active = false; window.removeEventListener(NOTIFICATIONS_EVENT, refresh); };
+    }, [limit, page, version]);
+    return { items, total, error, reload: () => setVersion(v => v + 1) };
+}
+
+function NotificationRows({ items }: { items: PortalNotification[] }) {
+    return (
+        <ul className="flex flex-col divide-y divide-slate-100">
+            {items.map(n => {
+                const body = (
+                    <>
+                        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.isRead ? 'bg-slate-200' : 'bg-[#1e3a8a]'}`} />
+                        <span className="min-w-0">
+                            <span className={`block text-[13px] ${n.isRead ? 'text-slate-700' : 'font-semibold text-slate-900'}`}>{n.title}</span>
+                            <span className="block text-[11.5px] text-slate-500">{n.message}</span>
+                            <span className="block text-[10.5px] text-slate-400 mt-0.5">{formatDateTime(n.createdAt)}</span>
+                        </span>
+                    </>
+                );
+                return (
+                    <li key={n.notificationId}>
+                        {n.link
+                            ? <Link href={n.link} className="flex gap-2.5 py-2.5 px-1 rounded-lg hover:bg-slate-50">{body}</Link>
+                            : <div className="flex gap-2.5 py-2.5 px-1">{body}</div>}
+                    </li>
+                );
+            })}
+        </ul>
+    );
+}
+
+function RecentNotifications({ onOpenAll }: { onOpenAll: () => void }) {
+    const { items, error } = useParentNotifications(5);
+    return (
+        <SectionCard title="Recent notifications" icon={BellRing} action={<button onClick={onOpenAll} className="text-xs font-semibold text-[#1e3a8a] hover:underline cursor-pointer flex items-center gap-0.5">View all <ChevronRight size={13} /></button>}>
+            {error ? <p className="py-4 text-center text-red-600 text-xs">{error}</p>
+                : !items ? <p className="py-4 text-center text-slate-500 text-xs">Loading…</p>
+                    : items.length === 0 ? <p className="py-4 text-center text-slate-500 text-xs">No notifications yet.</p>
+                        : <NotificationRows items={items} />}
+        </SectionCard>
+    );
+}
+
+function ParentNotifications() {
+    const PAGE_SIZE = 8;
+    const [page, setPage] = useState(1);
+    const { items, total, error, reload } = useParentNotifications(PAGE_SIZE, page);
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const first = Math.max(1, Math.min(page - 2, pages - 4));
+    const numbers = Array.from({ length: Math.min(5, pages) }, (_, i) => first + i);
+    const markAll = async () => {
+        try {
+            await api('/notifications', { method: 'PATCH', body: JSON.stringify({ action: 'mark_all_read' }) });
+            reload();
+        } catch { /* the list stays as it was */ }
+    };
+    return (
+        <section className={card}>
+            <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-base font-bold text-slate-900">Notifications</h2>
+                {items && items.some(n => !n.isRead) && <button onClick={markAll} className="text-xs font-semibold text-[#1e3a8a] hover:underline cursor-pointer">Mark all as read</button>}
+            </div>
+            <p className="text-xs text-slate-500 mb-3">Fee reminders and payments, attendance, results, events and answers to your requests. Open one to go to it.</p>
+            {error ? <p className="py-6 text-center text-red-600 text-xs">{error}</p>
+                : !items ? <p className="py-6 text-center text-slate-500 text-xs">Loading…</p>
+                    : items.length === 0 ? (page > 1
+                        ? <p className="py-6 text-center text-slate-500 text-xs">No more notifications. <button type="button" onClick={() => setPage(1)} className="font-semibold text-[#1e3a8a] hover:underline cursor-pointer">Back to the first page</button></p>
+                        : <p className="py-6 text-center text-slate-500 text-xs">No notifications yet.</p>)
+                        : <NotificationRows items={items} />}
+            {items && items.length > 0 && total > 0 && (
+                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <span>Showing <b className="text-slate-800">{(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)}</b> of <b className="text-slate-800">{total}</b> notifications</span>
+                    {pages > 1 && (
+                        <div className="flex items-center gap-1.5">
+                            <button type="button" disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronLeft size={14} /> Previous</button>
+                            {numbers.map(n => (
+                                <button key={n} type="button" onClick={() => setPage(n)} aria-current={n === page ? 'page' : undefined}
+                                    className={`min-w-[32px] h-8 px-2 rounded-lg text-xs font-semibold cursor-pointer border ${n === page ? 'bg-[#1e3a8a] text-white border-[#1e3a8a]' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}>{n}</button>
+                            ))}
+                            <button type="button" disabled={page >= pages} onClick={() => setPage(p => Math.min(pages, p + 1))}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed">Next <ChevronRight size={14} /></button>
+                        </div>
+                    )}
+                </div>
+            )}
+        </section>
+    );
+}
+
+/** My Child: the child's details, enrollments and teachers as the academy keeps them, and a correction request */
+function ChildProfile({ ward, household, category, readOnly, onIdCard, action }: {
+    ward: Ward; household: Household; category: string; readOnly: boolean; onIdCard: () => void; action: (payload: Record<string, unknown>) => Promise<void>;
+}) {
+    const p = ward.profile;
+    const teacher = TEACHER_WORD[category] ?? 'Instructor';
+    const [field, setField] = useState('contact');
+    const [details, setDetails] = useState('');
+    const [busy, setBusy] = useState(false);
+    const enrollments = p?.enrollments ?? [];
+    const teachers = [...new Set([...enrollments.filter(e => ACTIVE_ENROLLMENT.includes(e.status)).map(e => e.instructor), ...(ward.activities?.teams ?? []).map(t => t.coach)].filter(Boolean))] as string[];
+    const row = (label: string, value: React.ReactNode) => (
+        <div className="flex flex-col"><dt className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">{label}</dt><dd className="text-[13px] text-slate-900 font-medium mt-0.5">{value || '—'}</dd></div>
+    );
+    return (
+        <div className="flex flex-col gap-4">
+            <section className={`${card} flex flex-wrap items-center gap-5`}>
+                {/* Passport-shaped photo filling its frame (anchored at the top, so the head is never cut) */}
+                <div className="h-[124px] w-24 shrink-0 overflow-hidden rounded-xl ring-1 ring-slate-200 shadow-sm bg-slate-100">
+                    {ward.idCard?.student?.photoUrl
+                        // eslint-disable-next-line @next/next/no-img-element -- uploaded photo is a data URL
+                        ? <img src={ward.idCard.student.photoUrl} alt={ward.name} className="block h-full w-full object-cover object-top" />
+                        : <div className="h-full w-full bg-[#1e3a8a]/10 text-[#1e3a8a] text-3xl font-bold flex items-center justify-center">{ward.preferredName.charAt(0)}</div>}
+                </div>
+                <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+                    <h2 className="text-xl font-bold text-slate-900 leading-tight">{ward.name}</h2>
+                    <p className="text-[13px] text-slate-500">{household.organizationName} · {household.academyType} · {ward.branchName ?? 'All branches'}</p>
+                    {(ward.enrollmentNumber ?? ward.idCard?.cardNumber) && (
+                        <span className="self-start rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11.5px] font-semibold text-indigo-700">Student ID {ward.enrollmentNumber ?? ward.idCard?.cardNumber}</span>
+                    )}
+                </div>
+                <button type="button" onClick={onIdCard} className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"><CreditCard size={14} /> ID card</button>
+            </section>
+            <SectionCard title="Details" icon={User}>
+                <dl className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    {row('Student ID', ward.enrollmentNumber ?? ward.idCard?.cardNumber)}
+                    {row('Date of birth', p?.dateOfBirth ? `${formatDate(p.dateOfBirth)}${p.age !== null ? ` (${p.age} yrs)` : ''}` : null)}
+                    {row('Joined the academy', p?.admissionDate ? formatDate(p.admissionDate) : null)}
+                    {row('Status', titleCase(ward.standing || p?.status || 'active'))}
+                    {row('Branch', ward.branchName)}
+                    {row('Academy type', household.academyType)}
+                    {row(teachers.length > 1 ? `${teacher}s` : teacher, teachers.join(', '))}
+                    {row('Parent', household.guardianName)}
+                </dl>
+            </SectionCard>
+            <SectionCard title={category === 'tuition' ? 'Courses & batches' : 'Programs & batches'} icon={GraduationCap}>
+                {enrollments.length === 0 ? <p className="py-4 text-center text-slate-500 text-xs">No enrollment recorded.</p> : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-[13px] [&_th]:px-3 [&_th]:py-2 [&_td]:px-3 [&_td]:py-2.5">
+                            <thead><tr className={th}><th>{category === 'tuition' ? 'Course' : 'Program'}</th><th>Batch</th><th>{teacher}</th><th>Duration</th><th>Joined</th><th>Status</th></tr></thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {enrollments.map(e => (
+                                    <tr key={e.enrollmentId}>
+                                        <td><div className="font-semibold">{e.course}</div><div className="text-[11.5px] text-slate-500">{[e.code, e.category, e.level, e.ageGroup].filter(Boolean).join(' · ')}</div></td>
+                                        <td>{e.batch}<div className="text-[11.5px] text-slate-500">{[e.room, e.batchStart ? `from ${formatDate(e.batchStart)}` : null].filter(Boolean).join(' · ')}</div></td>
+                                        <td>{e.instructor ?? '—'}</td>
+                                        <td>{e.durationMonths ? `${e.durationMonths} months` : '—'}</td>
+                                        <td>{formatDate(e.enrolledAt)}</td>
+                                        <td><span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${ACTIVE_ENROLLMENT.includes(e.status) ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-100 text-slate-600'}`}>{titleCase(e.status)}</span></td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </SectionCard>
+            {!readOnly && (
+                <SectionCard title="Ask the academy to correct something" icon={Send}>
+                    <p className="text-xs text-slate-500 mb-3">Details, fees, attendance and results are kept by the academy. Tell them what is wrong and they will update it.</p>
+                    <form className="flex flex-col gap-3" onSubmit={async e => {
+                        e.preventDefault();
+                        if (details.trim().length < 5) return;
+                        setBusy(true);
+                        await action({ action: 'request_profile_update', wardId: ward.id, field, details: details.trim() });
+                        setBusy(false);
+                        setDetails('');
+                    }}>
+                        <label className="block text-xs font-semibold text-slate-600">What should change
+                            <select value={field} onChange={e => setField(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900 bg-white">
+                                <option value="contact">Phone or email</option><option value="address">Address</option><option value="name">Name spelling</option>
+                                <option value="dateOfBirth">Date of birth</option><option value="medical">Medical or allergy information</option><option value="other">Something else</option>
+                            </select>
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-600">Details
+                            <textarea required minLength={5} maxLength={1000} rows={3} value={details} onChange={e => setDetails(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" placeholder="e.g. New mobile number is 98xxxxxx10" />
+                        </label>
+                        <div className="flex justify-end"><button type="submit" disabled={busy || details.trim().length < 5} className="rounded-lg bg-[#1e3a8a] px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Sending…' : 'Send request'}</button></div>
+                    </form>
+                </SectionCard>
+            )}
+        </div>
+    );
+}
+
+/** Account: the parent's details, children, password and sign-ins at other academies */
+function ParentAccount({ household, readOnly, onOpenChild }: { household: Household; readOnly: boolean; onOpenChild: (id: string) => void }) {
+    const [form, setForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    const [state, setState] = useState<{ busy: boolean; message: string | null; ok: boolean }>({ busy: false, message: null, ok: false });
+    const change = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setState({ busy: true, message: null, ok: false });
+        try {
+            const r = await api<{ message: string }>('/auth/change-password', { method: 'POST', body: JSON.stringify(form) });
+            setState({ busy: false, message: r.message, ok: true });
+            setForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+        } catch (err) {
+            setState({ busy: false, message: (err as Error).message, ok: false });
+        }
+    };
+    const input = 'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900';
+    return (
+        <div className="flex flex-col gap-4">
+            <SectionCard title="Your details" icon={User}>
+                <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px]">
+                    <div><dt className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Name</dt><dd className="font-medium mt-0.5">{household.guardianName}</dd></div>
+                    <div><dt className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Sign-in email</dt><dd className="font-medium mt-0.5 break-all">{household.guardianEmail || '—'}</dd></div>
+                    <div><dt className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Academy</dt><dd className="font-medium mt-0.5">{household.organizationName} · {household.academyType}</dd></div>
+                </dl>
+                <p className="text-xs text-slate-500 mt-3">To change your contact details, ask the academy (My Child → Ask the academy to correct something).</p>
+            </SectionCard>
+            <SectionCard title="Your children" icon={Users}>
+                <ul className="flex flex-col gap-2">
+                    {household.wards.map(w => (
+                        <li key={w.id}>
+                            <button type="button" onClick={() => onOpenChild(w.id)} className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 cursor-pointer">
+                                <span className="min-w-0"><span className="block text-[13px] font-semibold">{w.name}</span><span className="block text-[11.5px] text-slate-500">{[w.enrolledSubjects, w.branchName].filter(Boolean).join(' · ')}</span></span>
+                                <ChevronRight size={14} className="text-slate-400 shrink-0" />
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            </SectionCard>
+            {(household.otherAcademies ?? []).length > 0 && (
+                <SectionCard title="Your other academies" icon={Building}>
+                    <p className="text-xs text-slate-500 mb-3">You have a separate parent sign-in at these academies, each with its own password.</p>
+                    <ul className="flex flex-col gap-2">
+                        {household.otherAcademies!.map(a => (
+                            <li key={a.slug} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2">
+                                <span className="min-w-0"><span className="block text-[13px] font-semibold">{a.name}</span><span className="block text-[11.5px] text-slate-500">{a.academyType}</span></span>
+                                <a href={`/login?academy=${encodeURIComponent(a.slug)}&identifier=${encodeURIComponent(household.guardianEmail ?? '')}`} className="shrink-0 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#1e3a8a] hover:bg-slate-50">Sign in there</a>
+                            </li>
+                        ))}
+                    </ul>
+                </SectionCard>
+            )}
+            {!readOnly && (
+                <SectionCard title="Change password" icon={KeyRound}>
+                    <form onSubmit={change} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                        <label className="block text-xs font-semibold text-slate-600">Current password<input type="password" autoComplete="current-password" required value={form.currentPassword} onChange={e => setForm(f => ({ ...f, currentPassword: e.target.value }))} className={input} /></label>
+                        <label className="block text-xs font-semibold text-slate-600">New password<input type="password" autoComplete="new-password" required minLength={8} value={form.newPassword} onChange={e => setForm(f => ({ ...f, newPassword: e.target.value }))} className={input} /></label>
+                        <label className="block text-xs font-semibold text-slate-600">Confirm new password<input type="password" autoComplete="new-password" required value={form.confirmPassword} onChange={e => setForm(f => ({ ...f, confirmPassword: e.target.value }))} className={input} /></label>
+                        <p className="sm:col-span-2 text-[11.5px] text-slate-500">8+ characters with upper and lower case letters, a number and a symbol. Only this academy&apos;s sign-in changes.</p>
+                        <button type="submit" disabled={state.busy} className="rounded-lg bg-[#1e3a8a] px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50">{state.busy ? 'Saving…' : 'Change password'}</button>
+                    </form>
+                    {state.message && <div role={state.ok ? 'status' : 'alert'} className={`mt-3 text-xs font-medium ${state.ok ? 'text-emerald-700' : 'text-red-600'}`}>{state.message}</div>}
+                </SectionCard>
+            )}
+        </div>
+    );
+}
+
+/** Timetable: the coming weeks' classes, date by date, with sessions the academy cancelled */
+/** 12-hour time ("16:00" → "4:00 PM") */
+const time12 = (t: string) => {
+    const [h, m] = t.split(':').map(Number);
+    return Number.isFinite(h) ? `${((h + 11) % 12) + 1}:${String(m || 0).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}` : t;
+};
+const plusDays = (day: string, n: number) => { const d = new Date(`${day}T00:00:00`); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+/** Timetable: the next class, then the class schedule as a week grid (this week / next week) or one day in detail */
+function UpcomingSessions({ ward, today }: { ward: Ward; today: string }) {
+    const [view, setView] = useState<'week' | 'day' | 'month'>('week');
+    const [weekOffset, setWeekOffset] = useState(0);
+    const [monthOffset, setMonthOffset] = useState(0);
+    const [monthPick, setMonthPick] = useState<string | null>(null);
+    // Month view: every class of the month (the API sends this month and next month), past days included
+    const allSessions = ward.sessions ?? [];
+    const [ty, tm] = today.split('-').map(Number);
+    const monthFirst = new Date(ty, tm - 1 + monthOffset, 1);
+    const monthKey = `${monthFirst.getFullYear()}-${String(monthFirst.getMonth() + 1).padStart(2, '0')}`;
+    const gridStart = plusDays(`${monthKey}-01`, -((monthFirst.getDay() + 6) % 7));
+    const monthCells = Array.from({ length: 42 }, (_, i) => plusDays(gridStart, i));
+    const monthWeeks = Array.from({ length: 6 }, (_, w) => monthCells.slice(w * 7, w * 7 + 7)).filter(w => w.some(d => d.startsWith(monthKey)));
+    const monthOf = (d: string) => allSessions.filter(s => s.date === d);
+    const monthCount = allSessions.filter(s => !s.cancelled && s.date.startsWith(monthKey)).length;
+    const monthSelected = monthPick && monthPick.startsWith(monthKey) ? monthPick : (monthKey === today.slice(0, 7) ? today : `${monthKey}-01`);
+    const sessions = (ward.sessions ?? []).filter(s => s.date >= today);
+    const firstWithClass = sessions.find(s => !s.cancelled)?.date ?? today;
+    const [picked, setPicked] = useState<string | null>(null);
+    const tomorrow = plusDays(today, 1);
+    const week = Array.from({ length: 7 }, (_, i) => plusDays(today, weekOffset * 7 + i));
+    const selected = picked && week.includes(picked) ? picked : (week.includes(firstWithClass) ? firstWithClass : week[0]);
+    const next = sessions.find(s => !s.cancelled);
+    const weekCount = sessions.filter(s => !s.cancelled && s.date >= week[0] && s.date <= week[6]).length;
+    const label = (d: string) => d === today ? 'Today' : d === tomorrow ? 'Tomorrow' : new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long' });
+    const part = (d: string, o: Intl.DateTimeFormatOptions) => new Date(`${d}T00:00:00`).toLocaleDateString(undefined, o);
+    const ofDay = (d: string) => sessions.filter(s => s.date === d);
+    const openDay = (d: string) => { setPicked(d); setView('day'); };
+    const slots = [...new Set(sessions.filter(s => s.date >= week[0] && s.date <= week[6]).map(s => `${s.start}|${s.end}`))].sort();
+    const range = `${part(week[0], { day: 'numeric', month: 'short' })} – ${part(week[6], { day: 'numeric', month: 'short' })}`;
+    return (
+        <div className="flex flex-col gap-4">
+            {next && (
+                <div className="rounded-2xl px-5 py-4 text-white bg-gradient-to-r from-[#1e3a8a] to-[#2d4f9e] flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex items-center gap-3">
+                        <span className="grid place-items-center w-10 h-10 rounded-xl bg-white/15 shrink-0"><Clock size={18} /></span>
+                        <div className="min-w-0">
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-white/80">Next class · {label(next.date)}</div>
+                            <div className="text-base sm:text-lg font-bold truncate">{time12(next.start)} – {time12(next.end)} · {next.course}</div>
+                        </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs">
+                        {next.instructor && <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1"><User size={13} /> {next.instructor}</span>}
+                        {next.room && <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1"><MapPin size={13} /> {next.room}</span>}
+                    </div>
+                </div>
+            )}
+
+            <section className="bg-white rounded-xl border border-slate-200 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                    <div className="flex items-center gap-2">
+                        <span className="grid place-items-center w-8 h-8 rounded-lg bg-blue-50 text-[#1e3a8a]"><CalendarDays size={16} /></span>
+                        <div>
+                            <div className="text-sm font-bold text-slate-900">Class schedule</div>
+                            <div className="text-[11.5px] text-slate-500">{view === 'month'
+                                ? `${monthFirst.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })} · ${monthCount} class${monthCount === 1 ? '' : 'es'}`
+                                : `${range} · ${weekCount} class${weekCount === 1 ? '' : 'es'}`}</div>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <div className="inline-flex rounded-lg bg-slate-100 p-0.5" role="group" aria-label="View">
+                            {(['week', 'day', 'month'] as const).map(v => (
+                                <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}
+                                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${view === v ? 'bg-white text-[#1e3a8a] shadow-sm' : 'text-slate-500'}`}>{v === 'week' ? 'Week' : v === 'day' ? 'Day' : 'Month'}</button>
+                            ))}
+                        </div>
+                        {view === 'month' ? (
+                            <div className="inline-flex items-center gap-1">
+                                <button type="button" aria-label="This month" disabled={monthOffset === 0} onClick={() => setMonthOffset(0)} className="grid place-items-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 disabled:opacity-40"><ChevronLeft size={15} /></button>
+                                <span className="px-1 text-xs font-semibold text-slate-600 whitespace-nowrap">{monthOffset === 0 ? 'This month' : 'Next month'}</span>
+                                <button type="button" aria-label="Next month" disabled={monthOffset === 1} onClick={() => setMonthOffset(1)} className="grid place-items-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 disabled:opacity-40"><ChevronRight size={15} /></button>
+                            </div>
+                        ) : (
+                            <div className="inline-flex items-center gap-1">
+                                <button type="button" aria-label="This week" disabled={weekOffset === 0} onClick={() => setWeekOffset(0)} className="grid place-items-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 disabled:opacity-40"><ChevronLeft size={15} /></button>
+                                <span className="px-1 text-xs font-semibold text-slate-600 whitespace-nowrap">{weekOffset === 0 ? 'This week' : 'Next week'}</span>
+                                <button type="button" aria-label="Next week" disabled={weekOffset === 1} onClick={() => setWeekOffset(1)} className="grid place-items-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 disabled:opacity-40"><ChevronRight size={15} /></button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+
+                {view === 'month' ? (
+                    <>
+                        {/* Month calendar (compact) with the chosen day's classes beside it on wide screens, below it on narrow ones */}
+                        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,560px)_minmax(0,1fr)] gap-4 items-start">
+                        <div className="grid grid-cols-7 gap-px rounded-xl border border-slate-200 bg-slate-200 overflow-hidden">
+                            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(w => (
+                                <div key={w} className="bg-slate-50 py-1.5 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-500">{w}</div>
+                            ))}
+                            {monthWeeks.flat().map(d => {
+                                const inMonth = d.startsWith(monthKey);
+                                const list = inMonth ? monthOf(d) : [];
+                                const past = d < today;
+                                return (
+                                    <button key={d} type="button" onClick={() => inMonth && setMonthPick(d)} disabled={!inMonth} aria-label={`${part(d, { weekday: 'long', day: 'numeric', month: 'long' })}: ${list.length} class${list.length === 1 ? '' : 'es'}`}
+                                        className={`min-h-[48px] sm:min-h-[58px] p-1 text-left align-top flex flex-col gap-0.5 ${!inMonth ? 'bg-slate-50/70' : d === monthSelected ? 'bg-blue-50 ring-2 ring-inset ring-[#1e3a8a]' : 'bg-white hover:bg-slate-50'}`}>
+                                        <span className={`self-start grid place-items-center w-5 h-5 rounded-full text-[11px] font-semibold ${d === today ? 'bg-[#1e3a8a] text-white' : !inMonth ? 'text-slate-300' : past ? 'text-slate-400' : 'text-slate-700'}`}>{part(d, { day: 'numeric' })}</span>
+                                        {/* Phones: a dot per day with classes; larger screens: the classes */}
+                                        {list.length > 0 && <span className="sm:hidden flex gap-0.5 px-1">{list.slice(0, 3).map((s, i) => <span key={i} className={`w-1.5 h-1.5 rounded-full ${s.cancelled ? 'bg-red-400' : 'bg-blue-500'}`} />)}</span>}
+                                        <span className="hidden sm:flex flex-col gap-1 w-full min-w-0">
+                                            {list.slice(0, 1).map(s => (
+                                                <span key={`${s.start}-${s.batch}`} title={`${time12(s.start)} · ${s.course}`} className={`block w-full truncate rounded px-1 py-px text-[10px] font-semibold ${s.cancelled ? 'bg-red-50 text-red-700 line-through' : past ? 'bg-slate-100 text-slate-500' : 'bg-blue-50 text-[#1e3a8a]'}`}>
+                                                    {time12(s.start)}
+                                                </span>
+                                            ))}
+                                            {list.length > 1 && <span className="px-1 text-[10px] font-semibold text-slate-500">+{list.length - 1} more</span>}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-500">{label(monthSelected)}, {part(monthSelected, { day: 'numeric', month: 'long' })}{monthSelected < today ? ' (past)' : ''}</div>
+                        {monthOf(monthSelected).length === 0 ? <p className="mt-2 rounded-xl border border-dashed border-slate-200 py-6 text-center text-slate-500 text-sm">No class on this day.</p> : (
+                            <div className="mt-2 flex flex-col gap-2">
+                                {monthOf(monthSelected).map(s => (
+                                    <div key={`${s.date}-${s.start}-${s.batch}`} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${s.cancelled ? 'border-red-200 bg-red-50/50' : 'border-slate-200 bg-white'}`}>
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className={`shrink-0 rounded-lg px-2.5 py-1.5 text-center ${s.cancelled ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-[#1e3a8a]'}`}>
+                                                <div className="text-sm font-bold leading-tight">{time12(s.start)}</div>
+                                                <div className="text-[10.5px]">to {time12(s.end)}</div>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <div className={`font-semibold ${s.cancelled ? 'text-slate-500 line-through' : 'text-slate-900'}`}>{s.course}</div>
+                                                <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+                                                    {s.batch && <span className="inline-flex items-center gap-1"><Users size={12} /> {s.batch}</span>}
+                                                    {s.instructor && <span className="inline-flex items-center gap-1"><User size={12} /> {s.instructor}</span>}
+                                                    {s.room && <span className="inline-flex items-center gap-1"><MapPin size={12} /> {s.room}</span>}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        {s.cancelled && <span className="rounded-full border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700">Cancelled{s.reason ? `: ${s.reason}` : ''}</span>}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        </div>
+                        </div>
+                    </>
+                ) : view === 'week' ? (
+                    <>
+                    {/* Timetable: time slots down the side, the days across; each class in its cell (phones: the days stacked below) */}
+                    <div className="hidden sm:block overflow-hidden rounded-xl border border-slate-200">
+                        <table className="w-full table-fixed border-collapse text-left">
+                            <thead>
+                                <tr className="bg-slate-50">
+                                    <th className="w-[112px] px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 border-b border-slate-200">Time</th>
+                                    {week.map(d => (
+                                        <th key={d} className={`px-2 py-2 text-center border-b border-l border-slate-200 ${d === today ? 'bg-blue-50' : ''}`}>
+                                            <button type="button" onClick={() => openDay(d)} title="Open this day" className="w-full">
+                                                <div className="text-[10.5px] font-semibold uppercase text-slate-500">{part(d, { weekday: 'short' })}</div>
+                                                <div className={`text-base font-bold leading-tight ${d === today ? 'text-[#1e3a8a]' : 'text-slate-800'}`}>{part(d, { day: 'numeric', month: 'short' })}</div>
+                                                {d === today && <div className="text-[10px] font-semibold text-[#1e3a8a]">Today</div>}
+                                            </button>
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {slots.length === 0 && (
+                                    <tr><td colSpan={8} className="py-8 text-center text-sm text-slate-500">No classes this week.</td></tr>
+                                )}
+                                {slots.map(slot => (
+                                    <tr key={slot} className="align-top">
+                                        <td className="px-3 py-3 border-t border-slate-200 bg-slate-50/60">
+                                            <div className="text-[13px] font-bold text-slate-800">{time12(slot.split('|')[0])}</div>
+                                            <div className="text-[11px] text-slate-500">to {time12(slot.split('|')[1])}</div>
+                                        </td>
+                                        {week.map(d => {
+                                            const cell = ofDay(d).filter(s => `${s.start}|${s.end}` === slot);
+                                            return (
+                                                <td key={d} className={`p-1.5 border-t border-l border-slate-200 ${d === today ? 'bg-blue-50/50' : ''}`}>
+                                                    {cell.length === 0 ? <div className="h-full min-h-[56px] grid place-items-center text-slate-300 text-sm">—</div> : cell.map(s => (
+                                                        <button type="button" key={`${s.date}-${s.start}-${s.batch}`} onClick={() => openDay(d)} title={[s.course, s.batch, s.instructor, s.room].filter(Boolean).join(' · ')}
+                                                            className={`mb-1 last:mb-0 w-full text-left rounded-lg px-2 py-1.5 ${s.cancelled ? 'bg-red-50 ring-1 ring-red-200' : 'bg-blue-50 text-[#1e3a8a] border-l-[3px] border-[#1e3a8a] hover:bg-blue-100'}`}>
+                                                            <div className={`text-[12px] font-semibold leading-snug break-words ${s.cancelled ? 'text-red-700 line-through' : ''}`}>{s.course}</div>
+                                                            <div className={`text-[10.5px] leading-snug break-words ${s.cancelled ? 'text-red-600' : 'text-slate-600'}`}>{s.cancelled ? 'Cancelled' : [s.room, s.instructor].filter(Boolean).join(' · ')}</div>
+                                                        </button>
+                                                    ))}
+                                                </td>
+                                            );
+                                        })}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:hidden">
+                        {week.map(d => {
+                            const list = ofDay(d);
+                            return (
+                                <div key={d} className={`rounded-xl border min-w-0 ${d === today ? 'border-[#1e3a8a] bg-blue-50/50' : 'border-slate-200 bg-slate-50/40'}`}>
+                                    <button type="button" onClick={() => openDay(d)} title="Open this day"
+                                        className={`w-full flex sm:flex-col items-center sm:items-stretch justify-between sm:justify-start gap-1 px-3 py-2 border-b text-left sm:text-center ${d === today ? 'border-blue-200' : 'border-slate-200'}`}>
+                                        <span className="text-[10.5px] font-semibold uppercase text-slate-500">{part(d, { weekday: 'short' })}</span>
+                                        <span className={`text-lg font-bold leading-none ${d === today ? 'text-[#1e3a8a]' : 'text-slate-800'}`}>{part(d, { day: 'numeric' })} <span className="sm:hidden text-xs font-medium text-slate-500">{part(d, { month: 'short' })}</span></span>
+                                    </button>
+                                    <div className="flex flex-col gap-1.5 p-2 min-h-[64px]">
+                                        {list.length === 0 && <span className="text-[11px] text-slate-400 text-center py-2">No class</span>}
+                                        {list.map(s => (
+                                            <button type="button" key={`${s.date}-${s.start}-${s.batch}`} onClick={() => openDay(d)} title={[s.course, s.batch, s.instructor, s.room].filter(Boolean).join(' · ')}
+                                                className={`w-full text-left rounded-lg border-l-[3px] px-2 py-1.5 ${s.cancelled ? 'border-red-400 bg-red-50' : 'border-[#1e3a8a] bg-white shadow-[0_1px_2px_rgba(15,23,42,.06)]'}`}>
+                                                <div className={`text-[11px] font-semibold ${s.cancelled ? 'text-red-700 line-through' : 'text-[#1e3a8a]'}`}>{time12(s.start)}</div>
+                                                <div className={`text-[12px] font-semibold truncate ${s.cancelled ? 'text-slate-500 line-through' : 'text-slate-900'}`}>{s.course}</div>
+                                                {s.room && <div className="text-[10.5px] text-slate-500 truncate">{s.room}</div>}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                    </>
+                ) : (
+                    <>
+                        <div className="grid grid-cols-7 gap-1.5 mb-3" role="tablist" aria-label="Day">
+                            {week.map(d => {
+                                const has = ofDay(d).some(s => !s.cancelled);
+                                return (
+                                    <button key={d} type="button" role="tab" aria-selected={d === selected} onClick={() => setPicked(d)}
+                                        className={`rounded-xl border px-1 py-2 text-center ${d === selected ? 'border-[#1e3a8a] bg-[#1e3a8a] text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'}`}>
+                                        <div className={`text-[10.5px] font-semibold uppercase ${d === selected ? 'text-white/80' : 'text-slate-500'}`}>{part(d, { weekday: 'short' })}</div>
+                                        <div className="text-base font-bold">{part(d, { day: 'numeric' })}</div>
+                                        <div className="h-1.5 flex justify-center">{has && <span className={`w-1.5 h-1.5 rounded-full ${d === selected ? 'bg-white' : 'bg-blue-500'}`} />}</div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <div className="text-xs font-semibold text-slate-500 mb-2">{label(selected)}, {part(selected, { day: 'numeric', month: 'long' })}</div>
+                        {ofDay(selected).length === 0 ? <p className="py-6 text-center text-slate-500 text-sm">No class on this day.</p> : (
+                            <div className="flex flex-col gap-2">
+                                {ofDay(selected).map(s => (
+                                    <div key={`${s.date}-${s.start}-${s.batch}`} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${s.cancelled ? 'border-red-200 bg-red-50/50' : 'border-slate-200 bg-white'}`}>
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className={`shrink-0 rounded-lg px-2.5 py-1.5 text-center ${s.cancelled ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-[#1e3a8a]'}`}>
+                                                <div className="text-sm font-bold leading-tight">{time12(s.start)}</div>
+                                                <div className="text-[10.5px]">to {time12(s.end)}</div>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <div className={`font-semibold ${s.cancelled ? 'text-slate-500 line-through' : 'text-slate-900'}`}>{s.course}{s.type && s.type !== 'Class' && <span className="ml-2 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-800 align-middle">{s.type}</span>}</div>
+                                                <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+                                                    {s.batch && <span className="inline-flex items-center gap-1"><Users size={12} /> {s.batch}</span>}
+                                                    {s.instructor && <span className="inline-flex items-center gap-1"><User size={12} /> {s.instructor}</span>}
+                                                    {s.room && <span className="inline-flex items-center gap-1"><MapPin size={12} /> {s.room}</span>}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        {s.cancelled && <span className="rounded-full border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700">Cancelled{s.reason ? `: ${s.reason}` : ''}</span>}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </>
+                )}
+            </section>
+        </div>
+    );
+}
+
+const REFUND_LABEL: Record<string, string> = { requested: 'Requested', approved: 'Approved, to be paid back', rejected: 'Not approved', processed: 'Paid back' };
+
+/** Fees: refunds of this child's payments, and a question about fees to the academy's accounts team */
+function FeesExtras({ ward, money, readOnly, action }: { ward: Ward; money: (v: number) => string; readOnly: boolean; action: (payload: Record<string, unknown>) => Promise<void> }) {
+    const [message, setMessage] = useState('');
+    const [invoiceId, setInvoiceId] = useState('');
+    const [busy, setBusy] = useState(false);
+    const invoices = (ward.courses ?? []).flatMap(c => c.installments).filter(i => i.invoiceId);
+    const refunds = ward.refunds ?? [];
+    return (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <SectionCard title="Refunds" icon={RefreshCw}>
+                {refunds.length === 0 ? <p className="py-4 text-center text-slate-500 text-xs">No refunds.</p> : (
+                    <ul className="flex flex-col gap-2">
+                        {refunds.map(r => (
+                            <li key={r.refundNumber} className="rounded-lg border border-slate-200 px-3 py-2 text-[13px]">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-semibold">{money(r.amount)} · {r.refundNumber}</span>
+                                    <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${r.status === 'processed' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : r.status === 'rejected' ? 'border-slate-200 bg-slate-100 text-slate-600' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{REFUND_LABEL[r.status] ?? r.status}</span>
+                                </div>
+                                <div className="text-[11.5px] text-slate-500 mt-0.5">{r.reason} · invoice {r.invoiceNumber} · receipt {r.receipt}</div>
+                                <div className="text-[11.5px] text-slate-500">{r.processedOn ? `Paid back on ${formatDate(r.processedOn)}${r.method ? ` by ${r.method}` : ''}` : `Requested on ${formatDate(r.requestedAt)}`}</div>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </SectionCard>
+            {!readOnly && (
+                <SectionCard title="A question about fees?" icon={MessageSquare}>
+                    <form className="flex flex-col gap-3" onSubmit={async e => {
+                        e.preventDefault();
+                        if (message.trim().length < 5) return;
+                        setBusy(true);
+                        await action({ action: 'payment_query', wardId: ward.id, message: message.trim(), ...(invoiceId ? { invoiceId } : {}) });
+                        setBusy(false);
+                        setMessage(''); setInvoiceId('');
+                    }}>
+                        <label className="block text-xs font-semibold text-slate-600">About (optional)
+                            <select value={invoiceId} onChange={e => setInvoiceId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900 bg-white">
+                                <option value="">Fees in general</option>
+                                {invoices.map(i => <option key={i.invoiceId} value={i.invoiceId!}>{i.invoiceNumber} · {i.designation}</option>)}
+                            </select>
+                        </label>
+                        <label className="block text-xs font-semibold text-slate-600">Your question
+                            <textarea required minLength={5} maxLength={1000} rows={3} value={message} onChange={e => setMessage(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" placeholder="e.g. I paid by UPI yesterday but it still shows pending" />
+                        </label>
+                        <div className="flex justify-end"><button type="submit" disabled={busy || message.trim().length < 5} className="rounded-lg bg-[#1e3a8a] px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Sending…' : 'Send to accounts'}</button></div>
+                    </form>
+                </SectionCard>
+            )}
+        </div>
     );
 }
