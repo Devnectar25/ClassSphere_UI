@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import Topbar from '@/components/Topbar';
 import PageState from '@/components/PageState';
+import Pagination from '@/components/Pagination';
 import Modal from '@/components/Modal';
 import FieldError from '@/components/FieldError';
 import { ArrowLeft, Printer, Send, Save, ClipboardCheck, Search, Plus, CheckCircle2, Lock, RotateCcw, Pencil } from 'lucide-react';
@@ -73,6 +74,12 @@ export default function TestsPage() {
     const [editingTest, setEditingTest] = useState<TestSummary | null>(null);
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('all');
+    const [currentPage, setCurrentPage] = useState(1);
+    const PAGE_SIZE = 10;
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [search, statusFilter]);
 
     if (openTest) return <MarksSheet testId={openTest} canEdit={canEdit} onBack={() => { setOpenTest(null); reload(); }} />;
 
@@ -89,6 +96,10 @@ export default function TestsPage() {
         }
         return true;
     });
+    const filteredList = filteredTests ?? [];
+    const totalPages = Math.max(1, Math.ceil(filteredList.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const pagedTests = filteredList.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
     return (
         <>
@@ -107,8 +118,9 @@ export default function TestsPage() {
                         <div style={{
                             display: 'flex', alignItems: 'center', gap: '8px',
                             background: 'var(--cs-surface-2)', border: '1px solid var(--cs-border)',
-                            borderRadius: '10px', padding: '0 12px', height: '34px', boxSizing: 'border-box',
-                            width: '280px', flexShrink: 0
+                            borderRadius: '10px', padding: '0 12px', height: '38px', boxSizing: 'border-box',
+                            // Grows into the free space of the row (it was a fixed 280px); the filter pills stay beside it
+                            flex: '1 1 420px', minWidth: '260px', maxWidth: '640px'
                         }}>
                             <Search size={14} color="var(--cs-text-muted)" style={{ flexShrink: 0 }} />
                             <input
@@ -189,7 +201,7 @@ export default function TestsPage() {
                                         </td>
                                     </tr>
                                 )}
-                                {filteredTests?.map(t => (
+                                {pagedTests.map(t => (
                                     <tr key={t.testId} style={{ transition: 'background 0.15s' }}>
                                         <td style={{ padding: '7px 8px 7px 16px', verticalAlign: 'middle' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -304,6 +316,13 @@ export default function TestsPage() {
                                 ))}
                             </tbody>
                         </table>
+                        <Pagination
+                            currentPage={safePage}
+                            totalItems={filteredList.length}
+                            pageSize={PAGE_SIZE}
+                            onPageChange={setCurrentPage}
+                            recordLabel={L.testsPageTitle.toLowerCase()}
+                        />
                     </div>
                 )}
             </div>
@@ -328,8 +347,12 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
         : category === 'tuition'
         ? 'e.g. Unit Test 2'
         : `e.g. ${L.exam} 2`;
-    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; courseTitle: string }>>('/batches?branchId=all');
-    const { data: courses } = useApi<Array<{ courseId: string; title: string; code?: string; subjects: Array<{ subjectId: string; name: string }> }>>('/courses?branchId=all');
+    const { data: batches } = useApi<Array<{ batchId: string; name: string; courseId: string; courseTitle: string; branchId?: string | null }>>('/batches?branchId=all');
+    const { data: courses } = useApi<Array<{ courseId: string; title: string; code?: string; branchId?: string | null; subjects: Array<{ subjectId: string; name: string }> }>>('/courses?branchId=all');
+    // Branch first: narrows the programs and batches (shown when the user can reach more than one branch)
+    const { workspace } = useWorkspace();
+    const branchList = workspace?.branches ?? [];
+    const [selectedBranchId, setSelectedBranchId] = useState('');
     const [selectedCourseId, setSelectedCourseId] = useState('');
     const [form, setForm] = useState({
         batchId: initialTest?.batchId ?? '',
@@ -371,16 +394,21 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
         if (matchedBatch && !form.batchId) {
             setForm(f => ({ ...f, batchId: matchedBatch.batchId }));
         }
+        if (matchedBatch?.branchId) setSelectedBranchId(matchedBatch.branchId);
         setInitializedEdit(true);
     }, [initialTest, initializedEdit, courses, batches, form.batchId]);
 
-    // Filter batches by the selected course
+    // Programs of the chosen branch: its own, and academy-wide ones that have a batch there
+    const inBranch = (b: { branchId?: string | null }) => !selectedBranchId || b.branchId === selectedBranchId;
+    const branchCourses = (courses ?? []).filter(c => !selectedBranchId
+        || (c.branchId ? c.branchId === selectedBranchId : (batches ?? []).some(b => b.courseId === c.courseId && b.branchId === selectedBranchId)));
+    // Filter batches by the selected course (and branch)
     const selectedCourse = courses?.find(c => c.courseId === selectedCourseId);
     const filteredBatches = selectedCourseId
-        ? (batches?.filter(b =>
+        ? (batches?.filter(b => inBranch(b) && (
             b.courseId === selectedCourseId ||
             (!b.courseId && selectedCourse && b.courseTitle?.toLowerCase() === selectedCourse.title.toLowerCase())
-        ) ?? [])
+        )) ?? [])
         : [];
 
     const batch = batches?.find(b => b.batchId === form.batchId);
@@ -435,6 +463,28 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
     return (
         <Modal title={initialTest ? `Edit ${L.exam}` : `Schedule ${L.exam}`} onClose={onClose} maxWidth="680px">
             <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {branchList.length > 1 && (
+                    <div>
+                        <label className="cs-label">Branch</label>
+                        <select
+                            className="cs-input"
+                            value={selectedBranchId}
+                            onChange={e => {
+                                const branchId = e.target.value;
+                                setSelectedBranchId(branchId);
+                                // A program or batch of another branch is cleared
+                                const keepsCourse = !branchId || (courses ?? []).some(c => c.courseId === selectedCourseId
+                                    && (c.branchId ? c.branchId === branchId : (batches ?? []).some(b => b.courseId === c.courseId && b.branchId === branchId)));
+                                if (!keepsCourse) { setSelectedCourseId(''); setMaxMarks({}); }
+                                setForm(f => ({ ...f, batchId: !branchId || batches?.find(b => b.batchId === f.batchId)?.branchId === branchId ? f.batchId : '' }));
+                            }}
+                        >
+                            <option value="">All branches</option>
+                            {branchList.map(b => <option key={b.branchId} value={b.branchId}>{b.name}</option>)}
+                        </select>
+                    </div>
+                )}
+
                 {/* Course Selection First */}
                 <div>
                     <label className="cs-label">{L.course}</label>
@@ -449,8 +499,8 @@ function ScheduleTest({ initialTest, onClose, onScheduled }: { initialTest?: Tes
                             setMaxMarks({});
                         }}
                     >
-                        <option value="">Select a {L.courseLower}…</option>
-                        {courses?.map(c => (
+                        <option value="">{branchCourses.length === 0 ? `No ${L.coursesLower} in this branch` : `Select a ${L.courseLower}…`}</option>
+                        {branchCourses.map(c => (
                             <option key={c.courseId} value={c.courseId}>
                                 {c.title || L.course}{c.code ? ` (${c.code})` : ''}
                             </option>

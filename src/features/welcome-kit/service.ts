@@ -1,11 +1,8 @@
 import type { CategoryKey } from '@/academy-categories/config';
+import { getSession } from '@/lib/session';
 import {
     DEFAULT_BRANCH_1,
     DEFAULT_BRANCH_2,
-    SEED_DISTRIBUTIONS,
-    SEED_KIT_ITEMS,
-    SEED_KIT_TEMPLATES,
-    SEED_TRANSACTIONS,
 } from './seeds';
 import type {
     DistributionItemStatus,
@@ -34,25 +31,34 @@ function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value)) as T;
 }
 
+/**
+ * One store per academy in this browser (it used to be one for every academy opened here, so a second academy saw the
+ * first one's kits). A store kept under the old shared key moves, once, to the first academy that opens Welcome Kits.
+ */
+function storeKey() {
+    const tenantId = typeof window === 'undefined' ? null : getSession()?.session?.tenantId;
+    return tenantId ? `${STORE_KEY}:${tenantId}` : STORE_KEY;
+}
+
 function loadStore(): WelcomeKitStore {
-    const fallback: WelcomeKitStore = {
-        items: clone(SEED_KIT_ITEMS),
-        templates: clone(SEED_KIT_TEMPLATES),
-        distributions: clone(SEED_DISTRIBUTIONS),
-        transactions: clone(SEED_TRANSACTIONS),
-        branchAliases: {},
-    };
+    // A new academy starts empty: no sample items, templates or "System Seed" history (QA O-5)
+    const fallback: WelcomeKitStore = { items: [], templates: [], distributions: [], transactions: [], branchAliases: {} };
     if (typeof window === 'undefined') return fallback;
     try {
-        const raw = window.localStorage.getItem(STORE_KEY);
+        const key = storeKey();
+        let raw = window.localStorage.getItem(key);
+        if (!raw && key !== STORE_KEY) {
+            raw = window.localStorage.getItem(STORE_KEY);
+            if (raw) { window.localStorage.setItem(key, raw); window.localStorage.removeItem(STORE_KEY); }
+        }
         if (!raw) {
-            window.localStorage.setItem(STORE_KEY, JSON.stringify(fallback));
+            window.localStorage.setItem(key, JSON.stringify(fallback));
             return fallback;
         }
         const parsed = JSON.parse(raw) as Partial<WelcomeKitStore>;
         return {
             items: Array.isArray(parsed.items) ? parsed.items : fallback.items,
-            templates: Array.isArray(parsed.templates) && parsed.templates.length > 0 ? parsed.templates : fallback.templates,
+            templates: Array.isArray(parsed.templates) ? parsed.templates : fallback.templates,
             distributions: Array.isArray(parsed.distributions) ? parsed.distributions : [],
             transactions: Array.isArray(parsed.transactions) ? parsed.transactions : fallback.transactions,
             branchAliases: parsed.branchAliases && typeof parsed.branchAliases === 'object' ? parsed.branchAliases : {},
@@ -65,7 +71,7 @@ function loadStore(): WelcomeKitStore {
 function saveStore(store: WelcomeKitStore) {
     if (typeof window === 'undefined') return;
     try {
-        window.localStorage.setItem(STORE_KEY, JSON.stringify(store));
+        window.localStorage.setItem(storeKey(), JSON.stringify(store));
     } catch {
         // ignore storage quota errors
     }

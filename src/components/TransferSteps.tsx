@@ -4,6 +4,7 @@ import { CreditReviewFields, FeePlanFields, Metric, reviewState, planFee, type F
 import { VERIFICATION_STATUS, type ConsumptionView } from '@/components/ConsumptionReview';
 import { formatDate, formatMoney } from '@/lib/api';
 import type { CoursePeriod } from '@/lib/installments';
+import { useLabels } from '@/academy-categories/labels';
 
 /** Amounts of a transfer as the API calculated them. */
 export interface TransferSummary {
@@ -54,12 +55,14 @@ export function TransferFeeStep({ view, sameCourse, currency, canFinance, financ
     form: FinanceForm; onChange: (patch: Partial<FinanceForm>) => void; dues: DuesDecision; onDues: (d: DuesDecision) => void; oldOutstanding: number;
     tuition: number; courseId: string; templates: FeePlanTemplate[]; period: CoursePeriod | null;
 }) {
+    // The academy's own words (a music academy has programs and lesson batches, not courses; QA O-16)
+    const L = useLabels();
     const money = (v: number) => formatMoney(v, currency, 2);
     if (sameCourse) {
         return (
             <div style={card}>
                 <div style={heading}><DollarSign size={14} color="var(--cs-primary)" /> Fees</div>
-                <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>The course stays the same, so its fee, payments and installments move to the new batch unchanged. No credit is created.</div>
+                <div style={{ fontSize: '12.5px', color: 'var(--cs-text-secondary)' }}>The {L.courseLower} stays the same, so its fee, payments and installments move to the new {L.batchLower} unchanged. No credit is created.</div>
             </div>
         );
     }
@@ -78,28 +81,28 @@ export function TransferFeeStep({ view, sameCourse, currency, canFinance, financ
                 <div style={card}>
                     <div style={heading}><DollarSign size={14} color="var(--cs-primary)" /> Fee position</div>
                     <div style={grid}>
-                        <Metric label="Old course fee" value={money(credit.courseFee)} />
+                        <Metric label={`Old ${L.courseLower} fee`} value={money(credit.courseFee)} />
                         <Metric label="Verified payments" value={money(credit.verifiedPayments)} tone="#15803D" note={credit.pendingVerification > 0 ? `${money(credit.pendingVerification)} not verified, not counted` : credit.refunded > 0 ? `${money(credit.refunded)} refunded, not counted` : undefined} />
                         <Metric label="Old outstanding dues" value={money(credit.outstanding)} tone={credit.outstanding > 0 ? '#DC2626' : undefined} />
                         <Metric label="Maximum unused amount" value={money(credit.unusedCeiling)} note="Before the consumed fee" />
                         <Metric label="Consumed fee" value={a.consumedAmount === null ? 'Not verified' : money(a.consumedAmount)} note={`${METHOD[a.method]}${a.calculation ? ` · ${a.calculation}` : ''}`} />
                         <Metric label="Previous adjustments" value={money(credit.previousAdjustments)} />
                         <Metric label="Existing credit balance" value={money(existing)} />
-                        <Metric label="New course fee" value={money(tuition)} note="From course catalogue" />
+                        <Metric label={`New ${L.courseLower} fee`} value={money(tuition)} note={`From the ${L.courseLower} catalogue`} />
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--cs-text-secondary)' }}>
                         Attendance review: <span className={`badge ${VERIFICATION_STATUS[a.status].badge}`}>{VERIFICATION_STATUS[a.status].label}</span>
                     </div>
-                    {credit.unlinkedPaid > 0 && <div style={warn}>{money(credit.unlinkedPaid)} was paid on invoices that are not linked to a course. It is not counted here.</div>}
+                    {credit.unlinkedPaid > 0 && <div style={warn}>{money(credit.unlinkedPaid)} was paid on invoices that are not linked to a {L.courseLower}. It is not counted here.</div>}
                 </div>
             )}
 
             {oldOutstanding > 0 && (
                 <div style={{ ...warn, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ fontWeight: 700 }}>Old course outstanding dues ({money(oldOutstanding)})</div>
+                    <div style={{ fontWeight: 700 }}>Old {L.courseLower} outstanding dues ({money(oldOutstanding)})</div>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
                         <input type="radio" name="duesAction" checked={!dues.waive} onChange={() => onDues({ ...dues, waive: false })} />
-                        <span><strong>Retain:</strong> the dues stay with the old enrollment. They are not added to the new course or taken from credit.</span>
+                        <span><strong>Retain:</strong> the dues stay with the old enrollment. They are not added to the new {L.courseLower} or taken from credit.</span>
                     </label>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: canFinance ? 'pointer' : 'not-allowed', opacity: canFinance ? 1 : 0.6 }}>
                         <input type="radio" name="duesAction" disabled={!canFinance} checked={dues.waive} onChange={() => onDues({ ...dues, waive: true })} />
@@ -129,7 +132,7 @@ export function TransferFeeStep({ view, sameCourse, currency, canFinance, financ
                         );
                     })}
                 </div>
-            ) : <div style={warn}>Finance decides the transfer credit and creates the fee plan of the new course after the transfer.</div>}
+            ) : <div style={warn}>Finance decides the transfer credit and creates the fee plan of the new {L.courseLower} after the transfer.</div>}
 
             {canFinance && financeNow && (
                 <>
@@ -170,17 +173,18 @@ export function TransferSummaryStep({ preview, currency, studentId, transferDate
     preview: TransferPreview; currency: string; studentId: string; transferDate: string; reason: string; enrollmentDate: string; paymentMode: 'one_time' | 'installment' | null;
 }) {
     const { summary: s, from, to, installments } = preview;
+    const L = useLabels();
     const money = (v: number | null) => (v === null ? 'Finance decides later' : formatMoney(v, currency, 2));
     const place = (x: Side) => `${x.branchName ?? '—'} · ${x.batchName}`;
     return (
         <>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))', gap: '12px' }}>
                 <div style={card}>
-                    <div style={heading}>Old course</div>
+                    <div style={heading}>Old {L.courseLower}</div>
                     <Rows rows={[
-                        ['Course', `${from.courseTitle} (${from.courseCode})`], ['Branch · batch', place(from)], ['Enrollment date', formatDate(enrollmentDate)],
+                        [L.course, `${from.courseTitle} (${from.courseCode})`], [`Branch · ${L.batchLower}`, place(from)], ['Enrollment date', formatDate(enrollmentDate)],
                         ...(s.sameCourse ? [] : [
-                            ['Old course fee', money(s.oldCourseFee)], ['Verified payments', money(s.verifiedPaid)],
+                            [`Old ${L.courseLower} fee`, money(s.oldCourseFee)], ['Verified payments', money(s.verifiedPaid)],
                             ['Consumed fee', s.consumedAmount === null ? 'Not verified' : `${money(s.consumedAmount)}${s.consumptionMethod ? ` (${METHOD[s.consumptionMethod]})` : ''}`],
                             ...(s.previousAdjustments > 0 ? [['Previous adjustments', money(s.previousAdjustments)]] : []),
                             ['Eligible credit', money(s.eligibleCredit)], ['Approved transfer credit', preview.creditStatus === 'pending_review' ? 'Finance decides later' : money(s.approvedCredit), true],
@@ -190,11 +194,11 @@ export function TransferSummaryStep({ preview, currency, studentId, transferDate
                     ]} />
                 </div>
                 <div style={card}>
-                    <div style={heading}><ArrowRight size={13} color="#059669" /> New course</div>
+                    <div style={heading}><ArrowRight size={13} color="#059669" /> New {L.courseLower}</div>
                     <Rows rows={[
-                        ['Course', `${to.courseTitle} (${to.courseCode})`], ['Branch · batch', place(to)], ['Transfer date', formatDate(transferDate)], ['Reason', reason],
+                        [L.course, `${to.courseTitle} (${to.courseCode})`], [`Branch · ${L.batchLower}`, place(to)], ['Transfer date', formatDate(transferDate)], ['Reason', reason],
                         ...(s.sameCourse ? [['Fees', 'Carried over unchanged']] : [
-                            ['New course fee', money(s.newCourseFee)], ...(s.discount > 0 ? [['Fee plan discount', `− ${money(s.discount)}`]] : []),
+                            [`New ${L.courseLower} fee`, money(s.newCourseFee)], ...(s.discount > 0 ? [['Fee plan discount', `− ${money(s.discount)}`]] : []),
                             ['Approved credit applied', s.payable === null ? 'Finance decides later' : `− ${money(s.creditApplied)}`],
                             ['Remaining credit', money(s.remainingCredit)], ['Payable by guardian', money(s.payable), true],
                             ['Payment option', !installments ? 'Finance decides later' : paymentMode === 'installment' ? `${installments.length} installment${installments.length === 1 ? '' : 's'}` : 'One-time payment'],

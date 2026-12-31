@@ -411,7 +411,8 @@ const ALL_PAGE_ITEMS: FlattenedPageItem[] = PAGE_ACCESS_SECTIONS.flatMap(sec =>
     }))
 );
 
-const ACCESS_STORAGE_KEY = 'classsphere.role_page_access.v2';
+/** Order of access levels: a role's access can be lowered, never raised above its normal level */
+const ACCESS_RANK: Record<AccessType, number> = { none: 0, read: 1, full: 2 };
 
 const buildDefaultAccessMap = (): RolePageAccessMap => {
     const map: RolePageAccessMap = {};
@@ -673,15 +674,19 @@ export default function StaffPage() {
     });
     const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'danger' | 'info' } | null>(null);
 
-    const [roleAccessMap, setRoleAccessMap] = useState<RolePageAccessMap>(() => {
-        if (typeof window !== 'undefined') {
-            try {
-                const stored = localStorage.getItem(ACCESS_STORAGE_KEY);
-                if (stored) return JSON.parse(stored);
-            } catch {}
+    // Role & Page Access is saved on the academy (GET/PUT /page-access) and enforced by the API and the menu (QA O-1:
+    // it used to live in this browser only). A role's access can be lowered from its normal level, never raised above it.
+    const { data: savedAccess, reload: reloadAccess } = useApi<{ access: Record<string, Record<string, AccessType>> }>('/page-access');
+    const roleAccessMap = useMemo<RolePageAccessMap>(() => {
+        const map = buildDefaultAccessMap();
+        for (const [role, pages] of Object.entries(savedAccess?.access ?? {})) {
+            for (const [path, level] of Object.entries(pages ?? {})) {
+                const cur = map[role]?.[path];
+                if (cur && ACCESS_RANK[level] < ACCESS_RANK[cur.access]) map[role][path] = { ...cur, access: level };
+            }
         }
-        return buildDefaultAccessMap();
-    });
+        return map;
+    }, [savedAccess]);
 
     const [adding, setAdding] = useState(false);
     const [form, setForm] = useState(emptyUser);
@@ -721,62 +726,41 @@ export default function StaffPage() {
         { label: 'Inactive', value: staff?.filter(s => !s.isActive).length ?? 0, color: '#EF4444' },
     ];
 
-    const saveAccessMap = (newMap: RolePageAccessMap) => {
-        setRoleAccessMap(newMap);
-        try {
-            localStorage.setItem(ACCESS_STORAGE_KEY, JSON.stringify(newMap));
-        } catch {}
+    const showToast = (text: string, type: 'success' | 'danger' | 'info') => {
+        setToastMessage({ text, type });
+        setTimeout(() => setToastMessage(null), 4000);
     };
+    /** The most a role may have on a page: its normal level (the API's role permissions decide it) */
+    const defaultAccess = (role: string, path: string): AccessType => (ALL_PAGE_ITEMS.find(p => p.path === path)?.permissions[role] as AccessType | undefined) ?? 'none';
 
-    const handleUpdateAccess = (role: string, path: string, access: AccessType, branchScoped?: boolean) => {
-        const current = roleAccessMap[role]?.[path] ?? { access: 'none', branchScoped: false };
-        const updated: PageAccessConfig = {
-            access,
-            branchScoped: branchScoped !== undefined ? branchScoped : current.branchScoped,
-        };
-
-        const newMap = {
-            ...roleAccessMap,
-            [role]: {
-                ...roleAccessMap[role],
-                [path]: updated,
-            },
-        };
-        saveAccessMap(newMap);
-
+    const handleUpdateAccess = async (role: string, path: string, access: AccessType) => {
         const pageName = ALL_PAGE_ITEMS.find(p => p.path === path)?.page ?? path;
         const roleLabel = ROLE_METADATA[role]?.label ?? role;
-        const accessLabel = access === 'full' ? 'Full Access' : access === 'read' ? 'View Only' : 'No Access';
-
-        setToastMessage({
-            text: `Access updated: "${pageName}" is now ${accessLabel} for ${roleLabel}.`,
-            type: access === 'none' ? 'danger' : 'success',
-        });
-        setTimeout(() => setToastMessage(null), 4000);
+        if (role === 'TenantAdmin') { showToast(`${roleLabel} always has full access.`, 'info'); return; }
+        const max = defaultAccess(role, path);
+        const level = ACCESS_RANK[access] > ACCESS_RANK[max] ? max : access;
+        try {
+            await api('/page-access', { method: 'PUT', body: JSON.stringify({ role, path, access: level }) });
+            reloadAccess();
+            const accessLabel = level === 'full' ? 'Full Access' : level === 'read' ? 'View Only' : 'No Access';
+            showToast(`Access updated: "${pageName}" is now ${accessLabel} for ${roleLabel}.`, level === 'none' ? 'danger' : 'success');
+        } catch (err) {
+            showToast((err as Error).message || 'Access could not be saved.', 'danger');
+        }
     };
 
-    const handleToggleBranchScoped = (role: string, path: string) => {
-        const current = roleAccessMap[role]?.[path] ?? { access: 'none', branchScoped: false };
-        handleUpdateAccess(role, path, current.access, !current.branchScoped);
-    };
+    const handleRemoveAccess = (role: string, path: string) => handleUpdateAccess(role, path, 'none');
 
-    const handleRemoveAccess = (role: string, path: string) => {
-        handleUpdateAccess(role, path, 'none', false);
-    };
-
-    const handleResetRole = (role: string) => {
-        const defaults = buildDefaultAccessMap();
-        const newMap = {
-            ...roleAccessMap,
-            [role]: { ...defaults[role] },
-        };
-        saveAccessMap(newMap);
+    const handleResetRole = async (role: string) => {
         const roleLabel = ROLE_METADATA[role]?.label ?? role;
-        setToastMessage({
-            text: `All permissions for ${roleLabel} have been reset to system defaults.`,
-            type: 'info',
-        });
-        setTimeout(() => setToastMessage(null), 4000);
+        if (role === 'TenantAdmin') { showToast(`${roleLabel} always has full access.`, 'info'); return; }
+        try {
+            await api('/page-access', { method: 'PUT', body: JSON.stringify({ role, reset: true }) });
+            reloadAccess();
+            showToast(`All page access for ${roleLabel} is back to the role's normal access.`, 'info');
+        } catch (err) {
+            showToast((err as Error).message || 'Access could not be reset.', 'danger');
+        }
     };
 
     const currentRolePages = useMemo(() => {
@@ -880,7 +864,7 @@ export default function StaffPage() {
     const submitGrantAccess = (e: React.FormEvent) => {
         e.preventDefault();
         if (!grantForm.path) return;
-        handleUpdateAccess(selectedRoleFilter, grantForm.path, grantForm.access, grantForm.branchScoped);
+        void handleUpdateAccess(selectedRoleFilter, grantForm.path, grantForm.access);
         setGrantModalOpen(false);
     };
 
@@ -1058,7 +1042,7 @@ export default function StaffPage() {
                                     <div className="section-title">Academy Users</div>
                                     <div className="section-subtitle">Active staff accounts and assigned roles per campus branch</div>
                                 </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', flex: '1 1 520px' }}>
                                     {branches && branches.length > 0 && (
                                         <select
                                             className="cs-input"
@@ -1074,7 +1058,8 @@ export default function StaffPage() {
                                             ))}
                                         </select>
                                     )}
-                                    <div style={{ position: 'relative', width: '200px' }}>
+                                    {/* Wider search (it was a fixed 200px); shrinks on small screens */}
+                                    <div style={{ position: 'relative', flex: '0 1 380px', minWidth: '220px' }}>
                                         <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--cs-text-muted)' }} />
                                         <input
                                             type="text"
@@ -1082,7 +1067,7 @@ export default function StaffPage() {
                                             placeholder="Search users..."
                                             value={userSearch}
                                             onChange={e => { setUserSearch(e.target.value); setUserPage(1); }}
-                                            style={{ height: '36px', paddingLeft: '32px', fontSize: '12.5px' }}
+                                            style={{ height: '36px', paddingLeft: '32px', fontSize: '12.5px', width: '100%' }}
                                         />
                                     </div>
                                     <span style={{ fontSize: '12px', color: 'var(--cs-text-muted)', whiteSpace: 'nowrap' }}>
@@ -1490,11 +1475,12 @@ export default function StaffPage() {
                                         </button>
                                     </div>
 
-                                    <div style={{ position: 'relative', width: '280px' }}>
+                                    {/* Wider search (it was a fixed 280px); grows into the free space of the row, shrinks on small screens */}
+                                    <div style={{ position: 'relative', flex: '1 1 360px', maxWidth: '520px', minWidth: '240px', marginLeft: 'auto' }}>
                                         <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--cs-text-muted)' }} />
                                         <input
                                             className="cs-input"
-                                            style={{ paddingLeft: '32px', fontSize: '12px' }}
+                                            style={{ paddingLeft: '32px', fontSize: '12px', width: '100%' }}
                                             placeholder="Search pages or path..."
                                             value={searchQuery}
                                             onChange={e => { setSearchQuery(e.target.value); setAccessPage(1); }}
@@ -1584,20 +1570,22 @@ export default function StaffPage() {
                                                                 className="cs-input"
                                                                 style={{ fontSize: '12px', padding: '6px 10px' }}
                                                                 value={p.access}
+                                                                disabled={selectedRoleFilter === 'TenantAdmin'}
                                                                 onChange={e => handleUpdateAccess(selectedRoleFilter, p.path, e.target.value as AccessType)}
                                                             >
-                                                                <option value="full">Full Access (Read & Write)</option>
-                                                                <option value="read">View Only (Read-Only)</option>
+                                                                <option value="full" disabled={ACCESS_RANK[defaultAccess(selectedRoleFilter, p.path)] < 2}>Full Access (Read & Write)</option>
+                                                                <option value="read" disabled={ACCESS_RANK[defaultAccess(selectedRoleFilter, p.path)] < 1}>View Only (Read-Only)</option>
                                                                 <option value="none">No Access (Revoked)</option>
                                                             </select>
                                                         </td>
                                                         <td>
                                                             {p.access !== 'none' ? (
-                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' }}>
+                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' }} title="Set by the role: branch users always work in their own branch">
                                                                     <input
                                                                         type="checkbox"
                                                                         checked={p.branchScoped}
-                                                                        onChange={() => handleToggleBranchScoped(selectedRoleFilter, p.path)}
+                                                                        disabled
+                                                                        readOnly
                                                                     />
                                                                     <span style={{ color: p.branchScoped ? '#10B981' : 'var(--cs-text-secondary)', fontWeight: p.branchScoped ? 600 : 400 }}>
                                                                         {p.branchScoped ? 'Branch Scoped' : 'All Branches'}
@@ -1621,8 +1609,9 @@ export default function StaffPage() {
                                                                 <button
                                                                     className="btn-primary"
                                                                     style={{ padding: '5px 12px', fontSize: '12px' }}
-                                                                    onClick={() => handleUpdateAccess(selectedRoleFilter, p.path, 'full')}
-                                                                    title="Grant Full Access to this page"
+                                                                    onClick={() => handleUpdateAccess(selectedRoleFilter, p.path, defaultAccess(selectedRoleFilter, p.path))}
+                                                                    disabled={defaultAccess(selectedRoleFilter, p.path) === 'none'}
+                                                                    title={defaultAccess(selectedRoleFilter, p.path) === 'none' ? 'This role cannot use this page' : 'Give back the role\'s normal access to this page'}
                                                                 >
                                                                     <Plus size={12} style={{ marginRight: 4 }} /> Grant
                                                                 </button>
@@ -1803,16 +1792,9 @@ export default function StaffPage() {
                                 <option value="read">View Only (Can read data without edit rights)</option>
                             </select>
                         </div>
-                        <div>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={grantForm.branchScoped}
-                                    onChange={e => setGrantForm({ ...grantForm, branchScoped: e.target.checked })}
-                                />
-                                <span>Branch Scoped (Restrict operations strictly to assigned campus branch)</span>
-                            </label>
-                        </div>
+                        <p style={{ margin: 0, fontSize: '12px', color: 'var(--cs-text-muted)' }}>
+                            A role can be given back up to its normal access, not more. Branch users always work in their own branch.
+                        </p>
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
                             <button type="button" className="btn-secondary" onClick={() => setGrantModalOpen(false)}>
                                 Cancel

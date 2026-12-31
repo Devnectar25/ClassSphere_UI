@@ -90,6 +90,8 @@ export default function InvoicesPage() {
     const { category, config } = useAcademyCategory();
     const session = useSession();
     const canCollect = can(session, 'billing.write');
+    // The monthly cycle bills every branch, so only academy-wide users run it (the API refuses branch users; QA O-13)
+    const canRunCycle = canCollect && session?.session.role !== 'BranchManager';
     const { currency } = useWorkspace();
     const { data, error, reload } = useApi<Ledger>('/invoices');
     const [search, setSearch] = useState('');
@@ -573,7 +575,7 @@ export default function InvoicesPage() {
                                     </div>
 
                                     {/* Action button */}
-                                    {canCollect && (
+                                    {canRunCycle && (
                                         <button
                                             type="button"
                                             onClick={generateCycle}

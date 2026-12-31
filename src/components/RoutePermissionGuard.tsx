@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { ShieldAlert } from 'lucide-react';
 import { can, homePath, useSession } from '@/lib/session';
 import { routeHiddenForRole, routePermission } from '@/lib/route-permissions';
+import { routeTurnedOffForRole, usePageAccess } from '@/lib/page-access';
 
 /**
  * Renders a dashboard page only when the signed-in role has the permission that route needs
@@ -15,7 +16,10 @@ export default function RoutePermissionGuard({ children }: { children: React.Rea
     const router = useRouter();
     const session = useSession();
     const permission = routePermission(pathname);
-    const allowed = (!permission || can(session, permission)) && !routeHiddenForRole(pathname, session?.session.role);
+    const pageAccess = usePageAccess();
+    // Pages the academy owner turned off for this role on Role & Page Access are refused too (QA O-1)
+    const allowed = (!permission || can(session, permission)) && !routeHiddenForRole(pathname, session?.session.role)
+        && !routeTurnedOffForRole(pathname, session?.session.role, pageAccess);
     const isHome = pathname.replace(/\/+$/, '') === '/dashboard';
     const home = session ? homePath(session) : '/login';
 
@@ -24,7 +28,7 @@ export default function RoutePermissionGuard({ children }: { children: React.Rea
     }, [allowed, isHome, home, router]);
 
     if (allowed) return <>{children}</>;
-    if (isHome) return null;
+    if (isHome && home !== '/dashboard') return null;
     return (
         <div style={{ padding: '64px 24px', display: 'flex', justifyContent: 'center' }}>
             <div className="cs-card" style={{ maxWidth: '440px', padding: '32px', textAlign: 'center' }}>

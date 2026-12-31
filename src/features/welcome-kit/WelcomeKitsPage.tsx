@@ -100,6 +100,7 @@ export default function WelcomeKitsPage() {
     const [distPage, setDistPage] = useState(1);
     const [inventoryPage, setInventoryPage] = useState(1);
     const [historyPage, setHistoryPage] = useState(1);
+    const [pendingPage, setPendingPage] = useState(1);
     const [invSearch, setInvSearch] = useState('');
     const [invBranchFilter, setInvBranchFilter] = useState<string>('all');
     const [invCourseFilter, setInvCourseFilter] = useState<string>('all');
@@ -317,6 +318,12 @@ export default function WelcomeKitsPage() {
         }
         return Array.from(grouped.values());
     }, [isScopedCoachOrStaff, reqSummary, pendingRows]);
+
+    // Pending Items: 10 per page, like the other lists of this page
+    const PENDING_PAGE_SIZE = 10;
+    const pendingTotalPages = Math.max(1, Math.ceil(pendingRows.length / PENDING_PAGE_SIZE));
+    const safePendingPage = Math.min(pendingPage, pendingTotalPages);
+    const pagedPendingRows = pendingRows.slice((safePendingPage - 1) * PENDING_PAGE_SIZE, safePendingPage * PENDING_PAGE_SIZE);
 
     const filteredInventoryItems = useMemo(() => {
         const q = invSearch.trim().toLowerCase();
@@ -946,7 +953,7 @@ export default function WelcomeKitsPage() {
                                     <tbody>
                                         {pendingRows.length === 0 ? (
                                             <tr><td colSpan={10} className="p-10 text-center text-xs text-slate-400">No pending kit items!</td></tr>
-                                        ) : pendingRows.map(row => {
+                                        ) : pagedPendingRows.map(row => {
                                             const canIssue = row.avail >= row.qtyPending;
                                             const checked = selectedPendingKeys.includes(row.key);
                                             return (
@@ -1019,6 +1026,11 @@ export default function WelcomeKitsPage() {
                                     </tbody>
                                 </table>
                             </div>
+                            {pendingRows.length > PENDING_PAGE_SIZE && (
+                                <div className="border-t border-slate-100 px-4 py-3">
+                                    <Pagination currentPage={safePendingPage} totalItems={pendingRows.length} pageSize={PENDING_PAGE_SIZE} onPageChange={setPendingPage} recordLabel="pending items" />
+                                </div>
+                            )}
                         </div>
                     </div>
                 )}

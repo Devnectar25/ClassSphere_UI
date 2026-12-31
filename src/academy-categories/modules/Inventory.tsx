@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus, Pencil, Trash2, Search, PackageCheck, Undo2, AlertTriangle, History } from 'lucide-react';
+import { Plus, Search, Pencil, Trash2 } from 'lucide-react';
 import Modal from '@/components/Modal';
 import SelectMenu from '@/components/SelectMenu';
 import { useApi, formatDate } from '@/lib/api';
@@ -43,7 +43,8 @@ const shows = (i: Item, show: Show) => show === 'all' || (show === 'available' ?
     : show === 'overdue' ? i.issues.some(x => x.isOverdue) : i.condition === 'damaged' || Number(i.damagedQuantity ?? 0) > 0);
 const PAGE_SIZE = 5;
 const SHOW_TABS: Array<[Show, string]> = [['all', 'All items'], ['available', 'Available'], ['issued', 'Issued now'], ['overdue', 'Overdue'], ['damaged', 'Damaged']];
-const ICON_BTN = 'h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
+/** Small buttons with words (Issue, Edit, Delete) — easier to read at a glance than icons */
+const TEXT_BTN_PRIMARY = 'h-8 inline-flex items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
 
 export default function Inventory({ kind }: { kind: InventoryKind }) {
     const { t, config } = useAcademyCategory();
@@ -55,7 +56,8 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
     const [editing, setEditing] = useState<Item | 'new' | null>(null);
     const [issuing, setIssuing] = useState<Item | null>(null);
     const [closing, setClosing] = useState<{ item: Item; issue: Issue; outcome: Outcome } | null>(null);
-    const [historyOf, setHistoryOf] = useState<Item | null>(null);
+    // The item whose holders window is open (by id, so it shows fresh data after a return)
+    const [holdersOf, setHoldersOf] = useState<string | null>(null);
     const [show, setShow] = useState<Show>('all');
     const [page, setPage] = useState(1);
     const action = useSubmit();
@@ -143,92 +145,92 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
                 <div className="cs-card px-4 py-10 text-center text-sm text-slate-500">Nothing matches this search or filter.</div>
             ) : (
                 <div className="cs-card overflow-hidden">
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-sm">
-                            <thead>
-                                <tr className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                                    <th className="px-4 py-3">Item</th>
-                                    <th className="px-3 py-3 hidden md:table-cell">Category</th>
-                                    <th className="px-3 py-3 whitespace-nowrap">Available</th>
-                                    <th className="px-3 py-3">{isRental(kind) ? 'Rented to' : 'On loan'}</th>
-                                    <th className="px-3 py-3 text-right whitespace-nowrap hidden sm:table-cell">Unit cost</th>
-                                    <th className="px-3 py-3">Condition</th>
-                                    <th className="px-4 py-3 text-right">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {pagedRows.map(item => {
-                                    const manage = canWrite && item.canEdit !== false;
-                                    const hasHistory = (item.history?.length ?? 0) > 0;
-                                    const notes = [Number(item.damagedQuantity ?? 0) > 0 ? `${item.damagedQuantity} damaged` : '', Number(item.lostQuantity ?? 0) > 0 ? `${item.lostQuantity} lost` : ''].filter(Boolean).join(' · ');
-                                    return (
-                                        <tr key={item.itemId} data-focus-id={item.itemId} className="align-middle hover:bg-slate-50/50">
-                                            <td className="px-4 py-3.5 min-w-[230px]">
-                                                <div className="font-semibold text-slate-900">{item.name}</div>
-                                                <div className="text-xs text-slate-500">{[item.sizeSpec, item.canEdit === false && canWrite ? 'Academy-wide' : ''].filter(Boolean).join(' · ') || '—'}</div>
-                                            </td>
-                                            <td className="px-3 py-3.5 text-slate-600 hidden md:table-cell">{item.category ?? noun}</td>
-                                            <td className="px-3 py-3.5 whitespace-nowrap">
-                                                <span className={`font-semibold tabular-nums ${item.availableQuantity === 0 ? 'text-amber-600' : 'text-slate-900'}`}>{item.availableQuantity}</span>
-                                                <span className="text-slate-400"> of {item.totalQuantity}</span>
-                                                {notes && <div className="text-[11px] text-slate-400">{notes}</div>}
-                                            </td>
-                                            <td className="px-3 py-3.5 min-w-[240px]">
-                                                {item.issues.length === 0 ? <span className="text-slate-400">—</span> : (
-                                                    <div className="space-y-1.5">
-                                                        {item.issues.map(x => (
-                                                            <div key={x.issueId} className={`flex items-center justify-between gap-3 rounded-lg border px-2.5 py-1.5 text-xs ${x.isOverdue ? 'border-red-200 bg-red-50/60' : 'border-slate-200 bg-white'}`}>
-                                                                <div className="min-w-0">
-                                                                    <div className="font-semibold text-slate-800 truncate" title={`${x.studentName} (${x.enrollmentNumber ?? 'Staff'})`}>{x.quantity} × {x.studentName}</div>
-                                                                    <div className={`text-[11px] ${x.isOverdue ? 'font-semibold text-red-600' : 'text-slate-500'}`}>
-                                                                        {x.isOverdue && <AlertTriangle size={11} className="inline mr-0.5 -mt-0.5" />}
-                                                                        {x.dueOn ? `${x.isOverdue ? 'Overdue since' : 'Due'} ${formatDate(x.dueOn)}` : `Since ${formatDate(x.issuedOn)}`}
-                                                                    </div>
-                                                                </div>
-                                                                {manage && (
-                                                                    <div className="flex items-center gap-1 shrink-0">
-                                                                        <button type="button" disabled={action.busy} onClick={() => close(item, x, 'return')}
-                                                                            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer disabled:opacity-50"><Undo2 size={11} /> Return</button>
-                                                                        <button type="button" disabled={action.busy} onClick={() => close(item, x, 'lost')}
-                                                                            className="rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-600 hover:bg-red-100 cursor-pointer disabled:opacity-50">Lost</button>
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        ))}
-                                                    </div>
+                    {/* Fixed columns that always fit the card (no sideways scrolling). Who holds an item opens in a window (View) */}
+                    <table className="w-full table-fixed text-sm">
+                        <colgroup>
+                            <col style={{ width: '29%' }} /><col style={{ width: '14%' }} /><col style={{ width: '20%' }} />
+                            <col className="hidden sm:table-column" style={{ width: '10%' }} /><col style={{ width: '9%' }} /><col style={{ width: canWrite ? '18%' : '8%' }} />
+                        </colgroup>
+                        <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                <th className="px-4 py-3">Item</th>
+                                <th className="px-3 py-3">Stock</th>
+                                <th className="px-3 py-3">{isRental(kind) ? 'Rented to' : 'On loan'}</th>
+                                <th className="px-3 py-3 text-right hidden sm:table-cell">Unit cost</th>
+                                <th className="px-3 py-3">Condition</th>
+                                <th className="px-4 py-3 text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                            {pagedRows.map(item => {
+                                const manage = canWrite && item.canEdit !== false;
+                                const notes = [Number(item.damagedQuantity ?? 0) > 0 ? `${item.damagedQuantity} damaged` : '', Number(item.lostQuantity ?? 0) > 0 ? `${item.lostQuantity} lost` : ''].filter(Boolean).join(' · ');
+                                const late = item.issues.filter(x => x.isOverdue).length;
+                                const nextDue = item.issues.map(x => x.dueOn).filter((d): d is string => Boolean(d)).sort()[0];
+                                const used = item.totalQuantity > 0 ? Math.round(100 * (item.totalQuantity - item.availableQuantity) / item.totalQuantity) : 0;
+                                const holders = item.issues.length;
+                                const returned = item.history?.length ?? 0;
+                                const canIssue = manage && item.availableQuantity > 0 && item.condition !== 'damaged';
+                                return (
+                                    <tr key={item.itemId} data-focus-id={item.itemId} className="align-middle hover:bg-slate-50/60">
+                                        <td className="px-4 py-3">
+                                            <div className="font-semibold text-slate-900 truncate" title={item.name}>{item.name}</div>
+                                            <div className="text-xs text-slate-500 truncate">{[item.category ?? noun, item.sizeSpec, item.canEdit === false && canWrite ? 'Academy-wide' : ''].filter(Boolean).join(' · ')}</div>
+                                        </td>
+                                        <td className="px-3 py-3">
+                                            <div className="whitespace-nowrap"><span className={`font-semibold tabular-nums ${item.availableQuantity === 0 ? 'text-amber-600' : 'text-slate-900'}`}>{item.availableQuantity}</span><span className="text-slate-400"> of {item.totalQuantity} free</span></div>
+                                            <div className="mt-1 h-1.5 w-full max-w-[110px] rounded-full bg-slate-100"><div className="h-1.5 rounded-full" style={{ width: `${used}%`, backgroundColor: config.accentColor }} /></div>
+                                            {notes && <div className="mt-0.5 text-[11px] text-slate-400 truncate">{notes}</div>}
+                                        </td>
+                                        <td className="px-3 py-3">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="min-w-0 text-xs">
+                                                    <div className={`font-semibold truncate ${holders ? 'text-slate-800' : 'text-slate-400'}`}>{holders ? `${holders} ${holders === 1 ? t('student').toLowerCase() : t('studentPlural').toLowerCase()}` : 'Nobody'}</div>
+                                                    {holders > 0 && <div className={`truncate text-[11px] ${late ? 'font-semibold text-red-600' : 'text-slate-500'}`}>{late ? `${late} overdue` : nextDue ? `Due ${formatDate(nextDue)}` : 'No return date'}</div>}
+                                                </div>
+                                                {(holders > 0 || returned > 0) && (
+                                                    <button type="button" onClick={() => setHoldersOf(item.itemId)} className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">View</button>
                                                 )}
-                                            </td>
-                                            <td className="px-3 py-3.5 text-right text-slate-700 whitespace-nowrap tabular-nums hidden sm:table-cell">{Number(item.unitCost) > 0 ? money(item.unitCost) : '—'}</td>
-                                            <td className="px-3 py-3.5"><Pill tone={CONDITION_TONE[item.condition]}>{item.condition}</Pill></td>
+                                            </div>
+                                        </td>
+                                        <td className="px-3 py-3 text-right text-slate-700 whitespace-nowrap tabular-nums hidden sm:table-cell">{Number(item.unitCost) > 0 ? money(item.unitCost) : '—'}</td>
+                                        <td className="px-3 py-3"><Pill tone={CONDITION_TONE[item.condition]}>{item.condition}</Pill></td>
+                                        <td className="px-4 py-3">
+                                            {/* Plain words instead of icons: Issue · Edit · Delete, in the same place on every row */}
                                             {canWrite ? (
-                                                <td className="px-4 py-3.5 whitespace-nowrap">
-                                                    {/* Same buttons in the same places on every row: Issue · Edit · History · Delete */}
-                                                    <div className="flex items-center justify-end gap-1.5">
-                                                        <button type="button" className={`${ICON_BTN} w-auto px-3 gap-1.5 text-xs font-semibold text-slate-700`} onClick={() => setIssuing(item)}
-                                                            disabled={!manage || item.availableQuantity < 1 || item.condition === 'damaged'}
-                                                            title={!manage ? 'Managed by an administrator' : item.condition === 'damaged' ? `Damaged items cannot be ${isRental(kind) ? 'rented out' : 'issued'}` : item.availableQuantity < 1 ? 'None available' : isRental(kind) ? 'Rent out' : 'Issue'}>
-                                                            <PackageCheck size={14} /> {isRental(kind) ? 'Rent out' : 'Issue'}
-                                                        </button>
-                                                        <button type="button" className={ICON_BTN} onClick={() => setEditing(item)} disabled={!manage} title={manage ? 'Edit' : 'Managed by an administrator'} aria-label="Edit"><Pencil size={14} /></button>
-                                                        <button type="button" className={ICON_BTN} onClick={() => setHistoryOf(item)} disabled={!hasHistory} title={hasHistory ? 'Return history' : 'No return history yet'} aria-label="Return history"><History size={14} /></button>
-                                                        <button type="button" className={`${ICON_BTN} hover:text-red-600`} onClick={() => remove(item)} disabled={!manage || action.busy || item.issues.length > 0}
-                                                            title={item.issues.length > 0 ? 'Record all returns before deleting' : manage ? 'Delete' : 'Managed by an administrator'} aria-label="Delete"><Trash2 size={14} /></button>
-                                                    </div>
-                                                </td>
-                                            ) : (
-                                                // View-only users (coaches) can still open the return history
-                                                <td className="px-4 py-3.5">
-                                                    <div className="flex justify-end">
-                                                        <button type="button" className={ICON_BTN} onClick={() => setHistoryOf(item)} disabled={!hasHistory} title={hasHistory ? 'Return history' : 'No return history yet'} aria-label="Return history"><History size={14} /></button>
-                                                    </div>
-                                                </td>
-                                            )}
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
+                                                <div className="flex items-center justify-end gap-1.5">
+                                                    <button type="button" className={TEXT_BTN_PRIMARY} onClick={() => setIssuing(item)} disabled={!canIssue}
+                                                        title={!manage ? 'Managed by an administrator' : item.condition === 'damaged' ? `Damaged items cannot be ${isRental(kind) ? 'rented out' : 'issued'}` : item.availableQuantity < 1 ? 'None available' : undefined}>
+                                                        {isRental(kind) ? 'Rent out' : 'Issue'}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                                        onClick={() => setEditing(item)}
+                                                        disabled={!manage}
+                                                        aria-label={`Edit ${item.name}`}
+                                                        title={manage ? 'Edit' : 'Managed by an administrator'}
+                                                    >
+                                                        <Pencil size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-red-600 hover:bg-red-50 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                                        onClick={() => remove(item)}
+                                                        disabled={!manage || action.busy || holders > 0}
+                                                        aria-label={`Delete ${item.name}`}
+                                                        title={holders > 0 ? 'Record all returns before deleting' : manage ? 'Delete' : 'Managed by an administrator'}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </div>
+                                            ) : <span className="block text-right text-xs text-slate-400">View only</span>}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
                     {rows.length > PAGE_SIZE && (
                         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-600">
                             <span>
@@ -251,7 +253,10 @@ export default function Inventory({ kind }: { kind: InventoryKind }) {
             )}
             {editing && <ItemModal kind={kind} item={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
             {closing && <CloseIssueModal {...closing} onClose={() => setClosing(null)} onSaved={() => { setClosing(null); reload(); }} />}
-            {historyOf && <ReturnHistoryModal item={historyOf} onClose={() => setHistoryOf(null)} />}
+            {holdersOf && data.find(i => i.itemId === holdersOf) && (() => {
+                const item = data.find(i => i.itemId === holdersOf)!;
+                return <HoldersModal item={item} kind={kind} manage={canWrite && item.canEdit !== false} busy={action.busy} onClose={() => setHoldersOf(null)} onAction={(issue, verb) => close(item, issue, verb)} />;
+            })()}
             {issuing && <IssueModal kind={kind} item={issuing} onClose={() => setIssuing(null)} onSaved={() => { setIssuing(null); reload(); }} />}
         </div>
     );
@@ -294,19 +299,89 @@ function CloseIssueModal({ item, issue, outcome: first, onClose, onSaved }: { it
     );
 }
 
-function ReturnHistoryModal({ item, onClose }: { item: Item; onClose: () => void }) {
-    const rows = item.history ?? [];
+/**
+ * Who has an item now (search, 10 per page, Return / Lost) and, on newer databases, who returned it. A window instead of
+ * rows in the table, so an item lent to 50 students stays readable.
+ */
+function HoldersModal({ item, kind, manage, busy, onClose: close, onAction }: {
+    item: Item; kind: InventoryKind; manage: boolean; busy: boolean; onClose: () => void; onAction: (issue: Issue, verb: 'return' | 'lost') => void;
+}) {
+    const { t } = useAcademyCategory();
+    const [tab, setTab] = useState<'now' | 'returned'>(item.issues.length ? 'now' : 'returned');
+    const [q, setQ] = useState('');
+    const [page, setPage] = useState(1);
+    const SIZE = 10;
+    const now = item.issues.filter(x => !q.trim() || x.studentName.toLowerCase().includes(q.trim().toLowerCase()) || (x.enrollmentNumber ?? '').toLowerCase().includes(q.trim().toLowerCase()))
+        .sort((x, y) => Number(y.isOverdue) - Number(x.isOverdue) || (x.dueOn ?? '9').localeCompare(y.dueOn ?? '9') || x.studentName.localeCompare(y.studentName));
+    const past = (item.history ?? []).filter(h => !q.trim() || h.studentName.toLowerCase().includes(q.trim().toLowerCase()));
+    const list = tab === 'now' ? now : past;
+    const pages = Math.max(1, Math.ceil(list.length / SIZE));
+    const current = Math.min(page, pages);
+    const shown = list.slice((current - 1) * SIZE, current * SIZE);
+    const who = t('studentPlural').toLowerCase();
     return (
-        <Modal title={`Return history · ${item.name}`} onClose={onClose} maxWidth="520px">
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-96 overflow-y-auto">
-                {rows.map(h => (
-                    <div key={h.issueId} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                        <span className="min-w-0 text-slate-700"><b>{h.quantity} × {h.studentName}</b><br /><span className="text-slate-500">{formatDate(h.issuedOn)} → {formatDate(h.returnedOn)}</span></span>
-                        <Pill tone={h.status === 'returned' ? 'green' : h.status === 'damaged' ? 'amber' : 'red'}>{h.status}</Pill>
+        <Modal title={item.name} onClose={close} maxWidth="640px">
+            <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    {([['now', `${isRental(kind) ? 'Rented now' : 'With ' + who} (${item.issues.length})`], ['returned', `Returned (${item.history?.length ?? 0})`]] as const).map(([id, label]) => (
+                        <button key={id} type="button" onClick={() => { setTab(id); setPage(1); }}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${tab === id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>
+                    ))}
+                    <div className="relative flex-1 min-w-[240px]">
+                        <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input className="cs-input pl-7 text-xs w-full" placeholder={`Search ${who}…`} aria-label={`Search ${who}`} value={q} onChange={e => { setQ(e.target.value); setPage(1); }} />
                     </div>
-                ))}
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-200">
+                    <table className="w-full table-fixed text-xs">
+                        <thead>
+                            <tr className="bg-slate-50 text-left text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+                                <th className="px-3 py-2" style={{ width: tab === 'now' && manage ? '42%' : '55%' }}>{t('student')}</th>
+                                <th className="px-3 py-2">{tab === 'now' ? 'Return by' : 'Returned'}</th>
+                                {tab === 'now' ? manage && <th className="px-3 py-2 text-right" style={{ width: '34%' }}>Record</th> : <th className="px-3 py-2 text-right">Status</th>}
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                            {shown.length === 0 && <tr><td colSpan={3} className="px-3 py-6 text-center text-slate-400">{q ? 'Nobody matches this search.' : 'Nobody yet.'}</td></tr>}
+                            {tab === 'now' ? (shown as Issue[]).map(x => (
+                                <tr key={x.issueId} className={x.isOverdue ? 'bg-red-50/50' : undefined}>
+                                    <td className="px-3 py-2">
+                                        <div className="font-semibold text-slate-800 truncate">{x.quantity > 1 ? `${x.quantity} × ` : ''}{x.studentName}</div>
+                                        <div className="text-[11px] text-slate-400 truncate">{x.enrollmentNumber ?? 'Staff'} · since {formatDate(x.issuedOn)}</div>
+                                    </td>
+                                    <td className={`px-3 py-2 ${x.isOverdue ? 'font-semibold text-red-600' : 'text-slate-600'}`}>{x.dueOn ? `${formatDate(x.dueOn)}${x.isOverdue ? ' · overdue' : ''}` : '—'}</td>
+                                    {manage && (
+                                        <td className="px-3 py-2">
+                                            <div className="flex justify-end gap-1.5">
+                                                <button type="button" disabled={busy} onClick={() => onAction(x, 'return')}
+                                                    className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer disabled:opacity-50">Returned</button>
+                                                <button type="button" disabled={busy} onClick={() => onAction(x, 'lost')}
+                                                    className="rounded-md border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-50">Lost</button>
+                                            </div>
+                                        </td>
+                                    )}
+                                </tr>
+                            )) : (shown as ClosedIssue[]).map(h => (
+                                <tr key={h.issueId}>
+                                    <td className="px-3 py-2"><div className="font-semibold text-slate-800 truncate">{h.quantity > 1 ? `${h.quantity} × ` : ''}{h.studentName}</div><div className="text-[11px] text-slate-400">since {formatDate(h.issuedOn)}</div></td>
+                                    <td className="px-3 py-2 text-slate-600">{formatDate(h.returnedOn)}</td>
+                                    <td className="px-3 py-2 text-right"><Pill tone={h.status === 'returned' ? 'green' : h.status === 'damaged' ? 'amber' : 'red'}>{h.status}</Pill></td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+                {pages > 1 && (
+                    <div className="flex items-center justify-between text-xs text-slate-600">
+                        <span>{(current - 1) * SIZE + 1}–{Math.min(current * SIZE, list.length)} of {list.length}</span>
+                        <div className="flex gap-1.5">
+                            <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:opacity-40 cursor-pointer">Previous</button>
+                            <button type="button" disabled={current >= pages} onClick={() => setPage(current + 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:opacity-40 cursor-pointer">Next</button>
+                        </div>
+                    </div>
+                )}
+                {tab === 'returned' && (item.history?.length ?? 0) >= 50 && <p className="text-[11px] text-slate-400">Showing the latest 50 returns.</p>}
             </div>
-            {rows.length >= 50 && <p className="mt-2 text-[11px] text-slate-400">Showing the latest 50.</p>}
         </Modal>
     );
 }
@@ -439,7 +514,7 @@ function IssueModal({ kind, item, onClose, onSaved }: { kind: InventoryKind; ite
                     </Field>
                 </div>
                 {rental && to === 'student' && (
-                    <Field label="Rental charge (₹)" hint="Optional. Invoiced to the learner now; it appears under Dues and Invoices.">
+                    <Field label="Rental charge (₹)" hint="Optional. Invoiced to the student now; it appears under Dues and Invoices.">
                         <input className="cs-input" inputMode="decimal" placeholder="0" value={rentalFee} onChange={e => setRentalFee(e.target.value.replace(/[^\d.]/g, ''))} />
                     </Field>
                 )}

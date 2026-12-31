@@ -494,7 +494,7 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     { key: 'slot', label: 'Day & Time' },
                     { key: 'instructor', label: 'Instructor' },
                     { key: 'instrument', label: 'Instrument' },
-                    { key: 'learner', label: 'Learner / Batch' },
+                    { key: 'learner', label: 'Student / Batch' },
                     { key: 'room', label: 'Room' },
                     { key: 'status', label: 'Status', kind: 'badge' },
                 ],
@@ -506,8 +506,8 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                 },
             },
             students: {
-                title: 'Learners',
-                subtitle: 'Music learners, instruments, grades & lesson pack balances',
+                title: 'Students',
+                subtitle: 'Music students, instruments, grades & lesson pack balances',
                 columns: [
                     { key: 'name', label: 'Name' },
                     { key: 'age', label: 'Age' },
@@ -516,13 +516,13 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                     { key: 'packBalance', label: 'Pack Balance' },
                     { key: 'feeStatus', label: 'Fee Status', kind: 'badge' },
                 ],
-                createLabel: 'Add Learner',
+                createLabel: 'Add Student',
             },
             practiceLog: {
                 title: 'Practice Log',
                 subtitle: 'Weekly home practice minutes, streaks & instructor notes',
                 columns: [
-                    { key: 'learner', label: 'Learner' },
+                    { key: 'learner', label: 'Student' },
                     { key: 'piece', label: 'Repertoire / Piece' },
                     { key: 'minutes', label: 'Weekly Practice' },
                     { key: 'streak', label: 'Streak' },
@@ -542,21 +542,21 @@ export function getSectionConfig(category: NonTuitionCategory, section: string):
                 ],
             },
             recitals: {
-                title: 'Recitals',
+                title: 'Performances',
                 subtitle: 'Student concerts, acoustic evenings & accompanist assignments',
                 columns: [
-                    { key: 'title', label: 'Recital' },
+                    { key: 'title', label: 'Performance' },
                     { key: 'date', label: 'Date' },
                     { key: 'venue', label: 'Venue' },
                     { key: 'performers', label: 'Performers' },
                     { key: 'accompanist', label: 'Accompanist' },
                     { key: 'status', label: 'Status', kind: 'badge' },
                 ],
-                createLabel: 'Schedule Recital',
+                createLabel: 'Schedule Performance',
             },
             instrumentRental: {
-                title: 'Instrument Rental',
-                subtitle: 'Academy pianos, guitars & violins rented to learners',
+                title: 'Instruments',
+                subtitle: 'Academy pianos, guitars & violins rented to students',
                 columns: [
                     { key: 'instrument', label: 'Instrument' },
                     { key: 'rentedTo', label: 'Rented To' },

@@ -48,10 +48,11 @@ const RESULT_OPTIONS: Partial<Record<EventKind, string[]>> = {
 const SPORT_RESULTS = ['Gold', 'Silver', 'Bronze', 'Winner', 'Runner-up', 'Participated'];
 
 const NOUN: Record<EventKind, string> = {
-    match: 'Match', tournament: 'Tournament', performance: 'Performance', recital: 'Recital', exhibition: 'Exhibition', grading: 'Grading',
+    match: 'Match', tournament: 'Tournament', // A music academy's recitals are called Performances (owner's request: simple names)
+    performance: 'Performance', recital: 'Performance', exhibition: 'Exhibition', grading: 'Grading',
 };
 const PLURAL: Record<EventKind, string> = {
-    match: 'matches', tournament: 'tournaments', performance: 'performances', recital: 'recitals', exhibition: 'exhibitions', grading: 'gradings',
+    match: 'matches', tournament: 'tournaments', performance: 'performances', recital: 'performances', exhibition: 'exhibitions', grading: 'gradings',
 };
 const RESULT_TONE = { won: 'green', lost: 'red', draw: 'slate' } as const;
 

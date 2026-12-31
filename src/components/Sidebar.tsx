@@ -17,6 +17,7 @@ import LogoutConfirmationModal from '@/components/LogoutConfirmationModal';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
 import { useLabels } from '@/academy-categories/labels';
 import { routeHiddenForRole, routePermission } from '@/lib/route-permissions';
+import { routeTurnedOffForRole, usePageAccess } from '@/lib/page-access';
 
 const navGroups = [
     {
@@ -94,6 +95,7 @@ export default function Sidebar() {
 
     const router = useRouter();
     const session = useSession();
+    const pageAccess = usePageAccess();
     const { workspace } = useWorkspace();
     const { config } = useAcademyCategory();
     const L = useLabels();
@@ -200,7 +202,8 @@ export default function Sidebar() {
                 <nav className="no-scrollbar" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 10px' }}>
                     {menuGroups.map(group => {
                         const role = session?.session.role ?? '';
-                        const items = group.items.filter(item => can(session, item.permission) && !('hideFor' in item && (item.hideFor as string[] | undefined)?.includes(role)) && !routeHiddenForRole(item.href, role));
+                        const items = group.items.filter(item => can(session, item.permission) && !('hideFor' in item && (item.hideFor as string[] | undefined)?.includes(role)) && !routeHiddenForRole(item.href, role)
+                            && !routeTurnedOffForRole(item.href, role, pageAccess));
                         if (items.length === 0) return null;
                         return (
                             <div key={group.label} style={{ marginBottom: '8px' }}>

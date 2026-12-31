@@ -922,11 +922,14 @@ export default function AttendancePage() {
                     </div>
                 </div>
 
-                {/* 5 Summary Cards */}
+                {/* Summary cards */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '16px' }}>
                     <SummaryCard label="Total Members" value={activeSummary.totalMembers} icon={<Users size={18} color="#4F46E5" />} accent="#4F46E5" />
                     <SummaryCard label="Present" value={activeSummary.present} icon={<CheckCircle2 size={18} color="#059669" />} accent="#059669" />
                     <SummaryCard label="Absent" value={activeSummary.absent} icon={<XCircle size={18} color="#DC2626" />} accent="#DC2626" />
+                    {/* Late (and half day, when used) so the tiles add up to the total (QA E2E-12) */}
+                    <SummaryCard label="Late" value={activeSummary.late} icon={<AlertCircle size={18} color="#D97706" />} accent="#D97706" />
+                    {activeSummary.halfDay > 0 && <SummaryCard label="Half Day" value={activeSummary.halfDay} icon={<Clock size={18} color="#7C3AED" />} accent="#7C3AED" />}
                     <SummaryCard label="Excused" value={activeSummary.onLeave} icon={<Calendar size={18} color="#2563EB" />} accent="#2563EB" />
                     <SummaryCard label="Not Marked" value={activeSummary.notMarked} icon={<Clock size={18} color="#64748B" />} accent="#64748B" />
                 </div>
@@ -1139,7 +1142,8 @@ export default function AttendancePage() {
                                                         </td>
                                                         <td style={{ padding: '12px 8px', textAlign: 'center', fontWeight: 700, color: (() => {
                                                             const counts = (st: string | null) => st === 'present' || st === 'late';
-                                                            const marked = row.sessionsMarked - (row.status ? 1 : 0) + (edit.status ? 1 : 0);
+                                                            const rated = (st: string | null) => Boolean(st) && st !== 'excused' && st !== 'on_leave'; // excused is left out of the rate (QA DQ-4)
+                                                            const marked = row.sessionsMarked - (rated(row.status) ? 1 : 0) + (rated(edit.status) ? 1 : 0);
                                                             const attended = row.sessionsAttended - (counts(row.status) ? 1 : 0) + (counts(edit.status) ? 1 : 0);
                                                             const rate = marked > 0 ? Math.round((attended / marked) * 100) : null;
                                                             if (rate === null) return 'var(--cs-text-muted)';
@@ -1147,7 +1151,8 @@ export default function AttendancePage() {
                                                         })() }}>
                                                             {(() => {
                                                                 const counts = (st: string | null) => st === 'present' || st === 'late';
-                                                                const marked = row.sessionsMarked - (row.status ? 1 : 0) + (edit.status ? 1 : 0);
+                                                                const rated = (st: string | null) => Boolean(st) && st !== 'excused' && st !== 'on_leave'; // excused is left out of the rate (QA DQ-4)
+                                                            const marked = row.sessionsMarked - (rated(row.status) ? 1 : 0) + (rated(edit.status) ? 1 : 0);
                                                                 const attended = row.sessionsAttended - (counts(row.status) ? 1 : 0) + (counts(edit.status) ? 1 : 0);
                                                                 return marked > 0 ? `${Math.round((attended / marked) * 100)}%` : '—';
                                                             })()}

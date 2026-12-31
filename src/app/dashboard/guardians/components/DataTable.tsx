@@ -20,7 +20,7 @@ interface DataTableProps {
     onEdit: (guardian: UIGuardian) => void;
     onResetPassword: (guardian: UIGuardian) => void;
     onDisableLogin: (guardian: UIGuardian) => void;
-    onRemove: (guardian: UIGuardian) => void;
+    onRemove?: (guardian: UIGuardian) => void;
     totalCount: number;
     startIndex: number;
     endIndex: number;
@@ -265,7 +265,7 @@ export default function DataTable({
                                                 onSendInvite={() => onResendInvite(g)}
                                                 onResetPassword={() => onResetPassword(g)}
                                                 onDisableLogin={() => onDisableLogin(g)}
-                                                onRemove={() => onRemove(g)}
+                                                onRemove={onRemove ? () => onRemove(g) : undefined}
                                             />
                                         </td>
                                     </tr>
@@ -274,29 +274,6 @@ export default function DataTable({
                         )}
                     </tbody>
                 </table>
-            </div>
-
-            {/* Table Footer */}
-            <div
-                style={{
-                    padding: '14px 20px',
-                    borderTop: '1px solid var(--cs-border)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '12px',
-                    fontSize: '12.5px',
-                    color: 'var(--cs-text-secondary)',
-                    background: 'var(--cs-surface-1)',
-                }}
-            >
-                <div>
-                    Showing <strong style={{ color: 'var(--cs-text-primary)' }}>{guardians.length === 0 ? 0 : startIndex} to {endIndex}</strong> of <strong style={{ color: 'var(--cs-text-primary)' }}>{totalCount}</strong>
-                </div>
-                <div style={{ color: 'var(--cs-text-muted)', fontSize: '11.5px' }}>
-                    Row menu: View, Edit, Send invite, Reset password, Disable login, Remove
-                </div>
             </div>
         </div>
     );

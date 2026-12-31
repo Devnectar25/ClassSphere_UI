@@ -166,7 +166,7 @@ interface WardActivities {
         teamName?: string | null; homeAway?: string | null; entryStatus?: string;
     }>;
     memberships: Array<{ planName: string; startDate: string; endDate: string; status: 'active' | 'expiring' | 'expired' | 'upcoming' | 'paused' | 'cancelled' | string; amount: number; daysLeft: number | null; paymentStatus?: 'paid' | 'unpaid' | null; paymentMethod?: string | null }>;
-    assessments: Array<{ kind?: string; title: string; date: string; overallScore: number | null; level: string | null; result: string | null; scores: Array<{ skill: string; score: number | null }> }>;
+    assessments: Array<{ kind?: string; title: string; date: string; overallScore: number | null; level: string | null; targetLevel?: string | null; result: string | null; scores: Array<{ skill: string; score: number | null }>; remarks?: string | null; assessor?: string | null }>;
     equipment: Array<{ name: string; quantity: number; issuedOn: string; dueOn: string | null }>;
 }
 const hasAnyActivity = (a?: WardActivities) => Boolean(a && (a.teams.length || a.events.length || a.memberships.length || a.assessments.length || a.equipment.length));
@@ -2866,7 +2866,7 @@ const PORTAL_BLOCKS: Record<string, ActivityBlock[]> = {
 const PORTAL_WORDS: Record<string, { fixtures: string; skills: string; equipment: string; noEquipment: string }> = {
     sports: { fixtures: 'Upcoming matches & events', skills: 'Skill reports', equipment: 'Equipment on loan', noEquipment: 'No academy equipment is on loan.' },
     karate: { fixtures: 'Upcoming tournaments & events', skills: 'Belt gradings', equipment: 'Uniforms & gear issued', noEquipment: 'No uniform or gear is issued.' },
-    music: { fixtures: 'Upcoming recitals', skills: 'Grade exams & practice reviews', equipment: 'Instruments on rental', noEquipment: 'No instrument is rented out.' },
+    music: { fixtures: 'Upcoming performances', skills: 'Grade exams & practice reviews', equipment: 'Instruments on rental', noEquipment: 'No instrument is rented out.' },
     dance: { fixtures: 'Upcoming performances', skills: 'Grade exams & performance reviews', equipment: 'Costumes issued', noEquipment: 'No costume is issued.' },
     creative: { fixtures: 'Upcoming exhibitions', skills: 'Portfolio reviews', equipment: 'Material kits issued', noEquipment: 'No material kit is issued.' },
 };
@@ -3040,7 +3040,7 @@ function ActivitiesSection({ ward, money, show: showProp, kinds, category = 'spo
                                         <div className="font-bold text-[13.5px] text-slate-900 truncate">{s.title}</div>
                                         <div className="mt-1 text-[11px] text-slate-500">
                                             {s.kind && ASSESSMENT_KIND_LABEL[s.kind] && <span className="font-semibold text-slate-600">{ASSESSMENT_KIND_LABEL[s.kind]}{s.date.slice(0, 10) > today ? ' · upcoming' : ''} • </span>}
-                                            {formatDate(s.date)}{s.level ? ` • ${s.level}` : ''}
+                                            {formatDate(s.date)}{s.level ? ` • ${s.level}` : ''}{s.targetLevel ? ` → ${s.targetLevel}` : ''}
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-1.5 shrink-0">
@@ -3056,6 +3056,12 @@ function ActivitiesSection({ ward, money, show: showProp, kinds, category = 'spo
                                                 <div className="text-[13px] font-bold text-slate-900">{sc.score ?? '—'}<span className="text-[10px] font-medium text-slate-400">/10</span></div>
                                             </div>
                                         ))}
+                                    </div>
+                                )}
+                                {s.remarks && (
+                                    <div className="mt-2.5 rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2">
+                                        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#1e3a8a]">{s.assessor ? `Feedback from ${s.assessor}` : 'Feedback'}</div>
+                                        <p className="mt-0.5 whitespace-pre-line break-words text-[12.5px] leading-relaxed text-slate-700">{s.remarks}</p>
                                     </div>
                                 )}
                             </div>
@@ -3225,7 +3231,9 @@ function attendanceSummary(records: AttendanceRecord[]) {
     const count = (s: string) => records.filter(r => r.status === s).length;
     const present = count('present'), late = count('late'), absent = count('absent'), excused = count('excused') + count('on_leave'), half = count('half_day');
     const counted = present + late + absent + half + excused;
-    return { present, late, absent, excused, half, counted, rate: counted ? Math.round(((present + late + half / 2) / counted) * 100) : null };
+    // An excused (approved) absence is left out of the rate, as in the staff panel (QA DQ-4)
+    const rated = counted - excused;
+    return { present, late, absent, excused, half, counted, rate: rated ? Math.round(((present + late + half / 2) / rated) * 100) : null };
 }
 /** The status that matters most on a day with several sessions */
 const dayStatus = (records: AttendanceRecord[]) => ['absent', 'late', 'half_day', 'excused', 'on_leave', 'present'].find(s => records.some(r => r.status === s)) ?? null;

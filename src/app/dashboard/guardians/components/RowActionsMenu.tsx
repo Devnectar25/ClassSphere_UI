@@ -21,7 +21,8 @@ interface RowActionsMenuProps {
     onSendInvite: () => void;
     onResetPassword: () => void;
     onDisableLogin: () => void;
-    onRemove: () => void;
+    /** Shown only when removing a parent is possible (there is no API for it yet; QA O-17) */
+    onRemove?: () => void;
 }
 
 export default function RowActionsMenu({
@@ -199,6 +200,7 @@ export default function RowActionsMenu({
                                 </button>
                             )}
 
+                            {onRemove && <>
                             <div
                                 style={{
                                     height: '1px',
@@ -216,6 +218,7 @@ export default function RowActionsMenu({
                                 <Trash2 size={14} />
                                 <span>Remove parent</span>
                             </button>
+                            </>}
                         </>
                     )}
                 </div>,
