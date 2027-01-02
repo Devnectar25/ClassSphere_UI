@@ -738,12 +738,15 @@ export default function StaffPage() {
         const roleLabel = ROLE_METADATA[role]?.label ?? role;
         if (role === 'TenantAdmin') { showToast(`${roleLabel} always has full access.`, 'info'); return; }
         const max = defaultAccess(role, path);
+        // A role cannot be given more than its normal access: say so instead of saving something else (owner QA O-25)
+        if (max === 'none' && access !== 'none') { showToast(`${roleLabel} cannot use "${pageName}", so it cannot be granted.`, 'info'); return; }
         const level = ACCESS_RANK[access] > ACCESS_RANK[max] ? max : access;
         try {
             await api('/page-access', { method: 'PUT', body: JSON.stringify({ role, path, access: level }) });
             reloadAccess();
             const accessLabel = level === 'full' ? 'Full Access' : level === 'read' ? 'View Only' : 'No Access';
-            showToast(`Access updated: "${pageName}" is now ${accessLabel} for ${roleLabel}.`, level === 'none' ? 'danger' : 'success');
+            const capped = level !== access ? ` (${accessLabel} is the most this role can have here)` : '';
+            showToast(`Access updated: "${pageName}" is now ${accessLabel} for ${roleLabel}${capped}.`, level === 'none' ? 'danger' : 'success');
         } catch (err) {
             showToast((err as Error).message || 'Access could not be saved.', 'danger');
         }
@@ -777,6 +780,11 @@ export default function StaffPage() {
 
     const accessiblePages = useMemo(() => currentRolePages.filter(p => p.access !== 'none'), [currentRolePages]);
     const restrictedPages = useMemo(() => currentRolePages.filter(p => p.access === 'none'), [currentRolePages]);
+    // Only pages the role normally uses can be given back (owner QA O-25)
+    const grantablePages = useMemo(
+        () => restrictedPages.filter(p => (p.permissions[selectedRoleFilter] ?? 'none') !== 'none'),
+        [restrictedPages, selectedRoleFilter]
+    );
 
     const displayedPages = useMemo(() => {
         if (selectedRoleFilter === 'all') return [];
@@ -854,8 +862,8 @@ export default function StaffPage() {
 
     const openGrantModal = () => {
         setGrantForm({
-            path: restrictedPages[0]?.path ?? '',
-            access: 'full',
+            path: grantablePages[0]?.path ?? '',
+            access: grantablePages[0] && grantablePages[0].permissions[selectedRoleFilter] === 'read' ? 'read' : 'full',
             branchScoped: false,
         });
         setGrantModalOpen(true);
@@ -1406,7 +1414,8 @@ export default function StaffPage() {
                                                     className="btn-primary"
                                                     style={{ padding: '7px 15px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}
                                                     onClick={openGrantModal}
-                                                    disabled={restrictedPages.length === 0}
+                                                    disabled={grantablePages.length === 0}
+                                                    title={grantablePages.length === 0 ? 'Every page this role can use is already open to it' : undefined}
                                                 >
                                                     <Plus size={13} /> Grant Page Access
                                                 </button>
@@ -1771,10 +1780,14 @@ export default function StaffPage() {
                                 className="cs-input"
                                 required
                                 value={grantForm.path}
-                                onChange={e => setGrantForm({ ...grantForm, path: e.target.value })}
+                                onChange={e => {
+                                    const path = e.target.value;
+                                    const max = defaultAccess(selectedRoleFilter, path);
+                                    setGrantForm({ ...grantForm, path, access: max === 'read' ? 'read' : grantForm.access });
+                                }}
                             >
                                 <option value="">Choose a restricted page…</option>
-                                {restrictedPages.map(p => (
+                                {grantablePages.map(p => (
                                     <option key={p.path} value={p.path}>
                                         {p.page} ({p.section}) — {p.path}
                                     </option>
@@ -1788,7 +1801,7 @@ export default function StaffPage() {
                                 value={grantForm.access}
                                 onChange={e => setGrantForm({ ...grantForm, access: e.target.value as AccessType })}
                             >
-                                <option value="full">Full Access (Can view, create and modify records)</option>
+                                <option value="full" disabled={!!grantForm.path && defaultAccess(selectedRoleFilter, grantForm.path) !== 'full'}>Full Access (Can view, create and modify records)</option>
                                 <option value="read">View Only (Can read data without edit rights)</option>
                             </select>
                         </div>
