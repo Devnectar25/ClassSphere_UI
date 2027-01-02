@@ -8,7 +8,7 @@ import {
     Package, Plus, Search, Printer, CheckCircle2, Clock, AlertTriangle,
     Boxes, ClipboardList, History, Bell, ChevronDown, ChevronLeft, ChevronRight, ArrowUpDown, Trash2,
 } from 'lucide-react';
-import { useApi, formatDate, formatMoney } from '@/lib/api';
+import { api, useApi, formatDate, formatMoney } from '@/lib/api';
 import { useWorkspace } from '@/lib/workspace';
 import { can, useSession } from '@/lib/session';
 import { useAcademyCategory } from '@/academy-categories/CategoryContext';
@@ -57,6 +57,16 @@ function courseMatchesBranch(c: ApiCourse, branchId: string): boolean {
     return !c.branchId && (!c.branchIds || c.branchIds.length === 0);
 }
 
+// Examples in the Add Item and Stock In forms follow the academy type (owner QA O-21)
+const ITEM_EXAMPLES: Record<string, { item: string; supplier: string }> = {
+    music: { item: 'e.g. Practice Book, Guitar Picks', supplier: 'e.g. Melody Music Store' },
+    dance: { item: 'e.g. Practice T-shirt, Ghungroo', supplier: 'e.g. Rhythm Dancewear' },
+    sports: { item: 'e.g. Training Jersey, Cricket Bat', supplier: 'e.g. Apex Sports Wear' },
+    karate: { item: 'e.g. Karate Uniform, White Belt', supplier: 'e.g. Dojo Supplies' },
+    tuition: { item: 'e.g. Study Material, Notebook Set', supplier: 'e.g. City Book Depot' },
+    creative: { item: 'e.g. Sketchbook, Colour Set', supplier: 'e.g. Art Supplies Co.' },
+};
+
 function statusBadge(status: KitDistribution['status']) {
     if (status === 'Fully Issued') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     if (status === 'Partially Issued') return 'bg-amber-50 text-amber-700 border-amber-200';
@@ -75,6 +85,28 @@ export default function WelcomeKitsPage() {
     const branches = workspace?.branches ?? [];
     const { data: studentsRes } = useApi<{ students: ApiStudent[] }>('/students?limit=200');
     const { data: courses } = useApi<ApiCourse[]>('/courses?branchId=all');
+    // Kits are issued to active students only, read page by page past the API's 200-row limit (owner QA O-22)
+    const [activeStudents, setActiveStudents] = useState<ApiStudent[] | null>(null);
+    useEffect(() => {
+        let live = true;
+        (async () => {
+            try {
+                const base = '/students?status=active&limit=200';
+                const first = await api<{ students: ApiStudent[]; total?: number }>(base);
+                let all = [...(first.students ?? [])];
+                const total = first.total ?? all.length;
+                while (all.length < total && all.length < 5000) {
+                    const next = await api<{ students: ApiStudent[] }>(`${base}&offset=${all.length}`);
+                    if (!next.students?.length) break;
+                    all = [...all, ...next.students];
+                }
+                if (live) setActiveStudents(all);
+            } catch {
+                if (live) setActiveStudents([]);
+            }
+        })();
+        return () => { live = false; };
+    }, []);
 
     const [activeTab, setActiveTab] = useState<TabKey>('distribution');
     const [loading, setLoading] = useState(true);
@@ -170,7 +202,7 @@ export default function WelcomeKitsPage() {
     }, [items]);
 
     const studentOptions: IssueKitStudentOption[] = useMemo(() => {
-        return (studentsRes?.students ?? []).map(s => {
+        return (activeStudents ?? []).map(s => {
             // The students list gives the enrolled course titles; find the course itself for template matching
             const programName = s.courseName || s.courses?.trim() || undefined;
             const branchId = s.branchId ?? branches[0]?.branchId;
@@ -187,10 +219,14 @@ export default function WelcomeKitsPage() {
                 branchName: s.branchName ?? branches[0]?.name,
             };
         });
-    }, [studentsRes?.students, branches, courses]);
+    }, [activeStudents, branches, courses]);
     const programByStudent = useMemo(
-        () => new Map(studentOptions.map(s => [s.studentId, s.programName])),
-        [studentOptions]
+        // Earlier kits of students who have since left still show their program
+        () => new Map<string, string | undefined>([
+            ...(studentsRes?.students ?? []).map(s => [s.studentId, s.courseName || s.courses?.trim() || undefined] as [string, string | undefined]),
+            ...studentOptions.map(s => [s.studentId, s.programName] as [string, string | undefined]),
+        ]),
+        [studentOptions, studentsRes?.students]
     );
 
     const isScopedCoachOrStaff = session?.session.role === 'Instructor' || session?.session.role === 'Staff';
@@ -1503,7 +1539,7 @@ export default function WelcomeKitsPage() {
                             <label className="cs-label">Item Name *</label>
                             <input
                                 className="cs-input"
-                                placeholder="e.g. Training Jersey, Cricket Bat"
+                                placeholder={(ITEM_EXAMPLES[category] ?? ITEM_EXAMPLES.tuition).item}
                                 required
                                 value={newItemForm.name}
                                 onChange={e => setNewItemForm(f => ({ ...f, name: e.target.value }))}
@@ -1598,7 +1634,7 @@ export default function WelcomeKitsPage() {
                         <div className="grid grid-cols-2 gap-3">
                             <div>
                                 <label className="cs-label">Supplier</label>
-                                <input className="cs-input" placeholder="e.g. Apex Sports Wear" value={stockInSupplier} onChange={e => setStockInSupplier(e.target.value)} />
+                                <input className="cs-input" placeholder={(ITEM_EXAMPLES[category] ?? ITEM_EXAMPLES.tuition).supplier} value={stockInSupplier} onChange={e => setStockInSupplier(e.target.value)} />
                             </div>
                             <div>
                                 <label className="cs-label">Bill No</label>
